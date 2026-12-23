@@ -29,6 +29,7 @@ calls it with the built ELF; `cargo test` will too from step 4 (see [cargo-confi
 | `-cpu 486` | Emulate a 486. **Not a complete check**: QEMU 10.2 raises #UD (invalid opcode) for `cmov`, `cmpxchg8b` and SSE, but runs `rdtsc`, `cpuid`, MMX, long `nop` and x87 (its 486 has an FPU). That is why `check_elf.py` runs first |
 | `-m 32M` | 32 MiB of RAM, plenty for this OS and small enough to keep memory maps readable |
 | `-kernel <elf>` | QEMU's built-in Multiboot 1 loader: reads the Multiboot header, loads the 32-bit ELF at its physical address, and jumps to it in protected mode (see [boot.md](../kernel/boot.md)) |
+| `-nic none` | No network card. QEMU adds an e1000 by default, whose boot ROM runs before the kernel; the OS has no network driver |
 | `-no-reboot` | On a triple fault, exit instead of rebooting in a loop. QEMU exits with status 0, so a status of 0 alone never means success (the step 4 test runner checks the `isa-debug-exit` value instead) |
 | `-no-shutdown` | (`--gdb`, `--trace`) Together with `-no-reboot`: on a triple fault, stop the CPU but keep QEMU running, so gdb and the monitor can still inspect the machine |
 | `-device isa-debug-exit,iobase=0xf4,iosize=0x04` | Writing value `v` to I/O port `0xf4` exits QEMU with status `(v << 1) \| 1`. Kernel tests use it to report pass or fail (step 4) |

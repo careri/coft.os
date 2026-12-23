@@ -12,17 +12,17 @@ Tools that show how the OS boots: which code runs, in which order, at which addr
 
 ## What runs before the kernel
 
-Measured with QEMU 10.2.1 (`-cpu 486 -m 32M -kernel`): about 6.5 million firmware instructions run
+Measured with QEMU 10.2.1 (`-cpu 486 -m 32M -kernel -nic none`): about 5.8 million firmware instructions run
 before `_start`. The kernel itself is linked at 1 MiB, but so is a relocated copy of SeaBIOS near the
 top of RAM, so the tools classify addresses with the kernel's own `__kernel_start`..`__kernel_end`.
 
 | Phase | Where | Instructions |
 |-------|-------|--------------|
 | Reset vector | 0xFFFFFFF0 (CS base 0xFFFF0000) | 90 |
-| SeaBIOS, real mode | 0xF0000–0xFFFFF | ~42 000 |
-| SeaBIOS, 32-bit | 0xE0000–0xEFFFF, and a copy near the top of RAM | ~6 000 000 |
-| Option ROMs | VGA BIOS at 0xC0000, network boot ROM at 0xCA000 | ~420 000 (with the loader) |
-| Multiboot loader | `multiboot_dma.bin`, a 1 KiB option ROM at 0xCB000 | copies the kernel to 1 MiB, then jumps to `_start` |
+| SeaBIOS, real mode | 0xF0000–0xFFFFF | ~31 000 |
+| SeaBIOS, 32-bit | 0xE0000–0xEFFFF, and a copy near the top of RAM | ~5 500 000 |
+| Option ROMs | VGA BIOS at 0xC0000 | ~300 000 (with the loader) |
+| Multiboot loader | `multiboot_dma.bin`, a 1 KiB option ROM at 0xCA000 | copies the kernel to 1 MiB, then jumps to `_start` |
 | Kernel | `__kernel_start`..`__kernel_end` | ~800 000 in the debug build, 60 % of it the VGA screen clear |
 
 Option ROMs are found by their header: the bytes `55 AA` and a size byte (× 512). SeaBIOS chooses

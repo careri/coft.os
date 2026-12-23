@@ -34,6 +34,7 @@ def qemu_args(kernel: str, gdb: bool, trace: bool, headless: bool, serial_file: 
         "-cpu", "486",
         "-m", "32M",
         "-kernel", kernel,
+        "-nic", "none",
         "-no-reboot",
         "-device", f"isa-debug-exit,iobase={DEBUG_EXIT_PORT},iosize=0x04",
     ]
