@@ -37,7 +37,7 @@ lock is held by code that will never run again, and `lock()` would spin forever.
 Example (forced by setting `magic` to 0 in gdb):
 
 ```
-KERNEL PANIC: panicked at kernel/src/main.rs:27:9:
+KERNEL PANIC: panicked at kernel/src/main.rs:28:9:
 not started by a Multiboot loader: EAX = 0x00000000, expected 0x2badb002
 ```
 
