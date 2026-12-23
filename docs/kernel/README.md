@@ -9,8 +9,13 @@ The kernel binary itself, step by step (see [steps.md](../steps.md)).
 | [`kernel/Cargo.toml`](../../kernel/Cargo.toml) | Declares the `kernel` crate: one binary, no cargo tests yet | [cargo-toml.md](cargo-toml.md) |
 | [`kernel/build.rs`](../../kernel/build.rs) | Hands the linker script to the linker, rejects unplaced sections | [linker-script.md](linker-script.md#how-the-script-reaches-the-linker) |
 | [`kernel/linker.ld`](../../kernel/linker.ld) | Memory layout: sections at 1 MiB, 4 KiB aligned | [linker-script.md](linker-script.md) |
-| [`kernel/src/main.rs`](../../kernel/src/main.rs) | `no_std`/`no_main`, `kmain`, panic handler | [freestanding.md](freestanding.md) |
+| [`kernel/src/main.rs`](../../kernel/src/main.rs) | `no_std`/`no_main`, `kmain`, panic handler | [freestanding.md](freestanding.md), [console.md](console.md) |
 | [`kernel/src/boot.rs`](../../kernel/src/boot.rs) | Multiboot 1 header, boot stack, asm `_start` that calls `kmain` | [boot.md](boot.md) |
+| [`kernel/src/port.rs`](../../kernel/src/port.rs) | `inb`/`outb`: I/O port access | [ports.md](ports.md) |
+| [`kernel/src/sync.rs`](../../kernel/src/sync.rs) | `SpinLock<T>` for global state | [spin-lock.md](spin-lock.md) |
+| [`kernel/src/serial.rs`](../../kernel/src/serial.rs) | COM1 (16550 UART), `serial_println!` | [serial.md](serial.md) |
+| [`kernel/src/vga.rs`](../../kernel/src/vga.rs) | VGA text screen: cursor, wrapping, scrolling, colours | [vga.md](vga.md) |
+| [`kernel/src/console.rs`](../../kernel/src/console.rs) | `print!`/`println!` to both outputs, panic messages | [console.md](console.md) |
 
 ## Topics
 
@@ -21,3 +26,8 @@ The kernel binary itself, step by step (see [steps.md](../steps.md)).
 | [memory-map.md](memory-map.md) | The PC's physical memory below and around the kernel | 1 |
 | [cargo-toml.md](cargo-toml.md) | The kernel crate's manifest | 1 |
 | [boot.md](boot.md) | How the bootloader finds and starts the kernel, and the machine state `kmain` inherits | 2 |
+| [ports.md](ports.md) | The x86 I/O address space, `in` and `out` | 3 |
+| [spin-lock.md](spin-lock.md) | Guarding globals with a lock built from one atomic instruction | 3 |
+| [serial.md](serial.md) | Programming the 16550 UART and sending bytes | 3 |
+| [vga.md](vga.md) | The text buffer at 0xB8000, attributes, scrolling | 3 |
+| [console.md](console.md) | The print macros and how panics are reported without deadlocking | 3 |

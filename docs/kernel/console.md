@@ -1,0 +1,52 @@
+# `print!`, `println!` and panic messages: `console.rs`
+
+[`kernel/src/console.rs`](../../kernel/src/console.rs) ties the two outputs together.
+
+## Macros
+
+| Macro | Screen | COM1 | Use for |
+|-------|--------|------|---------|
+| `print!` / `println!` | yes | yes | Normal messages |
+| `serial_print!` / `serial_println!` | no | yes | Log detail that would clutter the screen (in [serial.md](serial.md)) |
+
+They take the same format strings as `std`'s macros: `println!("info at {addr:#010x}")`.
+`format_args!` builds the text without a heap, so they work from step 3 on.
+
+```mermaid
+flowchart LR
+    m["println!(...)"] --> fa["format_args!"] --> p["console::_print"]
+    p --> v["vga::WRITER.lock()<br/>0xB8000"]
+    p --> s["serial::COM1_PORT.lock()<br/>port 0x3F8"]
+```
+
+`#[macro_export]` puts the macros at the crate root, so every module can use them without an import.
+
+## Panic messages
+
+The panic handler in [`main.rs`](../../kernel/src/main.rs) runs `cli`, prints
+`KERNEL PANIC: <location>: <message>` with `console::panic_print`, then halts.
+
+`panic_print` must not wait for a lock. If the panic happened in the middle of a `println!`, that
+lock is held by code that will never run again, and `lock()` would spin forever.
+
+| Writer | Lock free | Lock held |
+|--------|-----------|-----------|
+| Screen | Use `WRITER`, switch to white on red | Make a fresh `Writer` on 0xB8000 (it starts at the top left, over old text) |
+| COM1 | Use `COM1_PORT` | Make a fresh `SerialPort` on 0x3F8 (already initialised) |
+
+Example (forced by setting `magic` to 0 in gdb):
+
+```
+KERNEL PANIC: panicked at kernel/src/main.rs:27:9:
+not started by a Multiboot loader: EAX = 0x00000000, expected 0x2badb002
+```
+
+## What `kmain` prints now
+
+| Line | Where |
+|------|-------|
+| `Hello from kmain` | screen row 0 and COM1 |
+| `Multiboot info at 0x00009500` | screen row 1 and COM1 |
+| `(this line goes to COM1 only)` | COM1 |
+
+[`tools/test_output.py`](../toolchain/test-output.md) checks exactly this.

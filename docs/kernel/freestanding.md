@@ -10,7 +10,7 @@ things must be switched off and replaced by our own code.
 |----------|-------------|---------------|
 | `std` (files, threads, heap, printing) | The OS | `#![no_std]`: only `core`. `alloc` comes back at step 10 |
 | `main()` | `std` and the C runtime (`crt0`), which set up the stack and arguments, then call `main` | `#![no_main]`; the asm `_start` in [`boot.rs`](boot.md) calls `kmain` |
-| Panic handling (print a message, unwind the stack) | `std` | `#[panic_handler]`, which halts for now (prints from step 3) |
+| Panic handling (print a message, unwind the stack) | `std` | `#[panic_handler]`, which prints the message on screen and COM1, then halts (see [console.md](console.md)) |
 | A stack | The OS, before the program starts | `_start` points `ESP` at a 16 KiB array in `.bss` (see [boot.md](boot.md)) |
 | `memcpy`, `memset`, ... | The C library | `compiler_builtins` with `compiler-builtins-mem` (see [cargo-config.md](../toolchain/cargo-config.md)) |
 
@@ -23,7 +23,7 @@ things must be switched off and replaced by our own code.
 | `_start` in assembly ([`boot.rs`](boot.md)) | The entry point named by `ENTRY(_start)` in the linker script. It must be assembly because Rust code needs a stack, and nothing has set one up yet. `.global _start` keeps the name unmangled |
 | `kmain` with `extern "C"` | Use the C calling convention, so the arguments `_start` pushes on the stack (`magic`, `multiboot_info`) arrive in the right parameters. `_start` refers to it with `sym`, so it needs no `#[unsafe(no_mangle)]` |
 | `-> !` | `kmain` never returns. There is nothing to return to |
-| `#[panic_handler]` | `core` requires exactly one function that handles `panic!`. It receives the message and location in `PanicInfo`. It runs `cli` first, so interrupt handlers (from step 7) stop running after a panic |
+| `#[panic_handler]` | `core` requires exactly one function that handles `panic!`. It receives the message and location in `PanicInfo`. It runs `cli` first, so interrupt handlers (from step 7) stop running after a panic, then prints the message without waiting for locks |
 | `halt_forever()` with `hlt` in a loop | `hlt` stops the CPU until an interrupt arrives. The loop puts it back to sleep after one. A bare `loop {}` would spin at 100% CPU |
 
 ## Getting to `_start`

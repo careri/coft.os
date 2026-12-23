@@ -7,6 +7,11 @@
 #![no_main]
 
 mod boot;
+mod console;
+mod port;
+mod serial;
+mod sync;
+mod vga;
 
 use core::arch::asm;
 use core::panic::PanicInfo;
@@ -16,21 +21,27 @@ use core::panic::PanicInfo;
 /// `magic` is the value the bootloader left in EAX, and `multiboot_info` the physical address of
 /// the Multiboot information structure (EBX).
 pub extern "C" fn kmain(magic: u32, multiboot_info: u32) -> ! {
+    serial::init();
+    vga::init();
+
     if magic != boot::BOOTLOADER_MAGIC {
-        // Not started by a Multiboot loader: the info pointer means nothing. Nothing to print to
-        // yet (step 3), so stop.
-        halt_forever();
+        panic!("not started by a Multiboot loader: EAX = {magic:#010x}, expected {:#010x}", boot::BOOTLOADER_MAGIC);
     }
-    let _ = multiboot_info; // parsed at step 8
+
+    println!("Hello from kmain");
+    println!("Multiboot info at {multiboot_info:#010x}");
+    serial_println!("(this line goes to COM1 only)");
+
     halt_forever()
 }
 
-/// Called on `panic!`. There is no unwinding (`panic = abort`) and nowhere to print yet (step 3),
-/// so it stops the CPU, with interrupts off so no handler runs after the panic.
+/// Called on `panic!`: report where and why on screen and COM1, then stop the CPU with interrupts
+/// off so no handler runs after the panic. There is no unwinding (`panic = abort`).
 #[panic_handler]
-fn panic(_info: &PanicInfo) -> ! {
+fn panic(info: &PanicInfo) -> ! {
     // SAFETY: `cli` only clears the interrupt flag; we never return to code that expects it set.
     unsafe { asm!("cli", options(nomem, nostack)) };
+    console::panic_print(format_args!("\nKERNEL PANIC: {info}\n"));
     halt_forever()
 }
 
