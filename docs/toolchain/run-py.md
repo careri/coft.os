@@ -5,6 +5,7 @@ loaded.
 
 | Phase | What happens |
 |-------|--------------|
+| 0. Tools | Exits with status 2 and one line if `qemu-system-i386` is missing |
 | 1. Check | Runs [`tools/check_elf.py`](check-elf.md). If it fails, prints the result and exits with its status without booting. QEMU can't be relied on to catch instructions a 486 lacks (see below), so the static check always runs first |
 | 2. Boot | Prints the full QEMU command line to stderr, then *replaces itself* with QEMU (`os.execvp`). Whoever started `run.py` (cargo, a test script) then owns QEMU directly: stopping that process stops QEMU, and QEMU's exit status is the status |
 
@@ -16,6 +17,7 @@ loaded.
 | `./run.py <kernel> --headless` | No window; serial and the QEMU monitor share this terminal |
 | `./run.py <kernel> --gdb` | Start paused and wait for gdb on 127.0.0.1:1234 |
 | `./run.py <kernel> --trace` | Log every interrupt and CPU reset to stderr |
+| `./run.py <kernel> --serial-file <path>` | COM1 to a file instead of the terminal (the tests use this) |
 
 The flags combine, e.g. `--headless --gdb`. Cargo uses it as the runner, so `cargo run -- <flags>`
 calls it with the built ELF; `cargo test` will too from step 4 (see [cargo-config.md](cargo-config.md)).
@@ -31,6 +33,7 @@ calls it with the built ELF; `cargo test` will too from step 4 (see [cargo-confi
 | `-no-shutdown` | (`--gdb`, `--trace`) Together with `-no-reboot`: on a triple fault, stop the CPU but keep QEMU running, so gdb and the monitor can still inspect the machine |
 | `-device isa-debug-exit,iobase=0xf4,iosize=0x04` | Writing value `v` to I/O port `0xf4` exits QEMU with status `(v << 1) \| 1`. Kernel tests use it to report pass or fail (step 4) |
 | `-serial stdio` | COM1 goes to this terminal |
+| `-serial file:<path>` | (`--serial-file`) COM1 goes to a file. A file never fills up like a pipe, so a chatty kernel can't block QEMU |
 | `-display none -serial mon:stdio` | (`--headless`) no window; COM1 and the monitor share this terminal |
 | `-gdb tcp:127.0.0.1:1234 -S` | (`--gdb`) gdb stub on port 1234, CPU paused at start. Not `-s`: that listens on every network interface, so another machine on the network could control the emulator |
 | `-d int,cpu_reset` | (`--trace`) log interrupts and resets, the first thing to check after a triple fault |

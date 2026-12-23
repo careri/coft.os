@@ -24,7 +24,9 @@ class BadInstruction(unittest.TestCase):
     def test_post_486_mnemonics(self) -> None:
         for text in ("cmovne eax,ebx", "rdtsc", "cpuid", "rdpmc", "syscall", "emms",
                      "fxsave [eax]", "prefetchnta BYTE PTR [eax]", "sfence",
-                     "lock cmpxchg8b QWORD PTR [esi]"):
+                     "lock cmpxchg8b QWORD PTR [esi]", "popcnt eax,ebx", "lzcnt eax,ebx",
+                     "movbe eax,DWORD PTR [ebx]", "endbr32", "rdrand eax",
+                     "rdseed eax", "xgetbv"):
             self.assert_bad(text)
 
     def test_long_nop(self) -> None:
@@ -43,6 +45,7 @@ class BadInstruction(unittest.TestCase):
     def test_486_instructions(self) -> None:
         for text in ("hlt", "cli", "mov eax,DWORD PTR [esp+0x4]", "lock cmpxchg DWORD PTR [ecx],edx",
                      "xadd DWORD PTR [eax],ecx", "bswap eax", "invlpg [eax]", "ud2", "pause",
+                     "tzcnt ecx,edx",
                      "rep stos DWORD PTR es:[edi],eax", "int3"):
             self.assert_ok(text)
 

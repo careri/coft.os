@@ -42,6 +42,16 @@ impl SerialPort {
         Self { base }
     }
 
+    /// A second handle on COM1, for the panic handler when `COM1_PORT` is locked.
+    ///
+    /// # Safety
+    /// Only for the panic path: the holder of `COM1_PORT`'s lock must never run again. COM1 must
+    /// already be initialised (`init()` runs first thing in `kmain`).
+    pub unsafe fn for_panic() -> Self {
+        // SAFETY: COM1 is the 16550 at 0x3F8; the caller guarantees nobody else drives it now.
+        unsafe { Self::new(COM1) }
+    }
+
     /// Program the UART: no interrupts, 115200 baud, 8N1, FIFOs on.
     pub fn init(&mut self) {
         // SAFETY: `new` guarantees `base` is a 16550; this is its documented setup sequence.

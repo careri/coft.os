@@ -7,6 +7,7 @@ Also the cargo runner: cargo passes the built ELF path as the first argument.
     ./run.py path/to/kernel --gdb      # wait for gdb on 127.0.0.1:1234 (target remote :1234)
     ./run.py path/to/kernel --trace    # log interrupts and CPU resets
     ./run.py path/to/kernel --headless # no window (serial only)
+    ./run.py path/to/kernel --serial-file out.txt   # COM1 to a file instead of the terminal
 
 Before booting, tools/check_elf.py must pass: QEMU's -cpu 486 does not trap every instruction a
 486 lacks, so the static check is the only reliable one.
@@ -16,6 +17,7 @@ The QEMU monitor is on Ctrl-A C when headless; in the window, use Ctrl+Alt+2.
 
 import argparse
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -26,7 +28,7 @@ DEBUG_EXIT_PORT = "0xf4"
 GDB_ADDRESS = "tcp:127.0.0.1:1234"  # not -s, which listens on every network interface
 
 
-def qemu_args(kernel: str, gdb: bool, trace: bool, headless: bool) -> list[str]:
+def qemu_args(kernel: str, gdb: bool, trace: bool, headless: bool, serial_file: str | None = None) -> list[str]:
     args = [
         QEMU,
         "-cpu", "486",
@@ -36,7 +38,11 @@ def qemu_args(kernel: str, gdb: bool, trace: bool, headless: bool) -> list[str]:
         "-device", f"isa-debug-exit,iobase={DEBUG_EXIT_PORT},iosize=0x04",
     ]
     if headless:
-        args += ["-display", "none", "-serial", "mon:stdio"]
+        args += ["-display", "none"]
+    if serial_file:
+        args += ["-serial", f"file:{serial_file}"]
+    elif headless:
+        args += ["-serial", "mon:stdio"]
     else:
         args += ["-serial", "stdio"]
     if gdb:
@@ -56,8 +62,12 @@ def main() -> int:
     parser.add_argument("--gdb", action="store_true", help="start paused, gdb stub on 127.0.0.1:1234")
     parser.add_argument("--trace", action="store_true", help="log interrupts and CPU resets")
     parser.add_argument("--headless", action="store_true", help="no display window")
+    parser.add_argument("--serial-file", metavar="PATH", help="write COM1 to this file")
     opts = parser.parse_args()
 
+    if not shutil.which(QEMU):
+        print(f"run.py: {QEMU} not found (apt install qemu-system-x86)", file=sys.stderr)
+        return 2
     if not os.path.isfile(opts.kernel):
         print(f"run.py: no such kernel: {opts.kernel}", file=sys.stderr)
         return 2
@@ -68,7 +78,7 @@ def main() -> int:
         print("run.py: kernel ELF check failed, not booting", file=sys.stderr)
         return check.returncode
 
-    args = qemu_args(opts.kernel, opts.gdb, opts.trace, opts.headless)
+    args = qemu_args(opts.kernel, opts.gdb, opts.trace, opts.headless, opts.serial_file)
     print(" ".join(args), file=sys.stderr)
     sys.stderr.flush()
     # Replace this process with QEMU, so whoever started run.py (cargo, a test) owns QEMU directly

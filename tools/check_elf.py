@@ -28,10 +28,15 @@ MULTIBOOT_MAGIC = 0x1BADB002
 MULTIBOOT_SEARCH = 8192
 
 # Mnemonics a 486 does not have (Pentium and later, MMX/SSE housekeeping, AMD extensions).
+# `tzcnt` is deliberately missing: it is encoded as `rep bsf` (F3 0F BC). A 486 ignores the `rep`
+# prefix and runs `bsf`, which gives the same result for any non-zero input, and LLVM only emits
+# it (for `trailing_zeros`) where the input cannot be zero. `lzcnt` (`rep bsr`) is different: `bsr`
+# returns the index of the highest set bit, not the count of leading zeros, so it stays banned.
 POST_486 = re.compile(
     r"^(cmov\w+|cmpxchg8b|cmpxchg16b|rdtsc|rdtscp|rdpmc|rdmsr|wrmsr|cpuid|sysenter|sysexit"
     r"|syscall|sysret|fcomi\w*|fucomi\w*|fcmov\w+|fxsave|fxrstor|emms|femms|prefetch\w*"
-    r"|lfence|sfence|mfence|clflush\w*|movnti)$"
+    r"|lfence|sfence|mfence|clflush\w*|movnti"
+    r"|popcnt|lzcnt|movbe|endbr32|endbr64|rdrand|rdseed|xgetbv|xsetbv|xsave\w*|xrstor\w*)$"
 )
 SIMD_REGISTERS = re.compile(r"\b(xmm\d+|ymm\d+|mm\d)\b")
 # x87 FPU instructions all start with "f" (fld, fstp, fadd, ...); soft float must never emit them.

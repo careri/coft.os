@@ -1,0 +1,37 @@
+# `tools/qemu_session.py`: shared QEMU + gdb test session
+
+[`tools/qemu_session.py`](../../tools/qemu_session.py) holds what every test that boots the kernel
+needs: start QEMU paused, run a gdb script against it, read COM1, and always stop QEMU.
+[`test_boot.py`](test-boot.md) and [`test_output.py`](test-output.md) use it, and so will the
+step 4 test runner.
+
+```python
+with QemuSession(kernel) as session:
+    result = session.run_gdb(["break kernel::kmain", "continue", "print magic"])
+    serial = session.serial_output()
+result.require_breakpoint()   # FAIL with the stop reason if the breakpoint was not reached
+```
+
+## What it does
+
+| Part | Behaviour |
+|------|-----------|
+| Start | Refuses if `gdb` or `qemu-system-i386` is missing, or port 1234 is taken. Starts `run.py <kernel> --headless --gdb --serial-file <tmp>/com1.txt` and waits (up to 10 s) for the gdb stub. If QEMU exits first (e.g. `check_elf.py` failed in `run.py`), its stderr is part of the failure message |
+| COM1 | Written to a temporary file, not a pipe: a full pipe (64 KiB) would block QEMU |
+| `run_gdb(commands)` | `gdb -batch` with `target remote 127.0.0.1:1234`, the commands, then `kill`. 30 s timeout, reported as a failure, not a traceback |
+| Stop reason | `GdbResult.stop_reason()`: `breakpoint` if gdb printed `Breakpoint 1,`; `triple fault at <address> (<function>)` if gdb got `SIGQUIT` (how QEMU with `-no-shutdown` reports a triple fault); otherwise the signal or "unknown". `require_breakpoint()` turns anything but `breakpoint` into a failure |
+| Stop | On leaving the `with` block, on an exception, and on SIGTERM (turned into `SystemExit` so cleanup runs), QEMU is terminated, then killed after 5 s. `run.py` execs QEMU, so the started process *is* QEMU |
+
+## Exit statuses (via `main_wrapper`)
+
+| Status | Exception | Meaning |
+|--------|-----------|---------|
+| 0 | — | The test passed |
+| 1 | `SessionError` | A test failure: printed as one `FAIL  <reason>` line |
+| 2 | `SetupError` | Something missing: kernel file, symbol, tool |
+
+## Unit tests
+
+[`tools/test_qemu_session.py`](../../tools/test_qemu_session.py) checks the stop-reason detection
+on trimmed copies of real gdb output: a breakpoint hit, a triple fault before the breakpoint (forced
+by loading an empty IDT and executing `int3`), and no stop at all.

@@ -72,6 +72,18 @@ impl Writer {
         Self { column: 0, row: 0, attribute, buffer }
     }
 
+    /// A second writer on the screen, for the panic handler when `WRITER` is locked.
+    ///
+    /// It starts at the top left and writes over whatever is there.
+    ///
+    /// # Safety
+    /// Only for the panic path: the holder of `WRITER`'s lock must never run again, or the two
+    /// writers would fight over the screen.
+    pub unsafe fn for_panic(attribute: Attribute) -> Self {
+        // SAFETY: BUFFER is the text buffer; the caller guarantees nobody else writes to it.
+        unsafe { Self::new(BUFFER as *mut u16, attribute) }
+    }
+
     pub fn set_attribute(&mut self, attribute: Attribute) {
         self.attribute = attribute;
     }

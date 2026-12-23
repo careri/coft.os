@@ -27,8 +27,8 @@ pub fn panic_print(args: fmt::Arguments) {
             let _ = writer.write_fmt(args);
         }
         None => {
-            // SAFETY: the holder of the lock will never run again; we only add text to the screen.
-            let mut writer = unsafe { vga::Writer::new(0xB8000 as *mut u16, red) };
+            // SAFETY: we are panicking; the holder of the lock will never run again.
+            let mut writer = unsafe { vga::Writer::for_panic(red) };
             let _ = writer.write_fmt(args);
         }
     }
@@ -37,8 +37,8 @@ pub fn panic_print(args: fmt::Arguments) {
             let _ = port.write_fmt(args);
         }
         None => {
-            // SAFETY: as above; the UART is already initialised, and polling it is harmless.
-            let mut port = unsafe { serial::SerialPort::new(0x3F8) };
+            // SAFETY: as above; `kmain` initialised the UART before anything could lock it.
+            let mut port = unsafe { serial::SerialPort::for_panic() };
             let _ = port.write_fmt(args);
         }
     }

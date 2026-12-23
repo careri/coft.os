@@ -41,4 +41,4 @@ Bit 7 (B) means blink by default. The 16 colours are the `Color` enum.
 The blinking hardware cursor is not moved; it stays where the BIOS left it.
 
 From step 9 the buffer moves to virtual 0xC00B8000 (the higher half); only the `BUFFER` constant
-changes.
+changes. `WRITER` and the panic fallback `Writer::for_panic()` both use it.

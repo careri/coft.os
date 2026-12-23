@@ -37,6 +37,7 @@ Only the mnemonic is matched (after prefixes such as `lock` or `rep`), so a symb
 | Pentium and later | `cmov*`, `cmpxchg8b`, `rdtsc`, `rdpmc`, `rdmsr`/`wrmsr`, `cpuid`, `sysenter`/`sysexit`, `syscall`/`sysret` |
 | Long `nop` (`0F 1F`, Pentium Pro and later) | `nop DWORD PTR [eax+0x0]`: a `nop` with an operand. Plain `nop` is fine |
 | SIMD housekeeping and prefetch | `emms`, `fxsave`/`fxrstor`, `prefetch*`, `lfence`/`sfence`/`mfence`, `clflush`, `movnti` |
+| Later extensions | `popcnt`, `lzcnt`, `movbe`, `endbr32`/`endbr64`, `rdrand`, `rdseed`, `xgetbv`/`xsetbv`, `xsave*`/`xrstor*` |
 | MMX/SSE registers | any operand `mm0`–`mm7`, `xmm*`, `ymm*` |
 | x87 FPU | any mnemonic starting with `f` (`fld`, `fstp`, `fadd`, ...) |
 
@@ -45,6 +46,7 @@ Only the mnemonic is matched (after prefixes such as `lock` or `rep`), so a symb
 | `cmpxchg`, `xadd`, `bswap`, `invlpg` | New in the 486 |
 | `ud2` | Raises #UD on every CPU, a 486 too; Rust uses it for "unreachable" |
 | `pause` | Encoded as `rep nop`, which a 486 runs as a plain `nop` |
+| `tzcnt` | Encoded as `rep bsf` (F3 0F BC). A 486 ignores the prefix and runs `bsf`, which gives the same result for any non-zero input. LLVM emits it for `trailing_zeros` only where the input can't be zero; the debug kernel has one, in `core::ptr::align_offset`. (`lzcnt` = `rep bsr` stays banned: `bsr` gives the highest set bit's index, not a count) |
 
 ## Unit tests
 

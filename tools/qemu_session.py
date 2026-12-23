@@ -1,0 +1,173 @@
+"""Shared helper for tests that boot the kernel in QEMU and inspect it with gdb.
+
+    with QemuSession(kernel) as session:
+        result = session.run_gdb(["break kernel::kmain", "continue", "print magic"])
+        result.require_breakpoint()          # raises SessionError with the stop reason
+        serial = session.serial_output()
+
+The session:
+  * refuses to start if a tool is missing (exit status 2) or the gdb port is taken
+  * starts QEMU paused via run.py (--headless --gdb), COM1 written to a temporary file, so a lot of
+    serial output can never block QEMU on a full pipe
+  * always stops QEMU: on normal exit, on an exception, and on SIGTERM
+"""
+
+import re
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+from dataclasses import dataclass
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_KERNEL = ROOT / "target/i486-os/debug/kernel"
+GDB_PORT = 1234
+GDB_TIMEOUT = 30
+START_TIMEOUT = 10
+
+
+class SessionError(Exception):
+    """A test failure with a one-line reason (exit status 1)."""
+
+
+class SetupError(Exception):
+    """Something needed for the test is missing (exit status 2)."""
+
+
+@dataclass
+class GdbResult:
+    output: str
+
+    def stop_reason(self) -> str:
+        """Why the inferior stopped after `continue`: a breakpoint, a triple fault, or unknown."""
+        if re.search(r"^Breakpoint 1,", self.output, re.M):
+            return "breakpoint"
+        signal_match = re.search(r"Program (?:received|terminated with) signal (\w+)", self.output)
+        if signal_match:
+            # The location line follows the signal line.
+            where = re.compile(r"^(0x[0-9a-f]+) in (.*)$", re.M).search(self.output, signal_match.end())
+            location = f" at {where.group(1)} ({where.group(2).strip()})" if where else ""
+            if signal_match.group(1) == "SIGQUIT":
+                # QEMU with -no-shutdown reports a triple fault / shutdown to gdb as SIGQUIT.
+                return f"triple fault{location}"
+            return f"signal {signal_match.group(1)}{location}"
+        return "unknown (no breakpoint hit, no signal)"
+
+    def require_breakpoint(self) -> None:
+        reason = self.stop_reason()
+        if reason != "breakpoint":
+            raise SessionError(f"kernel did not reach the breakpoint: {reason}")
+
+
+def port_open(port: int) -> bool:
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=0.2):
+            return True
+    except OSError:
+        return False
+
+
+def require_tools(*tools: str) -> None:
+    for tool in tools:
+        if not shutil.which(tool):
+            raise SetupError(f"{tool} not found")
+
+
+def kernel_path(argv: list[str]) -> Path:
+    kernel = Path(argv[1]) if len(argv) > 1 else DEFAULT_KERNEL
+    if not kernel.is_file():
+        raise SetupError(f"no such file: {kernel}")
+    return kernel
+
+
+class QemuSession:
+    def __init__(self, kernel: Path):
+        self.kernel = kernel
+        self.qemu: subprocess.Popen | None = None
+        self._serial_dir = tempfile.TemporaryDirectory(prefix="os-test-")
+        self.serial_file = Path(self._serial_dir.name) / "com1.txt"
+        self._previous_sigterm = None
+
+    def __enter__(self) -> "QemuSession":
+        require_tools("gdb", "qemu-system-i386")
+        if port_open(GDB_PORT):
+            raise SessionError(f"port {GDB_PORT} is already in use (another QEMU running?)")
+        # Turn SIGTERM into SystemExit, so `finally` / `__exit__` runs and QEMU is stopped.
+        self._previous_sigterm = signal.signal(signal.SIGTERM, _raise_system_exit)
+        # run.py execs QEMU, so this Popen is the QEMU process itself.
+        self.qemu = subprocess.Popen(
+            [str(ROOT / "run.py"), str(self.kernel), "--headless", "--gdb",
+             "--serial-file", str(self.serial_file)],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
+        )
+        try:
+            self._wait_for_gdb_stub()
+        except BaseException:
+            self.__exit__(None, None, None)
+            raise
+        return self
+
+    def _wait_for_gdb_stub(self) -> None:
+        deadline = time.monotonic() + START_TIMEOUT
+        while time.monotonic() < deadline:
+            if self.qemu.poll() is not None:
+                stderr = self.qemu.stderr.read().strip()
+                raise SessionError(f"QEMU exited before its gdb stub started:\n{stderr}")
+            if port_open(GDB_PORT):
+                return
+            time.sleep(0.1)
+        raise SessionError(f"QEMU gdb stub did not start within {START_TIMEOUT} s")
+
+    def run_gdb(self, commands: list[str]) -> GdbResult:
+        """Run gdb in batch mode against the stub; `kill` is appended to end the session."""
+        script = ["set confirm off", "set pagination off", f"target remote 127.0.0.1:{GDB_PORT}",
+                  *commands, "kill"]
+        args = ["gdb", "-batch", "-nx", str(self.kernel)]
+        for command in script:
+            args += ["-ex", command]
+        try:
+            completed = subprocess.run(args, capture_output=True, text=True, timeout=GDB_TIMEOUT)
+        except subprocess.TimeoutExpired as error:
+            raise SessionError(f"gdb did not finish within {GDB_TIMEOUT} s") from error
+        return GdbResult(completed.stdout + completed.stderr)
+
+    def serial_output(self) -> str:
+        """Everything the kernel wrote to COM1 so far, with "\\r\\n" turned into "\\n"."""
+        try:
+            return self.serial_file.read_text(errors="replace").replace("\r\n", "\n")
+        except FileNotFoundError:
+            return ""
+
+    def __exit__(self, *exc) -> None:
+        if self.qemu is not None and self.qemu.poll() is None:
+            self.qemu.terminate()
+            try:
+                self.qemu.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                self.qemu.kill()
+                self.qemu.wait()
+        if self._previous_sigterm is not None:
+            signal.signal(signal.SIGTERM, self._previous_sigterm)
+            self._previous_sigterm = None
+        self._serial_dir.cleanup()
+
+
+def _raise_system_exit(signum, frame):
+    raise SystemExit(128 + signum)
+
+
+def main_wrapper(test) -> int:
+    """Run `test()` and map errors to exit statuses: SessionError → 1, SetupError → 2."""
+    name = Path(sys.argv[0]).name
+    try:
+        return test()
+    except SetupError as error:
+        print(f"{name}: {error}", file=sys.stderr)
+        return 2
+    except SessionError as error:
+        print(f"FAIL  {error}")
+        return 1

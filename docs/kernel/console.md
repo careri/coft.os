@@ -31,8 +31,11 @@ lock is held by code that will never run again, and `lock()` would spin forever.
 
 | Writer | Lock free | Lock held |
 |--------|-----------|-----------|
-| Screen | Use `WRITER`, switch to white on red | Make a fresh `Writer` on 0xB8000 (it starts at the top left, over old text) |
-| COM1 | Use `COM1_PORT` | Make a fresh `SerialPort` on 0x3F8 (already initialised) |
+| Screen | Use `WRITER`, switch to white on red | `vga::Writer::for_panic()`: a second writer on the text buffer (it starts at the top left, over old text) |
+| COM1 | Use `COM1_PORT` | `serial::SerialPort::for_panic()`: a second handle on COM1 (already initialised) |
+
+The fallbacks live in `vga` and `serial` and use their private `BUFFER` and `COM1` constants, so
+when an address changes (the VGA buffer moves to 0xC00B8000 at step 9) the panic path follows.
 
 Example (forced by setting `magic` to 0 in gdb):
 
