@@ -22,6 +22,7 @@ Everything needed to compile the kernel and boot it in an emulator (roadmap step
 | [`Cargo.toml`](../../Cargo.toml), [`Cargo.lock`](../../Cargo.lock), [`kernel/`](../../kernel) | The workspace and the kernel crate | [workspace.md](workspace.md) |
 | [`run.py`](../../run.py) | Boots a kernel ELF in QEMU | [run-py.md](run-py.md) |
 | [`tools/check_elf.py`](../../tools/check_elf.py) | Checks the kernel ELF: 32-bit, loaded at 1 MiB, entry `_start`, 486 instructions only | [check-elf.md](check-elf.md) |
+| [`tools/test_boot.py`](../../tools/test_boot.py) | Boots in QEMU, checks in gdb that `kmain` runs with the Multiboot magic | [test-boot.md](test-boot.md) |
 | [`.gitignore`](../../.gitignore) | Keeps `target/` (build output) and `tmp/` (local notes) out of git | — |
 
 ## Build flow

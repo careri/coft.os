@@ -8,6 +8,13 @@ SECTIONS
     . = 1M;
     __kernel_start = .;
 
+    /* Multiboot 1 header: must be in the first 8 KiB of the file, 4-byte aligned. KEEP stops
+     * the linker from dropping it as unused (nothing references it). */
+    .multiboot :
+    {
+        KEEP(*(.multiboot))
+    }
+
     .text : ALIGN(4K)
     {
         *(.text .text.*)

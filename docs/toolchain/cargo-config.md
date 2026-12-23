@@ -32,9 +32,16 @@ json-target-spec = true
 Why this needs nightly: `rustup` only ships prebuilt `core` for built-in targets. A custom target
 needs `core` compiled from source, and `build-std` is still unstable.
 
-## Planned additions
+## `[target.'cfg(target_os = "none")']`
 
-| Step | Addition | Purpose |
-|------|----------|---------|
-| 2 | `[target.'cfg(target_os = "none")'] runner = "./run.py"` | `cargo run` boots the kernel in QEMU |
-| 4 | the same runner, used by `cargo test` | kernel tests run inside QEMU |
+| Key | Value | Meaning |
+|-----|-------|---------|
+| `runner` | `./run.py` | `cargo run` calls `run.py <path to kernel ELF> [args after --]` instead of executing the ELF on the host. The path is relative to the repo root (the folder holding `.cargo/`), so it works from any subfolder |
+
+| Command | Effect |
+|---------|--------|
+| `cargo run` | Build, then boot in a QEMU window |
+| `cargo run -- --headless --gdb` | Build, then boot paused and wait for gdb (see [run-py.md](run-py.md)) |
+
+`cfg(target_os = "none")` matches our target (`"os": "none"`), so the runner never applies to host
+builds. From step 4, `cargo test` uses the same runner.

@@ -1,18 +1,27 @@
 //! The kernel binary.
 //!
-//! Step 1: a freestanding binary. There is no OS underneath and no C runtime, so there is no
-//! `main`: the linker script makes `_start` the entry point. Nothing calls it yet; step 2 adds a
-//! Multiboot header and a boot stub that sets up a stack and jumps here.
+//! There is no OS underneath and no C runtime, so there is no `main`. A Multiboot loader jumps to
+//! `_start` in [`boot`], which sets up a stack and calls [`kmain`].
 
 #![no_std]
 #![no_main]
 
+mod boot;
+
 use core::arch::asm;
 use core::panic::PanicInfo;
 
-/// Entry point. The name must be exactly `_start` (see `ENTRY` in `linker.ld`), so it is not mangled.
-#[unsafe(no_mangle)]
-pub extern "C" fn _start() -> ! {
+/// The first Rust code to run, called by `_start` in [`boot`].
+///
+/// `magic` is the value the bootloader left in EAX, and `multiboot_info` the physical address of
+/// the Multiboot information structure (EBX).
+pub extern "C" fn kmain(magic: u32, multiboot_info: u32) -> ! {
+    if magic != boot::BOOTLOADER_MAGIC {
+        // Not started by a Multiboot loader: the info pointer means nothing. Nothing to print to
+        // yet (step 3), so stop.
+        halt_forever();
+    }
+    let _ = multiboot_info; // parsed at step 8
     halt_forever()
 }
 

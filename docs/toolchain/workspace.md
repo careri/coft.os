@@ -14,6 +14,7 @@ members = ["kernel"]
 
 [profile.dev]
 panic = "abort"
+debug = "full"   # variable names and types for gdb
 
 [profile.release]
 panic = "abort"
@@ -23,6 +24,7 @@ panic = "abort"
 |-----|---------|
 | `resolver = "3"` | The current cargo dependency resolver (the default for edition 2024) |
 | `members` | Crates in the workspace. They share one `target/` and one `Cargo.lock` |
+| `debug = "full"` | Full debug info in dev builds, so gdb can show variables and arguments, not only line numbers. [`test_boot.py`](test-boot.md) relies on it |
 | `panic = "abort"` | No unwinding: a panic goes straight to the panic handler. The target spec already says this; stating it in the profiles keeps cargo from expecting unwinding support |
 
 ## `Cargo.lock`

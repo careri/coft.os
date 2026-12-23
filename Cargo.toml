@@ -4,6 +4,7 @@ members = ["kernel"]
 
 [profile.dev]
 panic = "abort"
+debug = "full"   # variable names and types for gdb
 
 [profile.release]
 panic = "abort"

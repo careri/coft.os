@@ -12,8 +12,8 @@ the full QEMU command line to stderr before running it, then returns QEMU's exit
 | `./run.py <kernel> --gdb` | Start paused and wait for gdb on port 1234 |
 | `./run.py <kernel> --trace` | Log every interrupt and CPU reset to stderr |
 
-The flags combine, e.g. `--headless --gdb`. Later, cargo uses it as the runner, so `cargo run` and
-`cargo test` call it with the built ELF (see [cargo-config.md](cargo-config.md)).
+The flags combine, e.g. `--headless --gdb`. Cargo uses it as the runner, so `cargo run -- <flags>`
+calls it with the built ELF; `cargo test` will too from step 4 (see [cargo-config.md](cargo-config.md)).
 
 ## QEMU options it uses
 
