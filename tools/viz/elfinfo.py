@@ -1,0 +1,302 @@
+#!/usr/bin/env python3
+"""Static facts about the kernel ELF, as JSON for the boot visualiser's start page.
+
+    tools/viz/elfinfo.py [path/to/kernel] [-o out.json]   (default kernel: target/i486-os/debug/kernel)
+
+Reads the ELF with readelf, nm and objdump (no emulator) and produces:
+  * sections: name, VMA, LMA, size, flags
+  * symbols: functions and data objects with address, size, kind
+  * functions: per function, its instructions (address, length, text, kind, call/jump target)
+  * call_graph: who calls whom, from `_start` down
+  * multiboot: the decoded Multiboot 1 header
+  * kernel_range: __kernel_start..__kernel_end, used to classify addresses
+  * regions / boot_phases: the fixed PC memory regions and boot phases, with typical numbers
+
+Exits 0 on success, 2 if the kernel or a tool is missing.
+"""
+
+import argparse
+import json
+import re
+import struct
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent.parent
+DEFAULT_KERNEL = ROOT / "target/i486-os/debug/kernel"
+MULTIBOOT_MAGIC = 0x1BADB002
+
+# Fixed regions of a PC's first megabyte (and the reset vector), for the memory map.
+REGIONS = [
+    {"name": "IVT", "start": 0x00000, "end": 0x003FF, "kind": "bios-data",
+     "about": "Real-mode interrupt vector table"},
+    {"name": "BDA", "start": 0x00400, "end": 0x004FF, "kind": "bios-data",
+     "about": "BIOS data area"},
+    {"name": "Conventional memory", "start": 0x00500, "end": 0x9FBFF, "kind": "ram",
+     "about": "Free low memory; the Multiboot info lives here"},
+    {"name": "EBDA", "start": 0x9FC00, "end": 0x9FFFF, "kind": "bios-data",
+     "about": "Extended BIOS data area"},
+    {"name": "VGA memory", "start": 0xA0000, "end": 0xBFFFF, "kind": "device",
+     "about": "Video memory; the text screen is at 0xB8000"},
+    {"name": "Option ROMs", "start": 0xC0000, "end": 0xDFFFF, "kind": "rom",
+     "about": "VGA BIOS, network boot ROM, QEMU's Multiboot loader (multiboot_dma.bin)"},
+    {"name": "SeaBIOS (32-bit)", "start": 0xE0000, "end": 0xEFFFF, "kind": "rom",
+     "about": "Most of the BIOS runs here, in 32-bit mode"},
+    {"name": "SeaBIOS (real mode)", "start": 0xF0000, "end": 0xFFFFF, "kind": "rom",
+     "about": "BIOS entry, 16-bit real mode"},
+    {"name": "Reset vector", "start": 0xFFFFFFF0, "end": 0xFFFFFFFF, "kind": "rom",
+     "about": "The CPU's first instruction after power-on (CS base 0xFFFF0000)"},
+]
+
+# The boot as phases. Instruction counts are typical values measured with QEMU 10.2.1
+# (-cpu 486 -m 32M); the live and recorded views replace them with real ones.
+BOOT_PHASES = [
+    {"name": "Reset vector", "where": "0xFFFFFFF0", "instructions": 90,
+     "about": "The CPU starts in 16-bit real mode at the top of the address space and jumps into the BIOS."},
+    {"name": "SeaBIOS, real mode", "where": "0xF0000-0xFFFFF", "instructions": 42085,
+     "about": "BIOS entry: basic setup, then the switch to 32-bit mode."},
+    {"name": "SeaBIOS, 32-bit", "where": "0xE0000-0xEFFFF and a copy near the top of RAM",
+     "instructions": 6040740,
+     "about": "Finds RAM and devices (PCI), sets up tables, copies itself to the top of RAM."},
+    {"name": "Option ROMs", "where": "0xC0000-0xDFFFF", "instructions": 418459,
+     "about": "Runs the VGA BIOS (text mode 3) and other ROMs, last QEMU's Multiboot loader."},
+    {"name": "Multiboot loader", "where": "option ROM multiboot_dma.bin",
+     "instructions": None,
+     "about": "Copies the kernel's ELF segments to 1 MiB, builds the Multiboot info, enters "
+              "protected mode with EAX = 0x2BADB002 and EBX = info address, jumps to the ELF entry."},
+    {"name": "Kernel", "where": "_start", "instructions": None,
+     "about": "_start sets up the stack and calls kmain."},
+]
+
+
+class ToolError(Exception):
+    pass
+
+
+def run(*cmd: str) -> str:
+    try:
+        return subprocess.run(cmd, check=True, capture_output=True, text=True).stdout
+    except FileNotFoundError as error:
+        raise ToolError(f"{cmd[0]} not found (apt install binutils)") from error
+    except subprocess.CalledProcessError as error:
+        raise ToolError(f"{' '.join(cmd)} failed: {error.stderr.strip()}") from error
+
+
+# ---------------------------------------------------------------------------- parsing tool output
+
+SECTION_LINE = re.compile(
+    r"^\s*\[\s*\d+\]\s+(\S+)\s+\S+\s+([0-9a-f]{8})\s+([0-9a-f]{6,8})\s+([0-9a-f]{6,8})\s+\S+\s+(\S*)\s")
+LOAD_LINE = re.compile(
+    r"^\s*LOAD\s+0x([0-9a-f]+)\s+0x([0-9a-f]+)\s+0x([0-9a-f]+)\s+0x([0-9a-f]+)\s+0x([0-9a-f]+)")
+
+
+def parse_sections(readelf_sections: str, readelf_segments: str) -> list[dict]:
+    """Allocated sections (those with flag A) with VMA, LMA and size."""
+    loads = [  # (file offset, vaddr, paddr, filesz)
+        tuple(int(value, 16) for value in match.groups()[:4])
+        for match in map(LOAD_LINE.match, readelf_segments.splitlines()) if match
+    ]
+    sections = []
+    for line in readelf_sections.splitlines():
+        match = SECTION_LINE.match(line)
+        if not match or "A" not in match.group(5):
+            continue
+        name, vma, _offset, size, flags = match.groups()
+        vma, size = int(vma, 16), int(size, 16)
+        lma = vma
+        for _off, vaddr, paddr, _filesz in loads:
+            if vaddr <= vma < vaddr + max(size, 1) or vaddr == vma:
+                lma = paddr + (vma - vaddr)
+                break
+        sections.append({"name": name, "vma": vma, "lma": lma, "size": size, "flags": flags})
+    return sections
+
+
+NM_LINE = re.compile(r"^([0-9a-f]{8})(?: ([0-9a-f]{8}))? (\w) (.+)$")
+
+
+def parse_symbols(nm_output: str) -> list[dict]:
+    """Symbols sorted by address. Missing sizes (assembly labels) are filled from the next symbol."""
+    symbols = []
+    for line in nm_output.splitlines():
+        match = NM_LINE.match(line)
+        if not match:
+            continue
+        address, size, kind, name = match.groups()
+        kind_name = {"t": "function", "r": "rodata", "d": "data", "b": "bss"}.get(kind.lower(), "other")
+        symbols.append({"name": name, "address": int(address, 16),
+                        "size": int(size, 16) if size else None, "kind": kind_name,
+                        "global": kind.isupper()})
+    symbols.sort(key=lambda symbol: symbol["address"])
+    for index, symbol in enumerate(symbols):
+        if symbol["size"] is None and symbol["kind"] == "function":
+            later = [s["address"] for s in symbols[index + 1:] if s["address"] > symbol["address"]]
+            symbol["size"] = (later[0] - symbol["address"]) if later else 0
+    return symbols
+
+
+FUNCTION_HEADER = re.compile(r"^([0-9a-f]{8}) <(.+)>:$")
+INSTRUCTION_LINE = re.compile(r"^\s*([0-9a-f]+):\s+(.*)$")
+TARGET = re.compile(r"^([0-9a-f]+) <(.+?)(?:\+0x([0-9a-f]+))?>$")
+
+
+def instruction_kind(mnemonic: str) -> str:
+    if mnemonic.startswith("call"):
+        return "call"
+    if mnemonic.startswith("ret"):
+        return "ret"
+    if mnemonic == "jmp":
+        return "jmp"
+    if mnemonic.startswith("j"):
+        return "branch"
+    if mnemonic == "hlt":
+        return "hlt"
+    if mnemonic in ("iret", "iretd"):
+        return "iret"
+    return "other"
+
+
+def parse_disassembly(objdump_output: str) -> list[dict]:
+    """Functions with their instructions. Lengths come from the next instruction's address."""
+    functions: list[dict] = []
+    for line in objdump_output.splitlines():
+        header = FUNCTION_HEADER.match(line)
+        if header:
+            functions.append({"name": header.group(2), "address": int(header.group(1), 16),
+                              "instructions": []})
+            continue
+        match = INSTRUCTION_LINE.match(line)
+        if not match or not functions:
+            continue
+        address, text = int(match.group(1), 16), match.group(2).strip()
+        if text.startswith("(bad)") or not text:
+            continue
+        words = text.split(None, 1)
+        mnemonic, operands = words[0], (words[1] if len(words) > 1 else "")
+        instruction = {"address": address, "text": text, "kind": instruction_kind(mnemonic)}
+        target = TARGET.match(operands.strip())
+        if target and instruction["kind"] in ("call", "jmp", "branch"):
+            instruction["target"] = int(target.group(1), 16)
+            instruction["target_function"] = target.group(2)
+            instruction["target_offset"] = int(target.group(3), 16) if target.group(3) else 0
+        functions[-1]["instructions"].append(instruction)
+    for function in functions:
+        instructions = function["instructions"]
+        # The linker pads between functions with int3 (0xCC); it is not part of the function.
+        while len(instructions) > 1 and instructions[-1]["text"] == "int3":
+            instructions.pop()
+        for this, following in zip(instructions, instructions[1:]):
+            this["length"] = following["address"] - this["address"]
+        if instructions:
+            instructions[-1]["length"] = None  # unknown without the section end
+    return functions
+
+
+def call_graph(functions: list[dict], root: str = "_start") -> dict[str, list[str]]:
+    """Direct calls and tail jumps (jmp to another function's start), reachable from `root`."""
+    edges: dict[str, list[str]] = {}
+    for function in functions:
+        callees = []
+        for instruction in function["instructions"]:
+            is_call = instruction["kind"] == "call"
+            is_tail = (instruction["kind"] == "jmp" and instruction.get("target_offset") == 0
+                       and instruction.get("target_function") != function["name"])
+            if (is_call or is_tail) and "target_function" in instruction:
+                callee = instruction["target_function"]
+                if callee not in callees:
+                    callees.append(callee)
+        edges[function["name"]] = callees
+    reachable, pending = {}, [root]
+    while pending:
+        name = pending.pop()
+        if name in reachable or name not in edges:
+            continue
+        reachable[name] = edges[name]
+        pending.extend(edges[name])
+    return reachable
+
+
+def decode_multiboot(data: bytes, file_offset_to_address) -> dict | None:
+    for offset in range(0, min(len(data), 8192) - 11, 4):
+        magic, flags, checksum = struct.unpack_from("<III", data, offset)
+        if magic == MULTIBOOT_MAGIC:
+            return {"file_offset": offset, "address": file_offset_to_address(offset),
+                    "magic": magic, "flags": flags, "checksum": checksum,
+                    "valid": (magic + flags + checksum) & 0xFFFFFFFF == 0,
+                    "flag_bits": {"page_align_modules": bool(flags & 1),
+                                  "memory_map": bool(flags & 2),
+                                  "address_fields": bool(flags & (1 << 16))}}
+    return None
+
+
+# ---------------------------------------------------------------------------- putting it together
+
+def analyse(kernel: Path) -> dict:
+    sections = parse_sections(run("readelf", "-SW", str(kernel)), run("readelf", "-lW", str(kernel)))
+    symbols = parse_symbols(run("nm", "-n", "-S", "--demangle", str(kernel)))
+    functions = parse_disassembly(run("objdump", "-d", "-C", "--no-show-raw-insn", "-M", "intel",
+                                      str(kernel)))
+    header = run("readelf", "-h", str(kernel))
+    entry = int(re.search(r"Entry point address:\s+0x([0-9a-f]+)", header).group(1), 16)
+    by_name = {symbol["name"]: symbol["address"] for symbol in symbols}
+
+    segments = run("readelf", "-lW", str(kernel))
+    loads = [tuple(int(v, 16) for v in m.groups()[:4])
+             for m in map(LOAD_LINE.match, segments.splitlines()) if m]
+
+    def file_offset_to_address(offset: int) -> int | None:
+        for file_offset, vaddr, _paddr, filesz in loads:
+            if file_offset <= offset < file_offset + filesz:
+                return vaddr + offset - file_offset
+        return None
+
+    # Exact instruction lengths from the raw bytes (also for each function's last instruction).
+    raw = run("objdump", "-d", "-M", "intel", str(kernel))
+    lengths = {int(m.group(1), 16): len(m.group(2).split())
+               for m in re.finditer(r"^\s*([0-9a-f]+):\t((?:[0-9a-f]{2} )+)", raw, re.M)}
+    for function in functions:
+        for instruction in function["instructions"]:
+            instruction["length"] = lengths.get(instruction["address"], instruction["length"])
+
+    commit = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "--short", "HEAD"],
+                            capture_output=True, text=True).stdout.strip() or None
+    return {
+        "kernel": {"path": str(kernel), "commit": commit, "entry": entry,
+                   "profile": kernel.parent.name},
+        "kernel_range": {"start": by_name.get("__kernel_start"), "end": by_name.get("__kernel_end")},
+        "sections": sections,
+        "symbols": [s for s in symbols if not s["name"].startswith("__kernel_")],
+        "functions": functions,
+        "call_graph": call_graph(functions),
+        "multiboot": decode_multiboot(kernel.read_bytes(), file_offset_to_address),
+        "regions": REGIONS,
+        "boot_phases": BOOT_PHASES,
+    }
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("kernel", nargs="?", default=str(DEFAULT_KERNEL))
+    parser.add_argument("-o", "--output", help="write JSON here instead of stdout")
+    opts = parser.parse_args()
+    kernel = Path(opts.kernel)
+    if not kernel.is_file():
+        print(f"elfinfo.py: no such file: {kernel}", file=sys.stderr)
+        return 2
+    try:
+        info = analyse(kernel)
+    except ToolError as error:
+        print(f"elfinfo.py: {error}", file=sys.stderr)
+        return 2
+    text = json.dumps(info, separators=(",", ":"))
+    if opts.output:
+        Path(opts.output).parent.mkdir(parents=True, exist_ok=True)
+        Path(opts.output).write_text(text)
+    else:
+        print(text)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
