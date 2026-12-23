@@ -1,6 +1,6 @@
 # The target spec: `i486-os.json`
 
-[`i486-os.json`](../i486-os.json) tells `rustc` and LLVM what machine the kernel is compiled for:
+[`i486-os.json`](../../i486-os.json) tells `rustc` and LLVM what machine the kernel is compiled for:
 the CPU, how data is laid out in memory, how floating point works, and how the result is linked.
 Rust has no built-in target for a bare-metal 486, so we describe one ourselves.
 
@@ -8,7 +8,7 @@ Rust has no built-in target for a bare-metal 486, so we describe one ourselves.
 
 | Where | What happens |
 |-------|--------------|
-| [`.cargo/config.toml`](../.cargo/config.toml) `build.target` | Every `cargo build` uses this target |
+| [`.cargo/config.toml`](../../.cargo/config.toml) `build.target` | Every `cargo build` uses this target |
 | `[unstable] build-std` | No prebuilt `core` exists for a custom target, so cargo compiles `core`, `compiler_builtins` and `alloc` from source (`rust-src`) for it |
 | `[unstable] json-target-spec` | Nightly refuses `.json` targets without this flag |
 | `target/i486-os/` | Build output lands here, named after the JSON file |

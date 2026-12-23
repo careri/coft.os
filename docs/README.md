@@ -1,7 +1,7 @@
 # Docs
 
-How the pieces of this OS work, one file per topic.
+How the pieces of this OS work. One subfolder per area, matching the roadmap steps.
 
-| Doc | Covers |
-|-----|--------|
-| [target-spec.md](target-spec.md) | `i486-os.json`: the custom Rust target for a bare-metal 486 |
+| Folder | Doc | Covers |
+|--------|-----|--------|
+| `toolchain/` | [target-spec.md](toolchain/target-spec.md) | `i486-os.json`: the custom Rust target for a bare-metal 486 |
