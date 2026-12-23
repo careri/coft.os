@@ -38,11 +38,10 @@ standard library's own lock file inside `rust-src`, so the pinned nightly pins t
 
 | File | Content |
 |------|---------|
-| [`kernel/Cargo.toml`](../../kernel/Cargo.toml) | Package `kernel`, edition 2024, built as a library from `src/lib.rs` |
-| [`kernel/src/lib.rs`](../../kernel/src/lib.rs) | Only `#![no_std]`. It exists to prove that `core` builds for the target |
+| [`kernel/Cargo.toml`](../../kernel/Cargo.toml) | Package `kernel`, edition 2024, one binary from `src/main.rs`. `test = false` and `bench = false` until the kernel test harness exists (step 4) |
+| [`kernel/build.rs`](../../kernel/build.rs) | Passes the linker script to the linker (see [linker-script.md](../kernel/linker-script.md)) |
+| [`kernel/linker.ld`](../../kernel/linker.ld) | The kernel's memory layout |
+| [`kernel/src/main.rs`](../../kernel/src/main.rs) | `#![no_std]`, `#![no_main]`, `_start` and the panic handler (see [freestanding.md](../kernel/freestanding.md)) |
 
 `#![no_std]` means the crate links only `core` (and later `alloc`), not `std`: there is no OS to
 provide files, threads or a heap.
-
-At step 1 the kernel becomes a binary: `#![no_main]`, a `_start` entry point, a panic handler and a
-linker script.
