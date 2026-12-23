@@ -17,7 +17,7 @@ sequenceDiagram
     L->>L: load the ELF segments at their physical addresses (1 MiB), zero .bss
     L->>L: build the Multiboot info (memory map) in low memory
     L->>S: jump to the ELF entry point<br/>32-bit protected mode, paging off, interrupts off<br/>EAX = 0x2BADB002, EBX = info address
-    S->>S: ESP = boot_stack_top, cld, align, push EBX, push EAX
+    S->>S: ESP = boot_stack_top, clear EFLAGS, align, push EBX, push EAX
     S->>K: call kmain(magic, multiboot_info)
     K->>K: check magic, then halt (for now)
 ```
@@ -47,13 +47,14 @@ ELF headers; the optional address fields (flag bit 16) are not needed.
 | `EBX` | Physical address of the Multiboot info | Memory map and modules, parsed at step 8 |
 | Segments | Flat 4 GiB, but in the loader's GDT | Step 5 loads our own GDT |
 | `ESP` | Undefined | `_start` must set it before any `push` or `call` |
+| `EFLAGS` | Only `IF` = 0 and `VM` = 0 are defined | `_start` clears all flags |
 
 ## `_start`, line by line
 
 | Instruction | Why |
 |-------------|-----|
 | `mov esp, offset boot_stack_top` | Point the stack at the top of a 16 KiB array in `.bss`. Stacks grow down |
-| `cld` | Clear the direction flag. Rust (and the C ABI) assume it is clear, so `memcpy` copies upwards |
+| `push 0` / `popfd` | Clear all of EFLAGS. Multiboot only defines `IF` and `VM`; the rest is whatever the loader left. This also clears the direction flag, which Rust (and the C ABI) assume is clear, so `memcpy` copies upwards |
 | `sub esp, 8` | The i386 System V ABI wants `ESP` 16-byte aligned at a `call`. Two 4-byte pushes follow, so pad by 8 |
 | `push ebx` / `push eax` | Arguments go on the stack right to left: `kmain(magic = EAX, multiboot_info = EBX)` |
 | `call kmain` | Into Rust |
@@ -65,6 +66,7 @@ ELF headers; the optional address fields (flag bit 16) are not needed.
 |------|--------|
 | `global_asm!` | The assembly lives in a Rust file. Rust's inline assembly uses Intel syntax |
 | `const` operands | `{magic}`, `{flags}`, `{checksum}`, `{stack_size}` are filled in from Rust constants, so the numbers live in one place |
+| `.type _start, @function` | Marks `_start` as a function in the symbol table, so gdb and `objdump` treat it as code |
 | `sym crate::kmain` | Inserts the (mangled) symbol name of `kmain`, so it needs no `#[no_mangle]` |
 | `.section .bss.boot_stack, "aw", @nobits` | The stack takes no space in the file; the loader zeroes it |
 | `kmain(magic, multiboot_info)` | `extern "C"`, so the stack arguments pushed by `_start` line up. Halts if `magic` is wrong |

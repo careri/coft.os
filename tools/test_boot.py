@@ -9,10 +9,12 @@ Starts QEMU paused with its gdb stub, lets gdb run to a breakpoint in `kmain`, a
   * multiboot_info is a non-zero address inside RAM
   * ESP lies inside the boot stack
 
-Needs a debug build (for the argument names). Exits 0 if all checks pass, 1 otherwise.
+Needs a debug build (for the argument names). Exits 0 if all checks pass, 1 if a check fails,
+2 if the kernel, a symbol or a tool is missing.
 """
 
 import re
+import shutil
 import socket
 import subprocess
 import sys
@@ -22,42 +24,50 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_KERNEL = ROOT / "target/i486-os/debug/kernel"
 GDB_PORT = 1234
+GDB_TIMEOUT = 30
 BOOTLOADER_MAGIC = 0x2BADB002
 RAM_SIZE = 32 * 1024 * 1024  # matches run.py's -m 32M
 
 
-def wait_for_port(port: int, timeout: float) -> bool:
+def port_open(port: int) -> bool:
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=0.2):
+            return True
+    except OSError:
+        return False
+
+
+def wait_for_port(port: int, qemu: subprocess.Popen, timeout: float) -> bool:
     deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        try:
-            with socket.create_connection(("127.0.0.1", port), timeout=0.2):
-                return True
-        except OSError:
-            time.sleep(0.1)
+    while time.monotonic() < deadline and qemu.poll() is None:
+        if port_open(port):
+            return True
+        time.sleep(0.1)
     return False
 
 
-def symbol(kernel: Path, name: str) -> int:
+def symbol(kernel: Path, name: str) -> int | None:
     symbols = subprocess.run(["nm", str(kernel)], check=True, capture_output=True, text=True).stdout
-    return int(re.search(rf"^([0-9a-f]+) \w {name}$", symbols, re.M).group(1), 16)
+    match = re.search(rf"^([0-9a-f]+) \w {name}$", symbols, re.M)
+    return int(match.group(1), 16) if match else None
 
 
 def run_gdb(kernel: Path) -> str:
     commands = [
         "set confirm off",
         "set pagination off",
-        f"target remote :{GDB_PORT}",
+        f"target remote 127.0.0.1:{GDB_PORT}",
         "break kernel::kmain",
         "continue",
-        'printf "magic=%#x\\n", magic',
-        'printf "info=%#x\\n", multiboot_info',
-        'printf "esp=%#x\\n", $esp',
+        'printf "magic=0x%x\\n", magic',
+        'printf "info=0x%x\\n", multiboot_info',
+        'printf "esp=0x%x\\n", $esp',
         "kill",
     ]
     args = ["gdb", "-batch", "-nx", str(kernel)]
     for command in commands:
         args += ["-ex", command]
-    return subprocess.run(args, capture_output=True, text=True, timeout=30).stdout
+    return subprocess.run(args, capture_output=True, text=True, timeout=GDB_TIMEOUT).stdout
 
 
 def value(output: str, name: str) -> int | None:
@@ -70,25 +80,43 @@ def main() -> int:
     if not kernel.is_file():
         print(f"test_boot.py: no such file: {kernel}", file=sys.stderr)
         return 2
+    for tool in ("gdb", "nm", "qemu-system-i386"):
+        if not shutil.which(tool):
+            print(f"test_boot.py: {tool} not found", file=sys.stderr)
+            return 2
+    stack_bottom = symbol(kernel, "boot_stack_bottom")
+    stack_top = symbol(kernel, "boot_stack_top")
+    if stack_bottom is None or stack_top is None:
+        print("test_boot.py: kernel has no boot_stack_bottom/boot_stack_top symbols", file=sys.stderr)
+        return 2
+    if port_open(GDB_PORT):
+        print(f"FAIL  port {GDB_PORT} is already in use (another QEMU running?)")
+        return 1
 
+    # run.py replaces itself with QEMU (exec), so this Popen is QEMU and terminate() stops it.
     qemu = subprocess.Popen(
         [str(ROOT / "run.py"), str(kernel), "--headless", "--gdb"],
         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
     )
     try:
-        if not wait_for_port(GDB_PORT, timeout=5):
+        if not wait_for_port(GDB_PORT, qemu, timeout=10):
             print("FAIL  QEMU gdb stub did not start")
-            print(qemu.stderr.read() if qemu.poll() is not None else "")
+            if qemu.poll() is not None:
+                print(qemu.stderr.read())
             return 1
-        output = run_gdb(kernel)
+        try:
+            output = run_gdb(kernel)
+        except subprocess.TimeoutExpired:
+            print(f"FAIL  gdb did not finish within {GDB_TIMEOUT} s")
+            return 1
     finally:
         qemu.terminate()
-        qemu.wait(timeout=5)
+        try:
+            qemu.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            qemu.kill()
 
-    stack_bottom = symbol(kernel, "boot_stack_bottom")
-    stack_top = symbol(kernel, "boot_stack_top")
     magic, info, esp = value(output, "magic"), value(output, "info"), value(output, "esp")
-
     checks = {
         "kmain reached": magic is not None,
         f"magic == {BOOTLOADER_MAGIC:#x}": magic == BOOTLOADER_MAGIC,

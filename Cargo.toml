@@ -4,7 +4,7 @@ members = ["kernel"]
 
 [profile.dev]
 panic = "abort"
-debug = "full"   # variable names and types for gdb
+debug = "full"   # gdb needs variable names; the dev default here gave line tables only
 
 [profile.release]
 panic = "abort"

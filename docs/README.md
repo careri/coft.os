@@ -1,8 +1,10 @@
 # Docs
 
-How the pieces of this OS work. One subfolder per area, matching the roadmap steps.
+How the pieces of this OS work. One subfolder per area. [steps.md](steps.md) lists the steps the
+OS is built in; docs and code comments refer to them as "step N".
 
 | Folder | Covers |
 |--------|--------|
+| [steps.md](steps.md) | The build steps, their state, and the decisions that shape the code |
 | [toolchain/](toolchain/README.md) | Compiling for a bare-metal 486 and booting it in QEMU (step 0) |
-| [kernel/](kernel/README.md) | The kernel binary: freestanding Rust, memory layout (step 1 on) |
+| [kernel/](kernel/README.md) | The kernel binary: freestanding Rust, memory layout, boot (step 1 on) |

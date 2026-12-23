@@ -1,17 +1,7 @@
 # `.cargo/config.toml`: how cargo builds for the 486
 
 [`.cargo/config.toml`](../../.cargo/config.toml) holds cargo settings for this repo, so plain
-`cargo build` does the right thing without extra flags.
-
-```toml
-[build]
-target = "i486-os.json"
-
-[unstable]
-build-std = ["core", "compiler_builtins", "alloc"]
-build-std-features = ["compiler-builtins-mem"]
-json-target-spec = true
-```
+`cargo build` and `cargo run` do the right thing without extra flags.
 
 ## `[build]`
 
@@ -40,8 +30,8 @@ needs `core` compiled from source, and `build-std` is still unstable.
 
 | Command | Effect |
 |---------|--------|
-| `cargo run` | Build, then boot in a QEMU window |
-| `cargo run -- --headless --gdb` | Build, then boot paused and wait for gdb (see [run-py.md](run-py.md)) |
+| `cargo run` | Build, check the ELF, then boot in a QEMU window |
+| `cargo run -- --headless --gdb` | Build, check, then boot paused and wait for gdb (see [run-py.md](run-py.md)) |
 
 `cfg(target_os = "none")` matches our target (`"os": "none"`), so the runner never applies to host
 builds. From step 4, `cargo test` uses the same runner.

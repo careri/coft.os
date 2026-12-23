@@ -9,7 +9,7 @@ programs that an OS loads) with a layout for a kernel that Multiboot loads at a 
 | Part | Contents | Address |
 |------|----------|---------|
 | `ENTRY(_start)` | The entry point recorded in the ELF header | wherever `_start` lands in `.text` |
-| `. = 1M` | Start placing sections at 1 MiB. Below that are the BIOS data, VGA memory and ROMs | 0x00100000 |
+| `. = 1M` | Start placing sections at 1 MiB. Below that are the BIOS data, VGA memory and ROMs (see [memory-map.md](memory-map.md)) | 0x00100000 |
 | `__kernel_start` | Symbol marking the first byte of the kernel | 0x00100000 |
 | `.multiboot` | The 12-byte Multiboot 1 header (see [boot.md](boot.md)). `KEEP` stops the linker from discarding it, since no code refers to it | 0x00100000 |
 | `.text` | Machine code | 0x00101000 |
@@ -17,6 +17,7 @@ programs that an OS loads) with a layout for a kernel that Multiboot loads at a 
 | `.data` | Initialised statics (`static mut X: u32 = 5`) | next 4 KiB boundary |
 | `.bss` | Zero-initialised statics. Takes no space in the file; the loader zeroes it | next 4 KiB boundary |
 | `__kernel_end` | Symbol marking the end of the kernel | after `.bss` |
+| `.comment`, `.debug_*`, `.symtab`, `.strtab`, `.shstrtab` | Compiler version, debug info for gdb, symbol and name tables. Not loaded into memory | 0 (file only) |
 | `/DISCARD/` | `.eh_frame` (unwind tables): useless with `panic = abort` | dropped |
 
 | Detail | Why |
@@ -31,12 +32,13 @@ the loader searches. Step 9 splits the addresses into VMA 0xC0100000 and LMA 0x1
 
 ## How the script reaches the linker
 
-[`kernel/build.rs`](../../kernel/build.rs) runs before the kernel is compiled and prints two
+[`kernel/build.rs`](../../kernel/build.rs) runs before the kernel is compiled and prints three
 instructions to cargo:
 
 | Line | Effect |
 |------|--------|
 | `cargo:rustc-link-arg-bins=-T<path>/linker.ld` | Pass `-T linker.ld` to LLD when linking the kernel binary |
+| `cargo:rustc-link-arg-bins=--orphan-handling=error` | Fail the link if any input section is not named in the script. Without it LLD places such *orphan* sections wherever it likes, possibly outside `__kernel_start`..`__kernel_end`. That is why the script also lists the debug and symbol-table sections |
 | `cargo:rerun-if-changed=<path>/linker.ld` | Relink when the script changes (cargo would not notice otherwise) |
 
 The path comes from `CARGO_MANIFEST_DIR`, so it works no matter where cargo is run from.

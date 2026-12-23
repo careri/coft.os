@@ -8,6 +8,7 @@
 //! - EAX = 0x2BADB002, proving a Multiboot loader started us
 //! - EBX = physical address of the Multiboot information structure (memory map, modules)
 //! - CS/DS/ES/SS = flat 4 GiB segments, but the GDT they came from may be gone: step 5 loads ours
+//! - EFLAGS: only IF (off) and VM (off) are defined; `_start` clears all flags
 
 use core::arch::global_asm;
 
@@ -41,9 +42,13 @@ global_asm!(
 
     ".section .text._start, \"ax\"",
     ".global _start",
+    ".type _start, @function",
     "_start:",
     "    mov esp, offset boot_stack_top",
-    "    cld",                 // Rust assumes the direction flag is clear (string ops count up)
+    // Multiboot only defines some EFLAGS bits. Start from a known state: all flags clear. This
+    // also clears the direction flag, which Rust assumes is clear (string ops count up).
+    "    push 0",
+    "    popfd",
     "    sub esp, 8",          // keep ESP 16-byte aligned at the call (2 pushes of 4 bytes follow)
     "    push ebx",            // arg 2: Multiboot info address
     "    push eax",            // arg 1: bootloader magic

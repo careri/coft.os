@@ -1,0 +1,34 @@
+# Steps
+
+The OS is built in small steps. Each ends with something that runs and can be checked. Docs and
+code comments refer to these numbers.
+
+| # | Step | State |
+|---|------|-------|
+| 0 | Toolchain: pinned nightly, custom i486 target, QEMU launcher | done |
+| 1 | Freestanding binary: `no_std`, `no_main`, linked at 1 MiB | done |
+| 2 | Boot: Multiboot 1 header, asm `_start` sets a stack and calls `kmain` | done |
+| 3 | Output: serial port (COM1), VGA text screen, `println!`, panic messages | |
+| 4 | Test harness: kernel tests run inside QEMU, pass or fail via the exit code | |
+| 5 | GDT: our own segment descriptors, ring 0 and ring 3 | |
+| 6 | TSS, IDT and CPU exceptions (divide error, page fault, double fault, ...) | |
+| 7 | Hardware interrupts: PIC, timer (PIT), keyboard | |
+| 8 | Physical memory: Multiboot memory map, frame allocator, reserved ranges | |
+| 9 | Paging, and moving the kernel to the higher half (0xC0000000) | |
+| 10 | Kernel heap: `Box`, `Vec`, `String` | |
+| 11 | Kernel tasks: context switch, round-robin scheduler | |
+| 12 | User mode (ring 3) and syscalls (`int 0x80`) | |
+| 13 | Programs and files: ramdisk, ELF loader, blocking syscalls | |
+| 14 | Shell, running in ring 3 | |
+| 15 | Optional: our own two-stage bootloader instead of Multiboot | |
+
+## Decisions that shape the code
+
+| Decision | Choice |
+|----------|--------|
+| CPU | 486 (`cpu: i486`). QEMU's lowest CPU model is a 486, and it has `cmpxchg` for atomics. The design stays close to the 386 |
+| Boot | Multiboot 1 via QEMU `-kernel` until step 15 |
+| Kernel address | Identity-mapped at 1 MiB up to step 8, higher half (0xC0000000) from step 9 |
+| Privilege | Ring 0 for the kernel, ring 3 for user programs and the shell; rings 1 and 2 unused |
+| Crates | Write what teaches something ourselves (GDT, IDT, paging, allocator); allow small utility crates such as `spin` and `bitflags` |
+| Debugging | gdb and the QEMU monitor |

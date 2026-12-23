@@ -26,9 +26,11 @@ pub extern "C" fn kmain(magic: u32, multiboot_info: u32) -> ! {
 }
 
 /// Called on `panic!`. There is no unwinding (`panic = abort`) and nowhere to print yet (step 3),
-/// so it just stops the CPU.
+/// so it stops the CPU, with interrupts off so no handler runs after the panic.
 #[panic_handler]
 fn panic(_info: &PanicInfo) -> ! {
+    // SAFETY: `cli` only clears the interrupt flag; we never return to code that expects it set.
+    unsafe { asm!("cli", options(nomem, nostack)) };
     halt_forever()
 }
 

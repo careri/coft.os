@@ -1,23 +1,29 @@
 #!/usr/bin/env python3
-"""Boot a kernel ELF in QEMU as a 486.
+"""Check a kernel ELF, then boot it in QEMU as a 486.
 
-Also usable as the cargo runner: cargo passes the built ELF path as the first argument.
+Also the cargo runner: cargo passes the built ELF path as the first argument.
 
     ./run.py path/to/kernel            # run, serial output in this terminal
-    ./run.py path/to/kernel --gdb      # wait for gdb on port 1234 (target remote :1234)
-    ./run.py path/to/kernel --trace    # log interrupts and CPU resets, no reboot on triple fault
+    ./run.py path/to/kernel --gdb      # wait for gdb on 127.0.0.1:1234 (target remote :1234)
+    ./run.py path/to/kernel --trace    # log interrupts and CPU resets
     ./run.py path/to/kernel --headless # no window (serial only)
 
-The QEMU monitor is on Ctrl-A C when headless; in the window, use View -> compatmonitor0.
+Before booting, tools/check_elf.py must pass: QEMU's -cpu 486 does not trap every instruction a
+486 lacks, so the static check is the only reliable one.
+
+The QEMU monitor is on Ctrl-A C when headless; in the window, use Ctrl+Alt+2.
 """
 
 import argparse
 import os
 import subprocess
 import sys
+from pathlib import Path
 
+ROOT = Path(__file__).resolve().parent
 QEMU = "qemu-system-i386"
 DEBUG_EXIT_PORT = "0xf4"
+GDB_ADDRESS = "tcp:127.0.0.1:1234"  # not -s, which listens on every network interface
 
 
 def qemu_args(kernel: str, gdb: bool, trace: bool, headless: bool) -> list[str]:
@@ -34,16 +40,20 @@ def qemu_args(kernel: str, gdb: bool, trace: bool, headless: bool) -> list[str]:
     else:
         args += ["-serial", "stdio"]
     if gdb:
-        args += ["-s", "-S"]
+        args += ["-gdb", GDB_ADDRESS, "-S"]
     if trace:
         args += ["-d", "int,cpu_reset"]
+    if gdb or trace:
+        # On a triple fault, stop the CPU and keep the machine state for gdb or the monitor
+        # instead of exiting.
+        args += ["-no-shutdown"]
     return args
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("kernel", help="path to the kernel ELF")
-    parser.add_argument("--gdb", action="store_true", help="start paused, gdb stub on :1234")
+    parser.add_argument("--gdb", action="store_true", help="start paused, gdb stub on 127.0.0.1:1234")
     parser.add_argument("--trace", action="store_true", help="log interrupts and CPU resets")
     parser.add_argument("--headless", action="store_true", help="no display window")
     opts = parser.parse_args()
@@ -52,9 +62,18 @@ def main() -> int:
         print(f"run.py: no such kernel: {opts.kernel}", file=sys.stderr)
         return 2
 
+    check = subprocess.run([str(ROOT / "tools/check_elf.py"), opts.kernel], capture_output=True, text=True)
+    if check.returncode != 0:
+        sys.stderr.write(check.stdout + check.stderr)
+        print("run.py: kernel ELF check failed, not booting", file=sys.stderr)
+        return check.returncode
+
     args = qemu_args(opts.kernel, opts.gdb, opts.trace, opts.headless)
     print(" ".join(args), file=sys.stderr)
-    return subprocess.call(args)
+    sys.stderr.flush()
+    # Replace this process with QEMU, so whoever started run.py (cargo, a test) owns QEMU directly
+    # and stopping run.py stops QEMU.
+    os.execvp(args[0], args)
 
 
 if __name__ == "__main__":

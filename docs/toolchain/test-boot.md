@@ -12,16 +12,21 @@ cargo build && tools/test_boot.py
 ```mermaid
 sequenceDiagram
     participant T as test_boot.py
-    participant Q as QEMU (run.py --headless --gdb)
+    participant Q as QEMU (run.py --headless --gdb, exec'd)
     participant G as gdb -batch
-    T->>Q: start, CPU paused, gdb stub on :1234
-    T->>T: wait until port 1234 accepts connections
-    T->>G: target remote :1234, break kernel::kmain, continue
+    T->>T: fail early if port 1234 is already taken
+    T->>Q: start, CPU paused, gdb stub on 127.0.0.1:1234
+    T->>T: wait until port 1234 accepts connections (and QEMU is still alive)
+    T->>G: target remote, break kernel::kmain, continue
     Q->>Q: boot via Multiboot, _start, call kmain
     G->>Q: read magic, multiboot_info, ESP at the breakpoint
     G->>Q: kill
+    T->>Q: terminate (always, also after a failure or timeout)
     T->>T: compare with expected values, print ok / FAIL
 ```
+
+`run.py` replaces itself with QEMU, so terminating the process the test started stops QEMU
+itself. A failed or timed-out run does not leave a QEMU holding port 1234.
 
 ## Checks
 
@@ -32,6 +37,11 @@ sequenceDiagram
 | multiboot_info points into RAM | 0 < address < 32 MiB | `EBX` was clobbered before the push |
 | ESP inside the boot stack | `boot_stack_bottom <= ESP < boot_stack_top` | `_start` did not set up the stack |
 
+| Exit status | Meaning |
+|-------------|---------|
+| 0 | All checks pass |
+| 1 | A check failed, port 1234 was busy, QEMU did not start, or gdb took longer than 30 s |
+| 2 | The kernel, its boot stack symbols, or a tool (`gdb`, `nm`, `qemu-system-i386`) is missing |
+
 It needs a debug build: the argument names come from debug info, which is why the dev profile has
-`debug = "full"` (see [workspace.md](workspace.md)). It uses gdb port 1234, so stop any other
-`run.py --gdb` first.
+`debug = "full"` (see [workspace.md](workspace.md)).

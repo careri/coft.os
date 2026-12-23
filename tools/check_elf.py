@@ -7,30 +7,53 @@ Checks:
   * 32-bit x86 executable (ELF32, Intel 80386, type EXEC)
   * the first load segment starts at physical 1 MiB (0x100000)
   * the entry point is the `_start` symbol
+  * a valid Multiboot 1 header: in the first 8 KiB, 4-byte aligned, checksum correct
   * no instructions a 486 lacks (Pentium and later, MMX/SSE) and no x87 FPU use (soft float)
 
-Exits 0 if all checks pass, 1 otherwise.
+QEMU's -cpu 486 does not trap all of these instructions (rdtsc, cpuid, MMX, x87 and long nop
+run fine), so this static check is the only reliable one. run.py runs it before every boot.
+
+Exits 0 if all checks pass, 1 if a check fails, 2 if the file or a tool is missing.
 """
 
 import re
+import struct
 import subprocess
 import sys
 from pathlib import Path
 
 DEFAULT_KERNEL = Path(__file__).resolve().parent.parent / "target/i486-os/debug/kernel"
 LOAD_ADDRESS = 0x100000
+MULTIBOOT_MAGIC = 0x1BADB002
+MULTIBOOT_SEARCH = 8192
 
-# Mnemonics introduced after the 486, or belonging to MMX/SSE.
-POST_486 = re.compile(r"\b(cmov\w+|cmpxchg8b|rdtsc|rdmsr|wrmsr|cpuid|sysenter|sysexit|fcomi\w*|fcmov\w+)\b")
-SIMD_REGISTERS = re.compile(r"\b(xmm\d+|mm\d)\b")
+# Mnemonics a 486 does not have (Pentium and later, MMX/SSE housekeeping, AMD extensions).
+POST_486 = re.compile(
+    r"^(cmov\w+|cmpxchg8b|cmpxchg16b|rdtsc|rdtscp|rdpmc|rdmsr|wrmsr|cpuid|sysenter|sysexit"
+    r"|syscall|sysret|fcomi\w*|fucomi\w*|fcmov\w+|fxsave|fxrstor|emms|femms|prefetch\w*"
+    r"|lfence|sfence|mfence|clflush\w*|movnti)$"
+)
+SIMD_REGISTERS = re.compile(r"\b(xmm\d+|ymm\d+|mm\d)\b")
 # x87 FPU instructions all start with "f" (fld, fstp, fadd, ...); soft float must never emit them.
 X87 = re.compile(r"^f[a-z0-9]+$")
-# A disassembly line: "  100002:\thlt" (address, tab, instruction).
-INSTRUCTION = re.compile(r"^\s*[0-9a-f]+:\s+(\S+)")
+# Prefixes objdump prints before the mnemonic.
+PREFIXES = {"lock", "rep", "repe", "repz", "repne", "repnz", "data16", "addr16", "addr32",
+            "cs", "ds", "es", "fs", "gs", "ss", "bnd", "notrack"}
+# A disassembly line: "  100002:\tnop    DWORD PTR [eax+0x0]" (address, tab, instruction).
+INSTRUCTION = re.compile(r"^\s*[0-9a-f]+:\s+(.*)$")
+
+
+class ToolMissing(Exception):
+    pass
 
 
 def run(*cmd: str) -> str:
-    return subprocess.run(cmd, check=True, capture_output=True, text=True).stdout
+    try:
+        return subprocess.run(cmd, check=True, capture_output=True, text=True).stdout
+    except FileNotFoundError as error:
+        raise ToolMissing(f"{cmd[0]} not found (apt install binutils)") from error
+    except subprocess.CalledProcessError as error:
+        raise ToolMissing(f"{' '.join(cmd)} failed: {error.stderr.strip()}") from error
 
 
 def check_header(kernel: Path) -> list[str]:
@@ -67,17 +90,54 @@ def check_entry(kernel: Path) -> list[str]:
     return []
 
 
+def check_multiboot(kernel: Path) -> list[str]:
+    """The loader scans the first 8 KiB of the file, at 4-byte steps, for magic/flags/checksum."""
+    data = kernel.read_bytes()[:MULTIBOOT_SEARCH]
+    for offset in range(0, len(data) - 11, 4):
+        magic, flags, checksum = struct.unpack_from("<III", data, offset)
+        if magic == MULTIBOOT_MAGIC:
+            if (magic + flags + checksum) & 0xFFFFFFFF != 0:
+                return [f"header at file offset {offset:#x}: magic + flags + checksum != 0"]
+            return []
+    return [f"no Multiboot magic {MULTIBOOT_MAGIC:#x} at a 4-byte aligned offset in the first 8 KiB"]
+
+
+def split_instruction(text: str) -> tuple[str, str]:
+    """'lock cmpxchg8b QWORD PTR [eax]' -> ('cmpxchg8b', 'QWORD PTR [eax]')."""
+    words = text.split()
+    while words and words[0] in PREFIXES:
+        words.pop(0)
+    if not words:
+        return "", ""
+    return words[0], " ".join(words[1:])
+
+
+def bad_instruction(text: str) -> str | None:
+    """Why this instruction can't be in the kernel, or None if it is fine."""
+    mnemonic, operands = split_instruction(text)
+    # A call or jump operand holds a symbol name, which may look like a mnemonic; ignore it.
+    if mnemonic.startswith(("call", "j")):
+        return None
+    if POST_486.match(mnemonic):
+        return "not a 486 instruction"
+    if mnemonic == "nop" and operands:
+        return "long nop (0F 1F) is Pentium Pro and later"
+    if SIMD_REGISTERS.search(operands):
+        return "MMX/SSE register"
+    if X87.match(mnemonic):
+        return "x87 FPU instruction (soft float expected)"
+    return None
+
+
 def check_instructions(kernel: Path) -> list[str]:
     disassembly = run("objdump", "-d", "--no-show-raw-insn", "-M", "intel", str(kernel))
     errors = []
     for line in disassembly.splitlines():
         match = INSTRUCTION.match(line)
-        if not match:
-            continue
-        if POST_486.search(line) or SIMD_REGISTERS.search(line):
-            errors.append(f"not a 486 instruction: {line.strip()}")
-        elif X87.match(match.group(1)):
-            errors.append(f"x87 FPU instruction (soft float expected): {line.strip()}")
+        if match:
+            reason = bad_instruction(match.group(1))
+            if reason:
+                errors.append(f"{reason}: {line.strip()}")
     return errors
 
 
@@ -91,11 +151,16 @@ def main() -> int:
         "ELF32 i386 executable": check_header,
         f"loaded at {LOAD_ADDRESS:#x}": check_load_address,
         "entry point is _start": check_entry,
+        "Multiboot 1 header": check_multiboot,
         "486 instructions only, no FPU": check_instructions,
     }
     failed = False
     for name, check in checks.items():
-        errors = check(kernel)
+        try:
+            errors = check(kernel)
+        except ToolMissing as error:
+            print(f"check_elf.py: {error}", file=sys.stderr)
+            return 2
         print(f"{'FAIL' if errors else 'ok  '}  {name}")
         for error in errors[:10]:
             print(f"        {error}")

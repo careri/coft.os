@@ -27,7 +27,7 @@ rustc -Z unstable-options --print target-spec-json --target i686-unknown-none
 | Field | Value | Meaning |
 |-------|-------|---------|
 | `arch` | `x86` | 32-bit x86 (as opposed to `x86_64`). Sets `cfg(target_arch = "x86")` |
-| `cpu` | `i486` | LLVM only emits instructions a 486 has. No `cmov`, `cmpxchg8b`, `rdtsc` or `cpuid`-dependent code (all Pentium and later). QEMU runs with `-cpu 486`, so a stray newer instruction faults with #UD (invalid opcode) |
+| `cpu` | `i486` | LLVM only emits instructions a 486 has. No `cmov`, `cmpxchg8b`, `rdtsc` or `cpuid`-dependent code (all Pentium and later). QEMU's `-cpu 486` traps only some newer instructions (`cmov`, `cmpxchg8b`, SSE) and runs others (`rdtsc`, `cpuid`, MMX, long `nop`), so [`check_elf.py`](check-elf.md) checks the binary before every boot |
 | `llvm-target` | `i486-unknown-none-elf` | The LLVM target triple: architecture, vendor (none), OS (none), object format (ELF) |
 | `target-pointer-width` | `32` | `usize` and pointers are 32 bits. Must match `data-layout` |
 | `max-atomic-width` | `32` | The widest atomic type is `AtomicU32`. 64-bit atomics would need `cmpxchg8b`, which the 486 lacks |
