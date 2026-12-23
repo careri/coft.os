@@ -2,7 +2,19 @@
 
 The kernel binary itself, step by step.
 
+## Files
+
+| File | Purpose | Doc |
+|------|---------|-----|
+| [`kernel/Cargo.toml`](../../kernel/Cargo.toml) | Declares the `kernel` crate: one binary, no cargo tests yet | [cargo-toml.md](cargo-toml.md) |
+| [`kernel/build.rs`](../../kernel/build.rs) | Hands the linker script to the linker | [linker-script.md](linker-script.md#how-the-script-reaches-the-linker) |
+| [`kernel/linker.ld`](../../kernel/linker.ld) | Memory layout: sections at 1 MiB, 4 KiB aligned | [linker-script.md](linker-script.md) |
+| [`kernel/src/main.rs`](../../kernel/src/main.rs) | `no_std`/`no_main`, `_start`, panic handler | [freestanding.md](freestanding.md) |
+
+## Topics
+
 | Doc | Covers | Roadmap step |
 |-----|--------|--------------|
-| [freestanding.md](freestanding.md) | A Rust binary with no OS and no C runtime: `no_std`, `no_main`, `_start`, the panic handler | 1 |
-| [linker-script.md](linker-script.md) | `linker.ld`: where each part of the kernel goes in memory, and how `build.rs` passes it to the linker | 1 |
+| [freestanding.md](freestanding.md) | A Rust binary with no OS and no C runtime: what replaces `std`, `main` and the C runtime | 1 |
+| [linker-script.md](linker-script.md) | Where each part of the kernel goes in memory, and how `build.rs` passes the script to the linker | 1 |
+| [cargo-toml.md](cargo-toml.md) | The kernel crate's manifest | 1 |
