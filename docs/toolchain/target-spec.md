@@ -39,6 +39,17 @@ rustc -Z unstable-options --print target-spec-json --target i686-unknown-none
 | `features` | `-mmx,-sse,-sse2,+soft-float` | Never use MMX/SSE registers (the 486 has none) and never use the x87 FPU: `f32`/`f64` math becomes calls into `compiler_builtins`. A kernel avoids FPU and SIMD registers because interrupt handlers would otherwise have to save and restore them |
 | `rustc-abi` | `softfloat` | Tells `rustc` that floats are passed in integer registers or on the stack, matching `+soft-float`. Recent `rustc` refuses `+soft-float` on x86 without it |
 
+Each entry in `features` switches one LLVM CPU feature on or off:
+
+| Prefix | Meaning | Example |
+|--------|---------|---------|
+| `-` | Off: LLVM never emits these instructions or uses these registers | `-mmx` = no MMX |
+| `+` | On | `+soft-float` = do float math in software, not on the FPU |
+
+With `cpu: i486`, MMX and SSE are already off, because the 486 doesn't have them. So
+`-mmx,-sse,-sse2` change nothing today. They are a safeguard: if `cpu` is ever raised (for example
+to `pentium4`), the kernel still won't touch registers that interrupt handlers would have to save.
+
 ### Memory layout
 
 `data-layout` describes sizes and alignments to LLVM. `rustc` checks that it matches what LLVM
