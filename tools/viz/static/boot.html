@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kernel boot</title>
+<style>
+/*BOOT_CSS*/
+</style>
+</head>
+<body>
+<header>
+  <h1>How the kernel boots</h1>
+  <p id="kernel-line" class="muted"></p>
+</header>
+
+<main>
+  <div class="content">
+    <section>
+      <h2>Boot phases</h2>
+      <p class="muted">From power-on to <code>kmain</code>. Counts are instructions measured once on QEMU 10.2; the bar is log scale.</p>
+      <ol id="phases" class="phases"></ol>
+    </section>
+
+    <section>
+      <h2>Memory map</h2>
+      <div class="maps">
+        <div>
+          <h3>Physical addresses</h3>
+          <p class="muted">Not to scale. The kernel is linked at 1 MiB.</p>
+          <table id="regions" class="regions"></table>
+        </div>
+        <div>
+          <h3>Kernel image</h3>
+          <p class="muted">To scale. Click a section to list its symbols.</p>
+          <div id="sections" class="sections"></div>
+          <div id="multiboot" class="multiboot"></div>
+          <div id="symbols" class="symbols"></div>
+        </div>
+      </div>
+    </section>
+
+    <section>
+      <h2>Call graph from <code>_start</code></h2>
+      <p class="muted">Static: every call and tail jump the code can make, not only the ones a boot takes. Each function is drawn in full once, at its shallowest place; elsewhere it is a link.</p>
+      <div class="toolbar">
+        <input id="search" type="search" placeholder="Find function" list="function-names">
+        <datalist id="function-names"></datalist>
+        <label><input id="hide-core" type="checkbox" checked> Hide <code>core::</code> and <code>alloc::</code> leaves</label>
+        <button id="expand">Expand all</button>
+        <button id="collapse">Collapse</button>
+      </div>
+      <div id="tree" class="tree"></div>
+    </section>
+  </div>
+
+  <aside id="disasm" class="disasm">
+    <p class="muted">Click a function to see its instructions.</p>
+  </aside>
+</main>
+
+<script>
+const FACTS = /*ELFINFO*/null;
+</script>
+<script>
+/*BOOT_JS*/
+</script>
+</body>
+</html>

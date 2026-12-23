@@ -6,7 +6,7 @@ Tools that show how the OS boots: which code runs, in which order, at which addr
 | Part | State | Doc |
 |------|-------|-----|
 | Static facts from the kernel ELF (`elfinfo.py`) | done | [elfinfo.md](elfinfo.md) |
-| Start page: memory map, boot phases, call graph (HTML) | planned | |
+| Start page: memory map, boot phases, call graph (`build_page.py`, `static/`) | done | [start-page.md](start-page.md) |
 | Recorded kernel trace and replay | planned | |
 | Live control of QEMU from the browser | planned | |
 
