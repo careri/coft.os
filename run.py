@@ -98,6 +98,8 @@ def main() -> int:
 
     if opts.trace and opts.exec_log:
         parser.error("--trace and --exec-log both use QEMU's one log; use one of them")
+    if (opts.one_insn or opts.dfilter) and not opts.exec_log:
+        parser.error("--one-insn and --dfilter only change the exec log; add --exec-log")
     args = qemu_args(opts.kernel, opts.gdb, opts.trace, opts.headless, opts.serial_file,
                      opts.exec_log, opts.one_insn, opts.dfilter)
     print(" ".join(args), file=sys.stderr)

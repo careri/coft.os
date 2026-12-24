@@ -1,4 +1,4 @@
-// Replay of a recorded boot (TRACE, from tools/viz/trace.py via build_page.py): firmware counts,
+// Replay of a recorded boot (TRACE, from tools/viz/timeline.py via build_page.py): firmware counts,
 // the kernel call timeline, step controls, the call stack at the cursor, and the final screen and
 // COM1 output. Uses helpers from boot.js (el, hex, functionsByAddress, showFunction, ...).
 "use strict";
@@ -16,7 +16,9 @@ function initReplay() {
   const total = pcs.length;
   const spans = TRACE.spans.map(([kind, fn, start, end, depth, repeat, instructions]) =>
     ({kind, fn, start, end, depth, repeat, instructions}));
-  const calls = spans.filter((s) => s.kind === "call");
+  // "interrupt" spans are handlers entered by an interrupt or exception; drawn like calls.
+  const isCall = (s) => s.kind !== "loop";
+  const calls = spans.filter(isCall);
   const loops = spans.filter((s) => s.kind === "loop").sort((a, b) => a.start - b.start);
   const callStarts = [...new Set(calls.map((s) => s.start))].sort((a, b) => a - b);
   const maxDepth = Math.max(0, ...spans.map((s) => s.depth + (s.kind === "loop" ? 1 : 0)));
@@ -37,7 +39,7 @@ function initReplay() {
   }
 
   const stackAt = (i) => spans.filter((s) => s.start <= i && i < s.end)
-    .sort((a, b) => a.depth - b.depth || (a.kind === "call" ? -1 : 1));
+    .sort((a, b) => a.depth - b.depth || (isCall(a) ? -1 : 1));
   const name = (address) => functionsByAddress.get(address)?.name ?? (address === null ? "?" : hex(address));
 
   // --------------------------------------------------------------------- about line, firmware
@@ -123,7 +125,7 @@ function initReplay() {
       const x = Math.max(0, xOf(span.start));
       const w = Math.min(width, xOf(span.end)) - x;
       if (w < 0.3) continue;
-      if (span.kind === "call") {
+      if (isCall(span)) {
         const fn = functionsByAddress.get(span.fn);
         ctx.fillStyle = onStack.has(span) ? palette.stack : fn && isOurs(fn) ? palette.ours : palette.lib;
         ctx.fillRect(x, span.depth * ROW + 1, Math.max(w - 0.5, 0.5), ROW - 2);
@@ -250,8 +252,9 @@ function initReplay() {
     const list = document.getElementById("stack");
     list.replaceChildren();
     for (const span of stackAt(cursor)) {
-      if (span.kind === "call") {
+      if (isCall(span)) {
         list.append(el("li", {onclick: () => zoomTo(span.start, span.end)},
+          span.kind === "interrupt" ? el("span", {class: "muted"}, "interrupt: ") : null,
           el("span", {class: "mono"}, name(span.fn)),
           el("span", {class: "muted"}, `  ${span.instructions.toLocaleString("en")} instructions`)));
       } else {
@@ -303,7 +306,7 @@ function initReplay() {
     if (next !== undefined) setCursor(next);
   };
   const stepOut = () => {
-    const inner = stackAt(cursor).filter((s) => s.kind === "call").pop();
+    const inner = stackAt(cursor).filter(isCall).pop();
     if (inner) setCursor(inner.end);
   };
 

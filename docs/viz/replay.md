@@ -1,7 +1,7 @@
 # Replay of a recorded boot (`static/replay.js`)
 
 The "Recorded boot" section of `target/viz/boot.html`. It replays `target/viz/boot.json` (from
-[`record.py` and `trace.py`](record-and-trace.md)), which [`build_page.py`](start-page.md) embeds
+[`record.py` and `timeline.py`](record-and-trace.md)), which [`build_page.py`](start-page.md) embeds
 as `TRACE`. Without a recording, the section only says how to make one.
 
 ```sh
@@ -16,7 +16,7 @@ xdg-open target/viz/boot.html
 |------|---------|
 | Summary | Kernel instructions to `halt_forever`, the collapsed count, QEMU version; the stop reason and call-stack warnings if there are any |
 | Firmware | With `--firmware`: translation blocks per region (reset vector, SeaBIOS, VGA BIOS, Multiboot loader, relocated SeaBIOS, kernel), log-scale bars |
-| Call timeline | Canvas flame chart. x: the collapsed instruction sequence; y: call depth. Our functions are coloured, library functions grey, the calls on the current stack highlighted. A loop is a thin strip at the top of the row below its function, labelled `×N` when there is room |
+| Call timeline | Canvas flame chart. x: the collapsed instruction sequence; y: call depth. Our functions are coloured, library functions grey, the calls on the current stack highlighted. A loop is a thin strip at the top of the row below its function, labelled `×N` when there is room. Interrupt handlers are drawn like calls, one level below the interrupted function |
 | Position | Index in the collapsed sequence, the real instruction number (loops expanded), PC, function and offset |
 | Call stack | The calls and loops around the cursor; click one to zoom to it |
 | VGA, COM1 | The screen (80×25, CGA colours) and serial output at the end of the recording |

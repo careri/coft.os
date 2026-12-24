@@ -11,7 +11,10 @@ reads the VGA screen; COM1 goes to a file.
 instructions. The log goes through a named pipe and is only counted (per 512-byte block of PCs),
 never written to disk. gdb then reads the option ROM headers (55 AA) to name the regions.
 
-Then runs trace.py on the record (unless --no-trace), writing target/viz/boot.json, and
+The facts from elfinfo go into the record as facts.json, so timeline.py and build_page.py
+describe the kernel that was booted, even if it is rebuilt or moved later.
+
+Then runs timeline.py on the record (unless --no-trace), writing target/viz/boot.json, and
 build_page.py, so target/viz/boot.html replays the new recording.
 
 Exits 0 on success, 1 if the kernel does not reach `halt_forever`, 2 if something is missing.
@@ -31,7 +34,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent))
 import elfinfo  # noqa: E402
-import trace  # noqa: E402
+import timeline  # noqa: E402
 from qemu_session import QemuSession, SessionError, SetupError, parse_examine  # noqa: E402
 
 DEFAULT_RECORD = elfinfo.ROOT / "target/viz/record"
@@ -84,7 +87,7 @@ class FirmwareCounter(threading.Thread):
         blocks = self.blocks
         try:
             with open(self.fifo, errors="replace") as log:
-                for pc in trace.parse_exec_log(log):
+                for pc in timeline.parse_exec_log(log):
                     blocks[pc // BLOCK_SIZE] += 1
                     if not in_kernel:
                         if start <= pc < end:
@@ -122,7 +125,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("kernel", nargs="?", default=str(elfinfo.DEFAULT_KERNEL))
     parser.add_argument("--firmware", action="store_true", help="also count firmware per region")
-    parser.add_argument("--no-trace", action="store_true", help="only record, do not run trace.py")
+    parser.add_argument("--no-trace", action="store_true", help="only record, do not run timeline.py")
     parser.add_argument("-o", "--output", default=str(DEFAULT_RECORD), help="record directory")
     args = parser.parse_args()
 
@@ -133,8 +136,10 @@ def main() -> int:
         facts = elfinfo.analyse(kernel)
         out.mkdir(parents=True, exist_ok=True)
         (out / "firmware.json").unlink(missing_ok=True)
+        (out / "facts.json").write_text(json.dumps(facts, separators=(",", ":")))
+        stop = next((f["address"] for f in facts["functions"] if f["name"] == STOP_AT), None)
         meta = {"kernel": facts["kernel"]["path"], "commit": facts["kernel"]["commit"],
-                "qemu": qemu_version(), "dfilter": kernel_filter(facts)}
+                "qemu": qemu_version(), "dfilter": kernel_filter(facts), "breakpoint": stop}
         meta.update(record_kernel(kernel, facts, out))
         (out / "meta.json").write_text(json.dumps(meta, indent=1))
         print(f"kernel run: {meta['stop']}, log {meta['log_bytes'] / 1e6:.0f} MB")
@@ -154,10 +159,10 @@ def main() -> int:
     if args.no_trace:
         return 0
     sys.stdout.flush()  # keep this output before the child scripts' output
-    traced = subprocess.run([str(HERE / "trace.py"), str(out)])
+    traced = subprocess.run([str(HERE / "timeline.py"), str(out)])
     if traced.returncode != 0:
         return traced.returncode
-    return subprocess.run([str(HERE / "build_page.py"), str(kernel)]).returncode
+    return subprocess.run([str(HERE / "build_page.py"), "--json", str(out / "facts.json")]).returncode
 
 
 if __name__ == "__main__":

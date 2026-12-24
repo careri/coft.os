@@ -41,7 +41,7 @@ calls it with the built ELF; `cargo test` will too from step 4 (see [cargo-confi
 | `-d int,cpu_reset` | (`--trace`) log interrupts and resets, the first thing to check after a triple fault |
 | `-d exec,nochain -D <path>` | (`--exec-log`) one line per executed translation block, with its linear address; `nochain` so chained blocks are logged too. QEMU has one log, so this and `--trace` exclude each other |
 | `-accel tcg,one-insn-per-tb=on` | (`--one-insn`) one instruction per block, so the exec log has a line per instruction. Several times slower |
-| `-dfilter <start>+<size>` | (`--dfilter`) log only blocks in this address range, e.g. the kernel's `0x100000+0x1b000` |
+| `-dfilter <start>+<size>` | (`--dfilter`) log only blocks in this address range, e.g. the kernel's `0x100000+0x1b000`. `--one-insn` and `--dfilter` without `--exec-log` are refused |
 
 ## The QEMU monitor
 

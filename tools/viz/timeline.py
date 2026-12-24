@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """Turn a recorded boot (record.py's files) into the call timeline the visualiser replays.
 
-    tools/viz/trace.py [record dir] [-o target/viz/boot.json]   (default dir: target/viz/record)
+    tools/viz/timeline.py [record dir] [-o target/viz/boot.json]   (default dir: target/viz/record)
 
 Reads QEMU's exec log of the kernel range (one line per instruction), symbolises each PC with the
 facts from elfinfo.py, rebuilds the call stack, and collapses loops: a run of identical iterations
 (the VGA screen clear, UART polling) becomes one iteration with a repeat count. Also takes COM1,
 the final VGA screen and, if recorded, the firmware counts per region.
 
-Output JSON (see docs/viz/trace.md):
+Output JSON (see docs/viz/record-and-trace.md):
   * pcs: the collapsed instruction sequence (each loop's first iteration only)
   * spans: calls and loops over `pcs`: [kind, function, start, end, depth, repeat, instructions]
   * instructions: the real count, loops expanded; stop: why the recording ended
@@ -45,11 +45,14 @@ class TraceFormatError(Exception):
 
 def parse_exec_log(lines) -> "Iterator[int]":
     """Linear PCs from QEMU's exec log. Other log lines are skipped; a "Trace" line in an unknown
-    format, or a log with no trace line, raises TraceFormatError."""
+    format, or a log with no trace line, raises TraceFormatError. A last line without a line end
+    (QEMU killed while writing it) is ignored."""
     seen = False
     for line in lines:
         if not line.startswith("Trace"):
             continue
+        if not line.endswith("\n"):
+            break  # only the last line can lack its line end
         match = LOG_LINE.match(line)
         if not match:
             raise TraceFormatError(f"unknown exec log line (QEMU version changed?): {line.strip()[:120]}")
@@ -59,15 +62,29 @@ def parse_exec_log(lines) -> "Iterator[int]":
         raise TraceFormatError("no 'Trace' lines in the exec log")
 
 
+def without_last(pcs, address: int | None) -> "Iterator[int]":
+    """The PCs, minus a last one equal to `address`: the breakpoint the recording stopped at was
+    not executed. QEMU 10.2 does not log it, but another version might."""
+    held = None
+    for pc in pcs:
+        if held is not None:
+            yield held
+        held = pc
+    if held is not None and held != address:
+        yield held
+
+
 # ------------------------------------------------------------------------------------ call stack
 
 class Node:
     """One call: the function, its return address, and its items in order: an int (a PC this
-    function executed), a Node (a call it made) or a Loop."""
-    __slots__ = ("function", "ret", "items", "sig", "count")
+    function executed), a Node (a call it made) or a Loop. `interrupt`: entered by an interrupt
+    or exception, not a call; left by `iret`."""
+    __slots__ = ("function", "ret", "items", "sig", "count", "interrupt")
 
-    def __init__(self, function: int | None, ret: int | None):
+    def __init__(self, function: int | None, ret: int | None, interrupt: bool = False):
         self.function, self.ret, self.items, self.sig, self.count = function, ret, [], None, None
+        self.interrupt = interrupt
 
 
 class Loop:
@@ -96,7 +113,11 @@ class InstructionMap:
 
 def build_tree(pcs, imap: InstructionMap) -> tuple[Node, list[str]]:
     """The call tree of a PC sequence. Returns (root, warnings). The root is synthetic
-    (function None); its children are the top-level calls (normally just the entry)."""
+    (function None); its children are the top-level calls (normally just the entry).
+
+    Interrupts: a jump to another function that no control-flow instruction explains (the last
+    instruction was not a call, ret, jmp, branch or iret, and the PC is not the next address) is
+    an interrupt or exception entry. It pushes an interrupt frame; `iret` pops back to it."""
     root = Node(None, None)
     stack = [root]
     warnings: list[str] = []
@@ -114,8 +135,24 @@ def build_tree(pcs, imap: InstructionMap) -> tuple[Node, list[str]]:
                 node = Node(function, following)
                 stack[-1].items.append(node)
                 stack.append(node)
+            elif kind == "iret":
+                depth = next((i for i in range(len(stack) - 1, 0, -1) if stack[i].interrupt), None)
+                if depth is None:
+                    if len(warnings) < 20:
+                        warnings.append(f"iret at {prev_pc:#x} to {pc:#x}: no interrupt frame")
+                else:
+                    del stack[depth:]
+                if function != stack[-1].function:
+                    replace_top(stack, function)
             elif kind == "ret":
-                depth = next((i for i in range(len(stack) - 1, 0, -1) if stack[i].ret == pc), None)
+                # Search down to the nearest interrupt frame, never past it.
+                depth = None
+                for i in range(len(stack) - 1, 0, -1):
+                    if stack[i].ret == pc:
+                        depth = i
+                        break
+                    if stack[i].interrupt:
+                        break
                 if depth is None:
                     if len(warnings) < 20:
                         warnings.append(f"ret at {prev_pc:#x} to {pc:#x}: no frame returns there")
@@ -123,6 +160,11 @@ def build_tree(pcs, imap: InstructionMap) -> tuple[Node, list[str]]:
                     del stack[depth:]
                 if function != stack[-1].function:
                     replace_top(stack, function)
+            elif (function != stack[-1].function and pc != following
+                  and kind not in ("jmp", "branch")):
+                node = Node(function, following, interrupt=True)
+                stack[-1].items.append(node)
+                stack.append(node)
             elif function != stack[-1].function:
                 # A tail jump (jmp to another function), or falling through into the next one.
                 replace_top(stack, function)
@@ -166,7 +208,8 @@ class Collapser:
                 pending.extend((item, False) for item in current.items if isinstance(item, Node))
                 continue
             current.items = self.items(current.items)
-            current.sig = self.intern(("n", current.function, tuple(map(self.sig, current.items))))
+            current.sig = self.intern(("n", current.function, current.interrupt,
+                                       tuple(map(self.sig, current.items))))
 
     def items(self, items: list) -> list:
         for _ in range(8):  # an inner loop found after its outer one needs another pass
@@ -222,7 +265,8 @@ def count(item) -> int:
 def flatten(root: Node) -> tuple[list[int], list[list]]:
     """The collapsed PC sequence and the spans over it.
 
-    span = [kind, function, start, end, depth, repeat, instructions]: kind "call" or "loop";
+    span = [kind, function, start, end, depth, repeat, instructions]: kind "call", "interrupt"
+    (a handler entered by an interrupt or exception) or "loop";
     function the address (None for loops); start/end indexes into pcs (end exclusive); depth the
     call depth (a loop has the depth of the function it is in); instructions the real count.
     """
@@ -237,7 +281,8 @@ def flatten(root: Node) -> tuple[list[int], list[list]]:
         elif isinstance(item, tuple):  # ("close", span)
             item[1][3] = len(pcs)
         elif isinstance(item, Node):
-            span = ["call", item.function, len(pcs), None, depth, 1, count(item)]
+            span = ["interrupt" if item.interrupt else "call", item.function, len(pcs), None, depth,
+                    1, count(item)]
             spans.append(span)
             work.append((("close", span), depth))
             work.extend((child, depth + 1) for child in reversed(item.items))
@@ -311,9 +356,10 @@ def call_outline(trace: dict, functions: list[dict], max_depth: int = 2) -> list
     for kind, function, _start, _end, depth, repeat, instructions in trace["spans"]:
         if depth > max_depth:
             continue
-        if kind == "call":
+        if kind in ("call", "interrupt"):
             name = names.get(function, f"{function:#x}" if function is not None else "?")
-            lines.append(f"{'  ' * depth}{name}  ({instructions:,})")
+            marker = "interrupt: " if kind == "interrupt" else ""
+            lines.append(f"{'  ' * depth}{marker}{name}  ({instructions:,})")
         elif repeat >= 10:
             lines.append(f"{'  ' * (depth + 1)}loop x{repeat}  ({instructions:,})")
     return lines
@@ -322,7 +368,7 @@ def call_outline(trace: dict, functions: list[dict], max_depth: int = 2) -> list
 def build(record: Path, facts: dict) -> dict:
     meta = json.loads((record / "meta.json").read_text())
     with open(record / "trace.log", errors="replace") as log:
-        trace = analyse_trace(parse_exec_log(log), facts)
+        trace = analyse_trace(without_last(parse_exec_log(log), meta.get("breakpoint")), facts)
     trace["stop"] = meta["stop"]
     trace["qemu"] = meta["qemu"]
     trace["com1"] = (record / "com1.txt").read_text(errors="replace").replace("\r\n", "\n")
@@ -339,20 +385,19 @@ def build(record: Path, facts: dict) -> dict:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("record", nargs="?", default=str(DEFAULT_RECORD))
-    parser.add_argument("--facts", help="elfinfo JSON (default: run elfinfo on the kernel in meta.json)")
+    parser.add_argument("--facts", help="elfinfo JSON (default: facts.json in the record, written "
+                                        "by record.py from the kernel it booted)")
     parser.add_argument("-o", "--output", default=str(DEFAULT_OUTPUT))
     args = parser.parse_args()
     record = Path(args.record)
     try:
-        meta = json.loads((record / "meta.json").read_text())
-        facts = (json.loads(Path(args.facts).read_text()) if args.facts
-                 else elfinfo.analyse(elfinfo.ROOT / meta["kernel"]))
+        facts = json.loads(Path(args.facts or record / "facts.json").read_text())
         trace = build(record, facts)
-    except (OSError, elfinfo.ToolError) as error:
-        print(f"trace.py: {error}", file=sys.stderr)
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        print(f"timeline.py: cannot use the record in {record}: {error!r}", file=sys.stderr)
         return 2
     except TraceFormatError as error:
-        print(f"trace.py: {error}", file=sys.stderr)
+        print(f"timeline.py: {error}", file=sys.stderr)
         return 1
     Path(args.output).parent.mkdir(parents=True, exist_ok=True)
     Path(args.output).write_text(json.dumps(trace, separators=(",", ":")))
