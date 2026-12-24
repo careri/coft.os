@@ -87,6 +87,7 @@ button { font: inherit; font-size: 13px; padding: 3px 10px; border: 1px solid va
 .tree .meta { color: var(--muted); font-size: 11px; margin-left: 6px; }
 .tree .seen { color: var(--muted); font-size: 11px; cursor: pointer; text-decoration: underline dotted; margin-left: 6px; }
 .tree li.collapsed > ul { display: none; }
+.tree li.indirect { color: var(--muted); font-style: italic; font-size: 12px; }
 
 /* Disassembly */
 .disasm { position: sticky; top: 12px; align-self: start; max-height: calc(100vh - 24px); overflow: auto; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 10px 12px; }

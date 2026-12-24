@@ -88,8 +88,8 @@ class QemuSession:
     def __init__(self, kernel: Path):
         self.kernel = kernel
         self.qemu: subprocess.Popen | None = None
-        self._serial_dir = tempfile.TemporaryDirectory(prefix="os-test-")
-        self.serial_file = Path(self._serial_dir.name) / "com1.txt"
+        self._serial_dir: tempfile.TemporaryDirectory | None = None
+        self.serial_file: Path | None = None
         self._previous_sigterm = None
 
     def __enter__(self) -> "QemuSession":
@@ -98,13 +98,16 @@ class QemuSession:
             raise SessionError(f"port {GDB_PORT} is already in use (another QEMU running?)")
         # Turn SIGTERM into SystemExit, so `finally` / `__exit__` runs and QEMU is stopped.
         self._previous_sigterm = signal.signal(signal.SIGTERM, _raise_system_exit)
-        # run.py execs QEMU, so this Popen is the QEMU process itself.
-        self.qemu = subprocess.Popen(
-            [str(ROOT / "run.py"), str(self.kernel), "--headless", "--gdb",
-             "--serial-file", str(self.serial_file)],
-            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
-        )
         try:
+            # Made here, not in __init__, so every path that makes it also reaches __exit__.
+            self._serial_dir = tempfile.TemporaryDirectory(prefix="os-test-")
+            self.serial_file = Path(self._serial_dir.name) / "com1.txt"
+            # run.py execs QEMU, so this Popen is the QEMU process itself.
+            self.qemu = subprocess.Popen(
+                [str(ROOT / "run.py"), str(self.kernel), "--headless", "--gdb",
+                 "--serial-file", str(self.serial_file)],
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
+            )
             self._wait_for_gdb_stub()
         except BaseException:
             self.__exit__(None, None, None)
@@ -137,6 +140,8 @@ class QemuSession:
 
     def serial_output(self) -> str:
         """Everything the kernel wrote to COM1 so far, with "\\r\\n" turned into "\\n"."""
+        if self.serial_file is None:
+            return ""
         try:
             return self.serial_file.read_text(errors="replace").replace("\r\n", "\n")
         except FileNotFoundError:
@@ -153,7 +158,9 @@ class QemuSession:
         if self._previous_sigterm is not None:
             signal.signal(signal.SIGTERM, self._previous_sigterm)
             self._previous_sigterm = None
-        self._serial_dir.cleanup()
+        if self._serial_dir is not None:
+            self._serial_dir.cleanup()
+            self._serial_dir = None
 
 
 def _raise_system_exit(signum, frame):

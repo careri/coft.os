@@ -34,7 +34,7 @@ Exit status: 0 written, 2 missing kernel, JSON or binutils tool.
 | Boot phases | Reset vector → SeaBIOS → option ROMs → Multiboot loader → kernel, with measured instruction counts (log-scale bars) | — |
 | Physical addresses | Fixed PC regions plus the kernel image; not to scale | — |
 | Kernel image | Sections to scale from `__kernel_start` to `__kernel_end`, alignment padding hatched; the decoded Multiboot header | A section lists its symbols with sizes |
-| Call graph | Tree from `_start`: calls and tail jumps, from the static disassembly | Toggle, expand/collapse all, search, hide library-only branches |
+| Call graph | Tree from `_start`: direct calls and tail jumps from the static disassembly; indirect calls marked | Toggle, expand/collapse all, search, hide library-only branches |
 | Disassembly (right) | Instructions of the chosen function, its callers | Call and jump targets open that function |
 
 ## Choices
@@ -45,7 +45,10 @@ Exit status: 0 written, 2 missing kernel, JSON or binutils tool.
 | `</` written as `<\/`, `<!--` broken up | Symbol names contain `<` and `>`; one holding `</script>` would end the script |
 | Text set with `textContent`, never `innerHTML` | Same reason: names are data, not markup |
 | Each function drawn in full once, at its shallowest place (breadth-first) | The graph has shared callees and cycles; a full tree repeats them without end. Other places show a link |
-| "Hide `core::` and `alloc::` leaves" on by default | Keeps a function only if it is ours or reaches ours; 131 of 244 tree rows remain |
+| Functions keyed by address, names only as labels | Names repeat (generic instances); a name key would mix up two functions |
+| Indirect calls shown as a row "⤳ N indirect calls" | Their targets (for example our `write_str` behind `core::fmt::write`) are known only at run time; the recorded trace shows them |
+| "Hide library branches that reach none of ours" on by default | Keeps a function if it is ours, makes an indirect call (which may reach ours), or reaches one of those; computed once by a reverse search. 151 of 258 tree rows remain |
+| Header says "repo HEAD", not "commit" | The ELF does not record the commit it was built from; `-dirty` marks a changed work tree |
 | CSS and JS in separate files, joined at build time | Easier to edit; the output is still one file |
 | Counts of firmware phases are fixed numbers | Measured once (see [README](README.md)); the replay step replaces them with recorded ones |
 

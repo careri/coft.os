@@ -32,12 +32,18 @@ READELF_SEGMENTS = """\
   LOAD           0x002000 0x00101000 0x00101000 0x104f3 0x104f3 R E 0x1000
 """
 
+LOADS = elfinfo.parse_loads(READELF_SEGMENTS)
+
 # The same layout after a move to the higher half: linked at 0xC01xxxxx, loaded at 0x1xxxxx.
+# .data and .bss share one segment; .bss starts 0x1000 into it, past its own 0x10 bytes.
 READELF_SEGMENTS_HIGH = """\
   LOAD           0x002000 0xc0101000 0x00101000 0x104f3 0x104f3 R E 0x1000
+  LOAD           0x013000 0xc0116000 0x00116000 0x00018 0x01010 RW  0x1000
 """
 READELF_SECTIONS_HIGH = """\
   [ 2] .text             PROGBITS        c0101000 002000 0104f3 00  AX  0   0 4096
+  [ 4] .data             PROGBITS        c0116000 013000 000018 00  WA  0   0 4096
+  [ 5] .bss              NOBITS          c0117000 013018 000010 00  WA  0   0 4096
 """
 
 NM = """\
@@ -50,39 +56,62 @@ NM = """\
 0011b000 B __kernel_end
 """
 
-OBJDUMP = """\
-00101640 <kernel::kmain>:
-  101640:\tsub    esp,0x48
-  10164b:\tcall   101f70 <kernel::serial::init>
-  101655:\tcmp    DWORD PTR [esp+0x4c],0x2badb002
-  10165d:\tjne    1016fd <kernel::kmain+0xbd>
-  1016f0:\tjmp    1019e0 <kernel::halt_forever>
-  1016fd:\tcall   101f80 <core::panicking::panic_fmt>
+# objdump -d -C -M intel --insn-width=16 (raw bytes padded with spaces, as objdump does).
+def line(address: int, raw: str, text: str) -> str:
+    return f"  {address:x}:\t{raw:<48}\t{text}"
 
-001019bd <_start>:
-  1019bd:\tmov    esp,0x11b000
-  1019ca:\tcall   101640 <kernel::kmain>
-  1019cf:\tcli
-  1019d0:\thlt
-  1019d1:\tjmp    1019cf <_start+0x12>
-  1019d3:\tint3
-  1019d4:\tint3
 
-00101f70 <kernel::serial::init>:
-  101f70:\tret
-"""
+OBJDUMP = "\n".join([
+    "00101640 <kernel::kmain>:",
+    line(0x101640, "83 ec 48", "sub    esp,0x48"),
+    line(0x101643, "e8 28 09 00 00", "call   101f70 <kernel::serial::init>"),
+    line(0x101648, "81 7c 24 4c 02 b0 ad 2b", "cmp    DWORD PTR [esp+0x4c],0x2badb002"),
+    line(0x101650, "0f 85 a7 00 00 00", "jne    1016fd <kernel::kmain+0xbd>"),
+    line(0x101656, "e9 85 03 00 00", "jmp    1019e0 <kernel::halt_forever>"),
+    line(0x10165b, "ff 50 0c", "call   DWORD PTR [eax+0xc]"),
+    line(0x10165e, "c7 05 78 56 34 12 44 33 22 11", "mov    DWORD PTR ds:0x12345678,0x11223344"),
+    line(0x101668, "e8 13 09 00 00", "call   101f80 <core::panicking::panic_fmt>"),
+    "",
+    "001019bd <_start>:",
+    line(0x1019bd, "bc 00 b0 11 00", "mov    esp,0x11b000"),
+    line(0x1019c2, "e8 79 fc ff ff", "call   101640 <kernel::kmain>"),
+    line(0x1019c7, "fa", "cli"),
+    line(0x1019c8, "f4", "hlt"),
+    line(0x1019c9, "eb fc", "jmp    1019c7 <_start+0xa>"),
+    line(0x1019cb, "cc", "int3"),
+    line(0x1019cc, "cc", "int3"),
+    "",
+    "00101f70 <kernel::serial::init>:",
+    line(0x101f70, "c3", "ret"),
+    "",
+    # Two instances of one generic function: objdump -C prints the same name for both.
+    "00101f80 <core::panicking::panic_fmt>:",
+    line(0x101f80, "e8 0b 00 00 00", "call   101f90 <<&T as core::fmt::Debug>::fmt>"),
+    "00101f90 <<&T as core::fmt::Debug>::fmt>:",
+    line(0x101f90, "c3", "ret"),
+    "00101fa0 <<&T as core::fmt::Debug>::fmt>:",
+    line(0x101fa0, "e8 cb ff ff ff", "call   101f70 <kernel::serial::init>"),
+    "",
+])
 
 
 class Sections(unittest.TestCase):
     def test_allocated_sections_only(self) -> None:
-        sections = elfinfo.parse_sections(READELF_SECTIONS, READELF_SEGMENTS)
+        sections = elfinfo.parse_sections(READELF_SECTIONS, LOADS)
         self.assertEqual([s["name"] for s in sections], [".multiboot", ".text", ".rodata", ".data", ".bss"])
         text = sections[1]
         self.assertEqual((text["vma"], text["lma"], text["size"], text["flags"]), (0x101000, 0x101000, 0x104F3, "AX"))
 
     def test_lma_differs_after_higher_half(self) -> None:
-        (text,) = elfinfo.parse_sections(READELF_SECTIONS_HIGH, READELF_SEGMENTS_HIGH)
+        text, data, bss = elfinfo.parse_sections(READELF_SECTIONS_HIGH,
+                                                 elfinfo.parse_loads(READELF_SEGMENTS_HIGH))
         self.assertEqual((text["vma"], text["lma"]), (0xC0101000, 0x00101000))
+        self.assertEqual(data["lma"], 0x00116000)
+        # Not first in its segment, and further in than its own size: found by the segment's MemSiz.
+        self.assertEqual(bss["lma"], 0x00117000)
+
+    def test_loads_keep_memory_size(self) -> None:
+        self.assertEqual(elfinfo.parse_loads(READELF_SEGMENTS_HIGH)[1]["memsz"], 0x1010)
 
 
 class Symbols(unittest.TestCase):
@@ -110,20 +139,44 @@ class Disassembly(unittest.TestCase):
         self.assertEqual(kmain[3]["target_offset"], 0xBD)
         self.assertEqual(kmain[4]["kind"], "jmp")
 
+    def test_indirect_call_is_marked(self) -> None:
+        indirect = self.functions["kernel::kmain"]["instructions"][5]
+        self.assertEqual((indirect["kind"], indirect.get("indirect")), ("call", True))
+        self.assertNotIn("target", indirect)
+        self.assertNotIn("indirect", self.functions["kernel::kmain"]["instructions"][1])
+
     def test_int3_padding_is_dropped(self) -> None:
         start = self.functions["_start"]["instructions"]
         self.assertEqual([i["text"].split()[0] for i in start], ["mov", "call", "cli", "hlt", "jmp"])
 
-    def test_lengths_from_next_address(self) -> None:
+    def test_lengths_from_raw_bytes(self) -> None:
         start = self.functions["_start"]["instructions"]
-        self.assertEqual(start[0]["length"], 0x1019CA - 0x1019BD)
+        self.assertEqual([i["length"] for i in start], [5, 5, 1, 1, 2])
+        # Longer than objdump's default 7 bytes per line.
+        self.assertEqual(self.functions["kernel::kmain"]["instructions"][6]["length"], 10)
 
     def test_call_graph_with_tail_jump(self) -> None:
-        graph = elfinfo.call_graph(elfinfo.parse_disassembly(OBJDUMP))
-        self.assertEqual(graph["_start"], ["kernel::kmain"])
-        # call, tail jmp to another function's start, call; not the local jne or the jmp in _start
-        self.assertEqual(graph["kernel::kmain"],
-                         ["kernel::serial::init", "kernel::halt_forever", "core::panicking::panic_fmt"])
+        functions = elfinfo.parse_disassembly(OBJDUMP)
+        functions.append({"name": "kernel::halt_forever", "address": 0x1019E0, "instructions": []})
+        graph = elfinfo.call_graph(functions, 0x1019BD)
+        self.assertEqual(graph[0x1019BD], [0x101640])
+        # call, tail jmp to another function's start, call; not the local jne, the indirect call
+        # or the jmp inside _start
+        self.assertEqual(graph[0x101640], [0x101F70, 0x1019E0, 0x101F80])
+
+    def test_call_graph_keeps_same_named_functions_apart(self) -> None:
+        graph = elfinfo.call_graph(elfinfo.parse_disassembly(OBJDUMP), 0x1019BD)
+        self.assertEqual(graph[0x101F80], [0x101F90])
+        self.assertEqual(graph[0x101F90], [])
+        self.assertNotIn(0x101FA0, graph)  # the other instance is not reachable
+
+
+class Paths(unittest.TestCase):
+    def test_inside_repo_is_relative(self) -> None:
+        self.assertEqual(elfinfo.display_path(elfinfo.ROOT / "target/x/kernel"), "target/x/kernel")
+
+    def test_outside_repo_is_name_only(self) -> None:
+        self.assertEqual(elfinfo.display_path(Path("/home/someone/k.elf")), "k.elf")
 
 
 class Multiboot(unittest.TestCase):
@@ -145,15 +198,27 @@ class RealKernel(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls.info = elfinfo.analyse(elfinfo.DEFAULT_KERNEL)
 
+    def test_paths_carry_no_home_directory(self) -> None:
+        self.assertEqual(self.info["kernel"]["path"], "target/i486-os/debug/kernel")
+        self.assertEqual(self.info["kernel"]["crate"], "kernel")
+
+    def test_lengths_tile_each_function(self) -> None:
+        for function in self.info["functions"]:
+            instructions = function["instructions"]
+            for this, following in zip(instructions, instructions[1:]):
+                self.assertEqual(this["address"] + this["length"], following["address"],
+                                 (function["name"], this))
+
     def test_entry_is_start(self) -> None:
         start = next(f for f in self.info["functions"] if f["name"] == "_start")
         self.assertEqual(self.info["kernel"]["entry"], start["address"])
 
     def test_boot_chain(self) -> None:
         graph = self.info["call_graph"]
-        self.assertEqual(graph["_start"], ["kernel::kmain"])
+        address = {f["name"]: f["address"] for f in self.info["functions"]}
+        self.assertEqual(graph[self.info["kernel"]["entry"]], [address["kernel::kmain"]])
         for callee in ("kernel::serial::init", "kernel::vga::init", "kernel::console::_print"):
-            self.assertIn(callee, graph["kernel::kmain"])
+            self.assertIn(address[callee], graph[address["kernel::kmain"]])
 
     def test_multiboot_header_first(self) -> None:
         self.assertTrue(self.info["multiboot"]["valid"])

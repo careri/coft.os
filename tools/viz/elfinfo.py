@@ -6,13 +6,15 @@
 Reads the ELF with readelf, nm and objdump (no emulator) and produces:
   * sections: name, VMA, LMA, size, flags
   * symbols: functions and data objects with address, size, kind
-  * functions: per function, its instructions (address, length, text, kind, call/jump target)
-  * call_graph: who calls whom, from `_start` down
+  * functions: per function, its instructions (address, length, text, kind, call/jump target;
+    `indirect` on a call through a register or memory, whose target is known only at run time)
+  * call_graph: who calls whom from the entry down, keyed by function address (names repeat:
+    objdump -C drops the hash that tells two instances of a generic function apart)
   * multiboot: the decoded Multiboot 1 header
   * kernel_range: __kernel_start..__kernel_end, used to classify addresses
   * regions / boot_phases: the fixed PC memory regions and boot phases, with typical numbers
 
-Exits 0 on success, 2 if the kernel or a tool is missing.
+Exits 0 on success, 2 if the kernel or a tool is missing or the ELF is not our kernel.
 """
 
 import argparse
@@ -71,7 +73,7 @@ BOOT_PHASES = [
 
 
 class ToolError(Exception):
-    pass
+    """A binutils tool is missing or failed, or the ELF lacks what the tools need."""
 
 
 def run(*cmd: str) -> str:
@@ -91,12 +93,15 @@ LOAD_LINE = re.compile(
     r"^\s*LOAD\s+0x([0-9a-f]+)\s+0x([0-9a-f]+)\s+0x([0-9a-f]+)\s+0x([0-9a-f]+)\s+0x([0-9a-f]+)")
 
 
-def parse_sections(readelf_sections: str, readelf_segments: str) -> list[dict]:
+def parse_loads(readelf_segments: str) -> list[dict]:
+    """LOAD program headers: file offset, virtual and physical address, file and memory size."""
+    keys = ("offset", "vaddr", "paddr", "filesz", "memsz")
+    return [dict(zip(keys, (int(value, 16) for value in match.groups())))
+            for match in map(LOAD_LINE.match, readelf_segments.splitlines()) if match]
+
+
+def parse_sections(readelf_sections: str, loads: list[dict]) -> list[dict]:
     """Allocated sections (those with flag A) with VMA, LMA and size."""
-    loads = [  # (file offset, vaddr, paddr, filesz)
-        tuple(int(value, 16) for value in match.groups()[:4])
-        for match in map(LOAD_LINE.match, readelf_segments.splitlines()) if match
-    ]
     sections = []
     for line in readelf_sections.splitlines():
         match = SECTION_LINE.match(line)
@@ -105,9 +110,10 @@ def parse_sections(readelf_sections: str, readelf_segments: str) -> list[dict]:
         name, vma, _offset, size, flags = match.groups()
         vma, size = int(vma, 16), int(size, 16)
         lma = vma
-        for _off, vaddr, paddr, _filesz in loads:
-            if vaddr <= vma < vaddr + max(size, 1) or vaddr == vma:
-                lma = paddr + (vma - vaddr)
+        for load in loads:
+            # The segment's memory size, not the section's: a section can start anywhere in it.
+            if load["vaddr"] <= vma < load["vaddr"] + max(load["memsz"], 1):
+                lma = load["paddr"] + (vma - load["vaddr"])
                 break
         sections.append({"name": name, "vma": vma, "lma": lma, "size": size, "flags": flags})
     return sections
@@ -137,7 +143,9 @@ def parse_symbols(nm_output: str) -> list[dict]:
 
 
 FUNCTION_HEADER = re.compile(r"^([0-9a-f]{8}) <(.+)>:$")
-INSTRUCTION_LINE = re.compile(r"^\s*([0-9a-f]+):\s+(.*)$")
+# objdump -d --insn-width=16: address, raw bytes (all on one line; x86 instructions are at most
+# 15 bytes), then the instruction text.
+INSTRUCTION_LINE = re.compile(r"^\s*([0-9a-f]+):\t((?:[0-9a-f]{2} )*[0-9a-f]{2}) *\t(.*)$")
 TARGET = re.compile(r"^([0-9a-f]+) <(.+?)(?:\+0x([0-9a-f]+))?>$")
 
 
@@ -158,7 +166,7 @@ def instruction_kind(mnemonic: str) -> str:
 
 
 def parse_disassembly(objdump_output: str) -> list[dict]:
-    """Functions with their instructions. Lengths come from the next instruction's address."""
+    """Functions with their instructions, from `objdump -d --insn-width=16` (with raw bytes)."""
     functions: list[dict] = []
     for line in objdump_output.splitlines():
         header = FUNCTION_HEADER.match(line)
@@ -169,51 +177,55 @@ def parse_disassembly(objdump_output: str) -> list[dict]:
         match = INSTRUCTION_LINE.match(line)
         if not match or not functions:
             continue
-        address, text = int(match.group(1), 16), match.group(2).strip()
+        address, raw, text = int(match.group(1), 16), match.group(2), match.group(3).strip()
         if text.startswith("(bad)") or not text:
             continue
         words = text.split(None, 1)
         mnemonic, operands = words[0], (words[1] if len(words) > 1 else "")
-        instruction = {"address": address, "text": text, "kind": instruction_kind(mnemonic)}
+        instruction = {"address": address, "text": text, "kind": instruction_kind(mnemonic),
+                       "length": len(raw.split())}
         target = TARGET.match(operands.strip())
         if target and instruction["kind"] in ("call", "jmp", "branch"):
             instruction["target"] = int(target.group(1), 16)
             instruction["target_function"] = target.group(2)
             instruction["target_offset"] = int(target.group(3), 16) if target.group(3) else 0
+        elif instruction["kind"] == "call":
+            instruction["indirect"] = True
         functions[-1]["instructions"].append(instruction)
     for function in functions:
         instructions = function["instructions"]
         # The linker pads between functions with int3 (0xCC); it is not part of the function.
         while len(instructions) > 1 and instructions[-1]["text"] == "int3":
             instructions.pop()
-        for this, following in zip(instructions, instructions[1:]):
-            this["length"] = following["address"] - this["address"]
-        if instructions:
-            instructions[-1]["length"] = None  # unknown without the section end
     return functions
 
 
-def call_graph(functions: list[dict], root: str = "_start") -> dict[str, list[str]]:
-    """Direct calls and tail jumps (jmp to another function's start), reachable from `root`."""
-    edges: dict[str, list[str]] = {}
+def call_graph(functions: list[dict], root: int) -> dict[int, list[int]]:
+    """Direct calls and tail jumps (jmp to another function's start), reachable from address `root`.
+
+    Keyed by function address. Indirect calls make no edge; they are marked on the instruction.
+    """
+    starts = {function["address"] for function in functions}
+    edges: dict[int, list[int]] = {}
     for function in functions:
         callees = []
         for instruction in function["instructions"]:
+            if "target" not in instruction:
+                continue
+            callee = instruction["target"] - instruction["target_offset"]
             is_call = instruction["kind"] == "call"
-            is_tail = (instruction["kind"] == "jmp" and instruction.get("target_offset") == 0
-                       and instruction.get("target_function") != function["name"])
-            if (is_call or is_tail) and "target_function" in instruction:
-                callee = instruction["target_function"]
-                if callee not in callees:
-                    callees.append(callee)
-        edges[function["name"]] = callees
+            is_tail = (instruction["kind"] == "jmp" and instruction["target_offset"] == 0
+                       and callee != function["address"])
+            if (is_call or is_tail) and callee in starts and callee not in callees:
+                callees.append(callee)
+        edges[function["address"]] = callees
     reachable, pending = {}, [root]
     while pending:
-        name = pending.pop()
-        if name in reachable or name not in edges:
+        address = pending.pop()
+        if address in reachable or address not in edges:
             continue
-        reachable[name] = edges[name]
-        pending.extend(edges[name])
+        reachable[address] = edges[address]
+        pending.extend(edges[address])
     return reachable
 
 
@@ -232,43 +244,55 @@ def decode_multiboot(data: bytes, file_offset_to_address) -> dict | None:
 
 # ---------------------------------------------------------------------------- putting it together
 
+def repo_head(root: Path = ROOT) -> str | None:
+    """The repository's HEAD, with "-dirty" if the work tree has changes. Not necessarily the
+    commit the kernel was built from: the ELF does not record that."""
+    head = subprocess.run(["git", "-C", str(root), "rev-parse", "--short", "HEAD"],
+                          capture_output=True, text=True).stdout.strip()
+    if not head:
+        return None
+    status = subprocess.run(["git", "-C", str(root), "status", "--porcelain"],
+                            capture_output=True, text=True).stdout
+    return head + ("-dirty" if status.strip() else "")
+
+
+def display_path(kernel: Path, root: Path = ROOT) -> str:
+    """The kernel path relative to the repository; outside it, only the file name. The JSON ends
+    up in an HTML page, which should not carry the home directory or user name."""
+    try:
+        return str(kernel.resolve().relative_to(root.resolve()))
+    except ValueError:
+        return kernel.name
+
+
 def analyse(kernel: Path) -> dict:
-    sections = parse_sections(run("readelf", "-SW", str(kernel)), run("readelf", "-lW", str(kernel)))
+    loads = parse_loads(run("readelf", "-lW", str(kernel)))
+    sections = parse_sections(run("readelf", "-SW", str(kernel)), loads)
     symbols = parse_symbols(run("nm", "-n", "-S", "--demangle", str(kernel)))
-    functions = parse_disassembly(run("objdump", "-d", "-C", "--no-show-raw-insn", "-M", "intel",
+    functions = parse_disassembly(run("objdump", "-d", "-C", "-M", "intel", "--insn-width=16",
                                       str(kernel)))
     header = run("readelf", "-h", str(kernel))
     entry = int(re.search(r"Entry point address:\s+0x([0-9a-f]+)", header).group(1), 16)
     by_name = {symbol["name"]: symbol["address"] for symbol in symbols}
-
-    segments = run("readelf", "-lW", str(kernel))
-    loads = [tuple(int(v, 16) for v in m.groups()[:4])
-             for m in map(LOAD_LINE.match, segments.splitlines()) if m]
+    if "__kernel_start" not in by_name or "__kernel_end" not in by_name:
+        raise ToolError(f"{kernel}: no __kernel_start/__kernel_end symbols (not built with "
+                        "kernel/linker.ld?)")
 
     def file_offset_to_address(offset: int) -> int | None:
-        for file_offset, vaddr, _paddr, filesz in loads:
-            if file_offset <= offset < file_offset + filesz:
-                return vaddr + offset - file_offset
+        for load in loads:
+            if load["offset"] <= offset < load["offset"] + load["filesz"]:
+                return load["vaddr"] + offset - load["offset"]
         return None
 
-    # Exact instruction lengths from the raw bytes (also for each function's last instruction).
-    raw = run("objdump", "-d", "-M", "intel", str(kernel))
-    lengths = {int(m.group(1), 16): len(m.group(2).split())
-               for m in re.finditer(r"^\s*([0-9a-f]+):\t((?:[0-9a-f]{2} )+)", raw, re.M)}
-    for function in functions:
-        for instruction in function["instructions"]:
-            instruction["length"] = lengths.get(instruction["address"], instruction["length"])
-
-    commit = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "--short", "HEAD"],
-                            capture_output=True, text=True).stdout.strip() or None
     return {
-        "kernel": {"path": str(kernel), "commit": commit, "entry": entry,
-                   "profile": kernel.parent.name},
-        "kernel_range": {"start": by_name.get("__kernel_start"), "end": by_name.get("__kernel_end")},
+        # crate: the prefix of our own symbols ("kernel::..."); the binary is named after its crate.
+        "kernel": {"path": display_path(kernel), "commit": repo_head(), "entry": entry,
+                   "profile": kernel.parent.name, "crate": kernel.name},
+        "kernel_range": {"start": by_name["__kernel_start"], "end": by_name["__kernel_end"]},
         "sections": sections,
         "symbols": [s for s in symbols if not s["name"].startswith("__kernel_")],
         "functions": functions,
-        "call_graph": call_graph(functions),
+        "call_graph": call_graph(functions, entry),
         "multiboot": decode_multiboot(kernel.read_bytes(), file_offset_to_address),
         "regions": REGIONS,
         "boot_phases": BOOT_PHASES,

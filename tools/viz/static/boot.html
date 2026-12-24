@@ -42,11 +42,11 @@
 
     <section>
       <h2>Call graph from <code>_start</code></h2>
-      <p class="muted">Static: every call and tail jump the code can make, not only the ones a boot takes. Each function is drawn in full once, at its shallowest place; elsewhere it is a link.</p>
+      <p class="muted">Static: the direct calls and tail jumps in the code, not only the ones a boot takes. Indirect calls (through a function pointer or vtable, as <code>core::fmt</code> uses to reach our <code>write_str</code>) are marked; their targets are known only at run time. Each function is drawn in full once, at its shallowest place; elsewhere it is a link.</p>
       <div class="toolbar">
         <input id="search" type="search" placeholder="Find function" list="function-names">
         <datalist id="function-names"></datalist>
-        <label><input id="hide-core" type="checkbox" checked> Hide <code>core::</code> and <code>alloc::</code> leaves</label>
+        <label><input id="hide-core" type="checkbox" checked> Hide library branches that reach none of ours</label>
         <button id="expand">Expand all</button>
         <button id="collapse">Collapse</button>
       </div>

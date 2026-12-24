@@ -31,26 +31,31 @@ function el(tag, attrs = {}, ...children) {
   return node;
 }
 
-const isKernelName = (name) => name === "_start" || name.includes("kernel::");
+// Functions are keyed by address: names repeat, because objdump -C drops the hash that tells two
+// instances of a generic function apart.
+const functionsByAddress = new Map(FACTS.functions.map((fn) => [fn.address, fn]));
+const CRATE_PREFIX = FACTS.kernel.crate + "::";
+const isOurs = (fn) => fn.address === FACTS.kernel.entry || fn.name.includes(CRATE_PREFIX);
+const indirectCalls = (fn) => fn.instructions.filter((ins) => ins.indirect).length;
 
-// ------------------------------------------------------------------------------------ indexes
-
-const functionsByName = new Map();
-const functionsByAddress = new Map();
-for (const fn of FACTS.functions) {
-  if (!functionsByName.has(fn.name)) functionsByName.set(fn.name, fn);
-  functionsByAddress.set(fn.address, fn);
+// The function a call or tail jump goes to, or null (local jump, indirect call, not a function).
+function calleeOf(fn, ins) {
+  if (ins.target === undefined) return null;
+  const start = ins.target - ins.target_offset;
+  if (!functionsByAddress.has(start)) return null;
+  if (ins.kind === "call") return start;
+  if (ins.kind === "jmp" && ins.target_offset === 0 && start !== fn.address) return start;
+  return null;
 }
 
-// Every direct caller of each function, over the whole image (not only what _start reaches).
+// Every direct caller of each function, over the whole image (not only what the entry reaches).
 const callers = new Map();
 for (const fn of FACTS.functions) {
   for (const ins of fn.instructions) {
-    if ((ins.kind === "call" || ins.kind === "jmp") && ins.target_function && ins.target_function !== fn.name
-        && (ins.kind === "call" || ins.target_offset === 0)) {
-      if (!callers.has(ins.target_function)) callers.set(ins.target_function, new Set());
-      callers.get(ins.target_function).add(fn.name);
-    }
+    const callee = calleeOf(fn, ins);
+    if (callee === null) continue;
+    if (!callers.has(callee)) callers.set(callee, new Set());
+    callers.get(callee).add(fn.address);
   }
 }
 
@@ -59,7 +64,8 @@ for (const fn of FACTS.functions) {
 function renderHeader() {
   const k = FACTS.kernel;
   const parts = [k.path, k.profile + " build"];
-  if (k.commit) parts.push("commit " + k.commit);
+  // The repository's HEAD when the page was built; the ELF does not record its own commit.
+  if (k.commit) parts.push("repo HEAD " + k.commit);
   parts.push("entry " + hex(k.entry) + (functionsByAddress.get(k.entry) ? " (" + functionsByAddress.get(k.entry).name + ")" : ""));
   document.getElementById("kernel-line").textContent = parts.join(" · ");
 }
@@ -168,8 +174,8 @@ function showSymbols(section) {
   const largest = Math.max(1, ...inside.map((s) => s.size || 0));
   const table = el("table");
   for (const s of inside) {
-    const fn = s.kind === "function" ? functionsByName.get(s.name) : null;
-    const name = fn ? el("a", {onclick: () => showFunction(fn.name, {reveal: true})}, s.name) : s.name;
+    const fn = s.kind === "function" ? functionsByAddress.get(s.address) : null;
+    const name = fn ? el("a", {onclick: () => showFunction(fn.address, {reveal: true})}, s.name) : s.name;
     table.append(el("tr", {},
       el("td", {class: "mono"}, hex(s.address)),
       el("td", {class: "mono", style: "text-align:right"}, s.size ? sizeText(s.size) : ""),
@@ -196,36 +202,48 @@ function renderMultiboot() {
 
 // ----------------------------------------------------------------------------------- call tree
 
+// Keys are addresses (strings in JSON; graph[number] finds them), values are callee addresses.
 const graph = FACTS.call_graph;
-const touchesKernelMemo = new Map();
+const ENTRY = FACTS.kernel.entry;
 
-// True if the function is ours or reaches one of ours: those stay visible when core:: is hidden.
-function touchesKernel(name, visiting = new Set()) {
-  if (touchesKernelMemo.has(name)) return touchesKernelMemo.get(name);
-  if (isKernelName(name)) { touchesKernelMemo.set(name, true); return true; }
-  if (visiting.has(name)) return false;
-  visiting.add(name);
-  const result = (graph[name] || []).some((callee) => touchesKernel(callee, visiting));
-  visiting.delete(name);
-  if (visiting.size === 0) touchesKernelMemo.set(name, result);
-  return result;
-}
+// Functions that are ours, make an indirect call (which may reach ours), or reach one of those.
+// They stay visible when library branches are hidden. One reverse breadth-first search.
+const keep = (() => {
+  const reverse = new Map();
+  for (const [caller, callees] of Object.entries(graph)) {
+    for (const callee of callees) {
+      if (!reverse.has(callee)) reverse.set(callee, []);
+      reverse.get(callee).push(Number(caller));
+    }
+  }
+  const seen = new Set();
+  const queue = [];
+  for (const key of Object.keys(graph)) {
+    const fn = functionsByAddress.get(Number(key));
+    if (fn && (isOurs(fn) || indirectCalls(fn))) { seen.add(fn.address); queue.push(fn.address); }
+  }
+  for (let i = 0; i < queue.length; i++) {
+    for (const caller of reverse.get(queue[i]) || []) {
+      if (!seen.has(caller)) { seen.add(caller); queue.push(caller); }
+    }
+  }
+  return seen;
+})();
 
-const firstNode = new Map();  // function name -> its <li> where it is drawn in full
-let homeParent = new Map();   // function name -> the caller under which it is drawn in full
+const firstNode = new Map();  // function address -> its <li> where it is drawn in full
+let homeParent = new Map();   // function address -> the caller under which it is drawn in full
 
-function visibleCallees(name, hideCore) {
-  return (graph[name] || []).filter((c) => c !== name && (!hideCore || touchesKernel(c)));
+function visibleCallees(address, hideLibrary) {
+  return (graph[address] || []).filter((c) => c !== address && (!hideLibrary || keep.has(c)));
 }
 
 // Breadth first, so each function is drawn in full at its shallowest place in the tree.
-function homeParents(hideCore) {
-  const home = new Map([["_start", null]]);
-  const queue = ["_start"];
-  while (queue.length) {
-    const name = queue.shift();
-    for (const callee of visibleCallees(name, hideCore)) {
-      if (!home.has(callee)) { home.set(callee, name); queue.push(callee); }
+function homeParents(hideLibrary) {
+  const home = new Map([[ENTRY, null]]);
+  const queue = [ENTRY];
+  for (let i = 0; i < queue.length; i++) {
+    for (const callee of visibleCallees(queue[i], hideLibrary)) {
+      if (!home.has(callee)) { home.set(callee, queue[i]); queue.push(callee); }
     }
   }
   return home;
@@ -233,36 +251,40 @@ function homeParents(hideCore) {
 
 function renderTree() {
   const tree = document.getElementById("tree");
-  const hideCore = document.getElementById("hide-core").checked;
+  const hideLibrary = document.getElementById("hide-core").checked;
   firstNode.clear();
-  homeParent = homeParents(hideCore);
+  homeParent = homeParents(hideLibrary);
   const root = el("ul");
-  root.append(treeNode("_start", null, 0, hideCore));
+  root.append(treeNode(ENTRY, null, 0, hideLibrary));
   tree.replaceChildren(root);
 }
 
-function treeNode(name, parent, depth, hideCore) {
-  const fn = functionsByName.get(name);
-  const label = el("span", {class: "fn " + (isKernelName(name) ? "kernel-fn" : "lib"), "data-name": name,
-                            onclick: () => showFunction(name)}, name);
-  const meta = el("span", {class: "meta"}, fn ? `${hex(fn.address)} · ${fn.instructions.length} ins` : "");
+function treeNode(address, parent, depth, hideLibrary) {
+  const fn = functionsByAddress.get(address);
+  const label = el("span", {class: "fn " + (isOurs(fn) ? "kernel-fn" : "lib"), "data-address": address,
+                            onclick: () => showFunction(address)}, fn.name);
+  const meta = el("span", {class: "meta"}, `${hex(fn.address)} · ${fn.instructions.length} ins`);
   const li = el("li");
-  if (firstNode.has(name) || homeParent.get(name) !== parent) {
-    li.append(el("span", {class: "toggle"}, ""), label, el("span", {class: "seen", onclick: () => reveal(name)}, "↗ in full elsewhere"));
+  if (firstNode.has(address) || homeParent.get(address) !== parent) {
+    li.append(el("span", {class: "toggle"}, ""), label,
+              el("span", {class: "seen", onclick: () => reveal(address)}, "↗ in full elsewhere"));
     return li;
   }
-  firstNode.set(name, li);
-  const callees = visibleCallees(name, hideCore);
-  const toggle = el("span", {class: "toggle"}, callees.length ? "▾" : "");
+  firstNode.set(address, li);
+  const children = visibleCallees(address, hideLibrary).map((c) => treeNode(c, address, depth + 1, hideLibrary));
+  const indirect = indirectCalls(fn);
+  if (indirect) {
+    children.push(el("li", {class: "indirect"}, el("span", {class: "toggle"}, ""),
+      `⤳ ${indirect} indirect call${indirect > 1 ? "s" : ""}: target known only at run time`));
+  }
+  const toggle = el("span", {class: "toggle"}, children.length ? "▾" : "");
   li.append(toggle, label, meta);
-  if (callees.length) {
+  if (children.length) {
     toggle.addEventListener("click", () => setCollapsed(li, !li.classList.contains("collapsed")));
-    const ul = el("ul");
-    for (const callee of callees) ul.append(treeNode(callee, name, depth + 1, hideCore));
-    li.append(ul);
+    li.append(el("ul", {}, ...children));
     if (depth >= 2) setCollapsed(li, true);
   }
-  if ((graph[name] || []).includes(name)) meta.append(" · calls itself");
+  if ((graph[address] || []).includes(address)) meta.append(" · calls itself");
   return li;
 }
 
@@ -273,8 +295,8 @@ function setCollapsed(li, collapsed) {
 }
 
 // Open every ancestor of the function's full node and scroll to it. False if it is not in the tree.
-function reveal(name) {
-  const li = firstNode.get(name);
+function reveal(address) {
+  const li = firstNode.get(address);
   if (!li) return false;
   for (let node = li.parentElement; node && node.id !== "tree"; node = node.parentElement) {
     if (node.tagName === "LI") setCollapsed(node, false);
@@ -288,34 +310,36 @@ function reveal(name) {
 
 // ---------------------------------------------------------------------------------- disassembly
 
-function showFunction(name, {reveal: doReveal = false, highlight = null} = {}) {
-  const fn = functionsByName.get(name);
+function showFunction(address, {reveal: doReveal = false, highlight = null} = {}) {
+  const fn = functionsByAddress.get(address);
   const panel = document.getElementById("disasm");
   panel.replaceChildren();
   document.querySelectorAll(".tree .fn.current").forEach((n) => n.classList.remove("current"));
-  document.querySelectorAll(".tree .fn").forEach((n) => { if (n.dataset.name === name) n.classList.add("current"); });
-  if (doReveal) reveal(name);
-  if (!fn) { panel.append(el("p", {class: "muted"}, `No disassembly for ${name}.`)); return; }
+  document.querySelectorAll(`.tree .fn[data-address="${address}"]`).forEach((n) => n.classList.add("current"));
+  if (doReveal) reveal(address);
+  if (!fn) { panel.append(el("p", {class: "muted"}, `No function at ${hex(address)}.`)); return; }
 
   const last = fn.instructions[fn.instructions.length - 1];
   const bytes = last ? last.address + last.length - fn.address : 0;
   panel.append(el("h3", {}, fn.name),
                el("p", {class: "muted"}, `${hex(fn.address)} · ${fn.instructions.length} instructions · ${bytes} bytes`));
-  const from = [...(callers.get(fn.name) || [])].sort();
+  const from = [...(callers.get(fn.address) || [])].map((a) => functionsByAddress.get(a))
+    .sort((a, b) => a.name.localeCompare(b.name));
   if (from.length) {
     const box = el("div", {class: "callers"}, el("span", {class: "muted"}, `Called from (${from.length}):`));
-    for (const caller of from) box.append(el("a", {onclick: () => showFunction(caller, {reveal: true})}, caller));
+    for (const caller of from) box.append(el("a", {onclick: () => showFunction(caller.address, {reveal: true})}, caller.name));
     panel.append(box);
   }
   const table = el("table");
   let highlighted = null;
   for (const ins of fn.instructions) {
     let text = ins.text;
-    if (ins.target_function && functionsByName.has(ins.target_function)) {
-      const target = ins.target_function;
-      const offset = ins.target_offset;
-      text = el("a", {onclick: () => showFunction(target, {reveal: true, highlight: ins.target})}, ins.text);
-      if (offset && target === fn.name) text.title = `jump within ${fn.name}`;
+    const start = ins.target === undefined ? null : ins.target - ins.target_offset;
+    if (start !== null && functionsByAddress.has(start)) {
+      text = el("a", {onclick: () => showFunction(start, {reveal: true, highlight: ins.target})}, ins.text);
+      if (start === fn.address) text.title = "jump within this function";
+    } else if (ins.indirect) {
+      text = el("span", {title: "indirect call: the target is known only at run time"}, ins.text, "  ⤳ indirect");
     }
     const row = el("tr", {class: "k-" + ins.kind},
                    el("td", {class: "addr"}, hex(ins.address)), el("td", {class: "text"}, text));
@@ -331,14 +355,18 @@ function showFunction(name, {reveal: doReveal = false, highlight = null} = {}) {
 
 function wire() {
   const names = document.getElementById("function-names");
-  for (const name of [...functionsByName.keys()].sort()) names.append(el("option", {value: name}));
+  for (const name of [...new Set(FACTS.functions.map((fn) => fn.name))].sort()) {
+    names.append(el("option", {value: name}));
+  }
   const search = document.getElementById("search");
   search.addEventListener("change", () => {
-    const query = search.value.trim();
+    const query = search.value.trim().toLowerCase();
     if (!query) return;
-    const name = functionsByName.has(query) ? query
-      : [...functionsByName.keys()].find((n) => n.toLowerCase().includes(query.toLowerCase()));
-    if (name) showFunction(name, {reveal: true});
+    // Prefer an exact name, and of those one in the tree; else the first name that contains it.
+    const exact = FACTS.functions.filter((fn) => fn.name.toLowerCase() === query);
+    const fn = exact.find((f) => firstNode.has(f.address)) || exact[0]
+      || FACTS.functions.find((f) => f.name.toLowerCase().includes(query));
+    if (fn) showFunction(fn.address, {reveal: true});
   });
   document.getElementById("hide-core").addEventListener("change", renderTree);
   document.getElementById("expand").addEventListener("click",
@@ -355,4 +383,4 @@ renderSections();
 renderMultiboot();
 renderTree();
 wire();
-showFunction("_start");
+showFunction(ENTRY);
