@@ -8,7 +8,7 @@ Tools that show how the OS boots: which code runs, in which order, at which addr
 | Static facts from the kernel ELF (`elfinfo.py`) | done | [elfinfo.md](elfinfo.md) |
 | Start page: memory map, boot phases, call graph (`build_page.py`, `static/`) | done | [start-page.md](start-page.md) |
 | Recorded kernel trace (`record.py`, `trace.py`) | done | [record-and-trace.md](record-and-trace.md) |
-| Replay in the viewer | planned | |
+| Replay in the viewer (`static/replay.js`) | done | [replay.md](replay.md) |
 | Live control of QEMU from the browser | planned | |
 
 ## What runs before the kernel

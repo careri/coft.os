@@ -14,15 +14,18 @@ xdg-open target/viz/boot.html
 | File | What |
 |------|------|
 | [`tools/viz/build_page.py`](../../tools/viz/build_page.py) | Runs [elfinfo](elfinfo.md) (or reads its JSON with `--json`), puts CSS, JS and facts into the template |
-| [`tools/viz/static/boot.html`](../../tools/viz/static/boot.html) | Template with three slots: `/*BOOT_CSS*/`, `/*BOOT_JS*/`, `/*ELFINFO*/null` |
+| [`tools/viz/static/boot.html`](../../tools/viz/static/boot.html) | Template with four slots: `/*BOOT_CSS*/`, `/*BOOT_JS*/` (`boot.js` then `replay.js`), `/*ELFINFO*/null`, `/*TRACE*/null` |
 | [`tools/viz/static/boot.css`](../../tools/viz/static/boot.css) | Styles; light and dark follow the system setting |
 | [`tools/viz/static/boot.js`](../../tools/viz/static/boot.js) | Draws the page from `FACTS` |
-| [`tools/viz/test_build_page.py`](../../tools/viz/test_build_page.py) | Unit tests: slots filled, facts round-trip, `</script>` in a name is harmless |
+| [`tools/viz/static/replay.js`](../../tools/viz/static/replay.js) | The recorded boot from `TRACE`, if there is one: see [replay.md](replay.md) |
+| [`tools/viz/test_build_page.py`](../../tools/viz/test_build_page.py) | Unit tests: slots filled, facts and trace round-trip, `</script>` in a name is harmless, a recording of another kernel is refused |
 
 | Option | Default | Meaning |
 |--------|---------|---------|
 | `kernel` | `target/i486-os/debug/kernel` | ELF to describe |
 | `--json FILE` | — | Use facts `elfinfo.py -o FILE` wrote instead of running it |
+| `--trace FILE` | `target/viz/boot.json` | The recorded boot to embed, if the file exists. A recording whose PCs are not all instructions of this kernel, or that does not start at the entry, is left out with a warning |
+| `--no-trace` | — | Start page only |
 | `-o FILE` | `target/viz/boot.html` | Output |
 
 Exit status: 0 written, 2 missing kernel, JSON or binutils tool.
@@ -53,4 +56,4 @@ Exit status: 0 written, 2 missing kernel, JSON or binutils tool.
 | Counts of firmware phases are fixed numbers | Measured once (see [README](README.md)); the replay step replaces them with recorded ones |
 
 The static call graph includes paths a boot never takes (the panic path, for example). The recorded
-trace in the next step shows the path actually taken.
+boot ([replay.md](replay.md)) shows the path actually taken.

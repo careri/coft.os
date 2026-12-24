@@ -10,7 +10,9 @@ tools/viz/record.py              # kernel only: about 3 s
 tools/viz/record.py --firmware   # also count the firmware per region: about 2 s more
 ```
 
-`record.py` runs `trace.py` at the end. `trace.py` can also run alone on an existing recording.
+`record.py` runs `trace.py` and then [`build_page.py`](start-page.md) at the end, so
+`target/viz/boot.html` replays the new recording. `trace.py` can also run alone on an existing
+recording.
 
 ```mermaid
 flowchart LR
@@ -33,7 +35,7 @@ flowchart LR
 |--------|---------|
 | `kernel` | Default `target/i486-os/debug/kernel` |
 | `--firmware` | Also make the firmware run |
-| `--no-trace` | Only record; do not run `trace.py` |
+| `--no-trace` | Only record; do not run `trace.py` or `build_page.py` |
 | `-o DIR` | Record directory, default `target/viz/record` |
 
 Exit status: 0 recorded, 1 the kernel did not reach `halt_forever` (the stop reason is printed,

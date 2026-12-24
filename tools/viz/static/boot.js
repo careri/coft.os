@@ -77,12 +77,14 @@ function renderPhases() {
   const counts = FACTS.boot_phases.map((p) => p.instructions || 0);
   const top = Math.log10(Math.max(...counts, 10));
   for (const phase of FACTS.boot_phases) {
-    const n = phase.instructions;
+    // The kernel's count comes from the recording, when the page has one.
+    const recorded = phase.name === "Kernel" && typeof TRACE !== "undefined" && TRACE;
+    const n = recorded ? TRACE.instructions : phase.instructions;
     const width = n ? (100 * Math.log10(n) / top) : 0;
     list.append(el("li", {class: phase.name === "Kernel" ? "kernel" : ""},
       el("div", {class: "name"}, phase.name),
       el("div", {class: "where"}, phase.where),
-      el("div", {class: "count"}, n ? n.toLocaleString("en") + " instructions" : "not measured yet"),
+      el("div", {class: "count"}, n ? n.toLocaleString("en") + " instructions" + (recorded ? " (recorded)" : "") : "not measured yet"),
       el("div", {class: "bar"}, el("span", {style: `width:${width}%`})),
       el("div", {class: "about"}, phase.about)));
   }
@@ -310,10 +312,24 @@ function reveal(address) {
 
 // ---------------------------------------------------------------------------------- disassembly
 
+let shownFunction = null;      // address of the function in the disassembly panel
+const shownRows = new Map();   // instruction address -> its <tr> in the panel
+
+// Mark one instruction in the panel (the replay's current PC, or a jump target).
+function markInstruction(address, scroll = true) {
+  document.querySelectorAll("#disasm tr.here").forEach((row) => row.classList.remove("here"));
+  const row = shownRows.get(address);
+  if (!row) return;
+  row.classList.add("here");
+  if (scroll) row.scrollIntoView({block: "nearest"});
+}
+
 function showFunction(address, {reveal: doReveal = false, highlight = null} = {}) {
   const fn = functionsByAddress.get(address);
   const panel = document.getElementById("disasm");
   panel.replaceChildren();
+  shownFunction = address;
+  shownRows.clear();
   document.querySelectorAll(".tree .fn.current").forEach((n) => n.classList.remove("current"));
   document.querySelectorAll(`.tree .fn[data-address="${address}"]`).forEach((n) => n.classList.add("current"));
   if (doReveal) reveal(address);
@@ -331,7 +347,6 @@ function showFunction(address, {reveal: doReveal = false, highlight = null} = {}
     panel.append(box);
   }
   const table = el("table");
-  let highlighted = null;
   for (const ins of fn.instructions) {
     let text = ins.text;
     const start = ins.target === undefined ? null : ins.target - ins.target_offset;
@@ -343,12 +358,12 @@ function showFunction(address, {reveal: doReveal = false, highlight = null} = {}
     }
     const row = el("tr", {class: "k-" + ins.kind},
                    el("td", {class: "addr"}, hex(ins.address)), el("td", {class: "text"}, text));
-    if (ins.address === highlight) { row.style.background = "var(--rodata)"; highlighted = row; }
+    shownRows.set(ins.address, row);
     table.append(row);
   }
   panel.append(table);
-  if (highlighted) highlighted.scrollIntoView({block: "center"});
-  else panel.scrollTop = 0;
+  panel.scrollTop = 0;
+  if (highlight !== null) markInstruction(highlight);
 }
 
 // ---------------------------------------------------------------------------------------- wiring

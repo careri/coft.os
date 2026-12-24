@@ -22,6 +22,45 @@
       <ol id="phases" class="phases"></ol>
     </section>
 
+    <section id="replay">
+      <h2>Recorded boot</h2>
+      <p id="replay-none" class="muted">No recording in this page. Run <code>tools/viz/record.py</code> (add <code>--firmware</code> for the firmware counts); it rebuilds this page.</p>
+      <div id="replay-body" hidden>
+        <p id="replay-about" class="muted"></p>
+        <div id="firmware" class="firmware"></div>
+        <h3>Kernel call timeline</h3>
+        <p class="muted">x: instructions in order, loops shown once (first iteration); y: call depth. Wheel to zoom, drag to pan, click to move the cursor, double-click a call to zoom to it.</p>
+        <div class="timeline-wrap"><canvas id="timeline"></canvas><div id="timeline-tip" class="tip" hidden></div></div>
+        <div class="controls">
+          <button id="go-start" title="First instruction (Home)">⏮</button>
+          <button id="go-prev" title="Previous instruction (←)">◀</button>
+          <button id="go-play" title="Play / pause (space)">▶ Play</button>
+          <button id="go-next" title="Next instruction (→)">▶</button>
+          <button id="go-call" title="Next call (Shift+→)">Next call</button>
+          <button id="go-out" title="Run to the return of the current function (↑)">Step out</button>
+          <select id="go-speed" title="Play speed">
+            <option value="20">20 /s</option><option value="200" selected>200 /s</option><option value="2000">2000 /s</option>
+          </select>
+          <button id="go-fit" title="Show the whole timeline">Zoom out</button>
+          <input id="go-slider" type="range" min="0" value="0">
+        </div>
+        <div class="state">
+          <div id="position" class="mono"></div>
+          <ol id="stack" class="stack"></ol>
+        </div>
+        <div class="outputs">
+          <div>
+            <h3>VGA screen at the end</h3>
+            <div id="vga" class="vga"></div>
+          </div>
+          <div>
+            <h3>COM1 at the end</h3>
+            <pre id="com1" class="com1"></pre>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <section>
       <h2>Memory map</h2>
       <div class="maps">
@@ -61,6 +100,7 @@
 
 <script>
 const FACTS = /*ELFINFO*/null;
+const TRACE = /*TRACE*/null;
 </script>
 <script>
 /*BOOT_JS*/

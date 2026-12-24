@@ -2,12 +2,17 @@
 """Build the visualiser start page: one self-contained HTML file.
 
 Runs elfinfo on the kernel (or reads a JSON file elfinfo wrote), puts the
-facts and the page's CSS and JS from tools/viz/static/ into one HTML file
+facts, the recorded boot (target/viz/boot.json from record.py, if there is
+one) and the page's CSS and JS from tools/viz/static/ into one HTML file
 that opens from disk with no server and no network.
 
     tools/viz/build_page.py                 # debug kernel -> target/viz/boot.html
     tools/viz/build_page.py --json f.json   # use facts elfinfo already wrote
+    tools/viz/build_page.py --no-trace      # start page only
     tools/viz/build_page.py KERNEL -o out.html
+
+A recording that does not match the kernel (a PC that is not one of its
+instructions) is left out with a warning: rebuild and re-record.
 
 Exit status: 0 written, 2 missing kernel, JSON or tool.
 """
@@ -22,9 +27,12 @@ import elfinfo  # noqa: E402
 
 STATIC = Path(__file__).resolve().parent / "static"
 DEFAULT_OUTPUT = elfinfo.ROOT / "target/viz/boot.html"
+DEFAULT_TRACE = elfinfo.ROOT / "target/viz/boot.json"
 CSS_SLOT = "/*BOOT_CSS*/"
 JS_SLOT = "/*BOOT_JS*/"
 DATA_SLOT = "/*ELFINFO*/null"
+TRACE_SLOT = "/*TRACE*/null"
+JS_FILES = ("boot.js", "replay.js")
 
 
 def script_safe_json(facts: dict) -> str:
@@ -37,15 +45,28 @@ def script_safe_json(facts: dict) -> str:
     return text.replace("</", "<\\/").replace("<!--", "<\\!--")
 
 
-def build(facts: dict, static: Path = STATIC) -> str:
+def trace_mismatch(trace: dict, facts: dict) -> str | None:
+    """Why a recording does not belong to this kernel, or None if it does."""
+    known = {ins["address"] for function in facts["functions"] for ins in function["instructions"]}
+    unknown = sum(1 for pc in trace["pcs"] if pc not in known)
+    if unknown:
+        return f"{unknown} recorded PCs are not instructions of this kernel"
+    if trace["pcs"] and trace["pcs"][0] != facts["kernel"]["entry"]:
+        return "the recording does not start at the entry point"
+    return None
+
+
+def build(facts: dict, trace: dict | None = None, static: Path = STATIC) -> str:
     page = (static / "boot.html").read_text()
-    for slot in (CSS_SLOT, JS_SLOT, DATA_SLOT):
+    for slot in (CSS_SLOT, JS_SLOT, DATA_SLOT, TRACE_SLOT):
         if page.count(slot) != 1:
             raise ValueError(f"template must hold {slot} exactly once")
     css = (static / "boot.css").read_text()
-    js = (static / "boot.js").read_text()
-    # Data last: the JSON is large and must not be searched for the other slots.
+    js = "\n".join((static / name).read_text() for name in JS_FILES if (static / name).is_file())
+    # Data last: the JSON is large and must not be searched for the other slots. The trace goes
+    # in before the facts, whose names could hold the text of the trace slot.
     page = page.replace(CSS_SLOT, css).replace(JS_SLOT, js)
+    page = page.replace(TRACE_SLOT, script_safe_json(trace) if trace is not None else "null")
     return page.replace(DATA_SLOT, script_safe_json(facts))
 
 
@@ -53,6 +74,8 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("kernel", nargs="?", default=str(elfinfo.DEFAULT_KERNEL))
     parser.add_argument("--json", help="read facts from this elfinfo JSON instead of the kernel")
+    parser.add_argument("--trace", default=str(DEFAULT_TRACE), help="recorded boot from record.py")
+    parser.add_argument("--no-trace", action="store_true", help="leave the recorded boot out")
     parser.add_argument("-o", "--output", default=str(DEFAULT_OUTPUT))
     args = parser.parse_args()
 
@@ -73,9 +96,22 @@ def main() -> int:
             print(f"build_page: {error}", file=sys.stderr)
             return 2
 
+    trace = None
+    if not args.no_trace and Path(args.trace).is_file():
+        try:
+            trace = json.loads(Path(args.trace).read_text())
+        except (OSError, ValueError) as error:
+            print(f"build_page: cannot read {args.trace}: {error}", file=sys.stderr)
+            return 2
+        problem = trace_mismatch(trace, facts)
+        if problem:
+            print(f"build_page: {args.trace} left out: {problem} (run tools/viz/record.py)",
+                  file=sys.stderr)
+            trace = None
+
     output = Path(args.output)
     output.parent.mkdir(parents=True, exist_ok=True)
-    output.write_text(build(facts))
+    output.write_text(build(facts, trace))
     print(output)
     return 0
 

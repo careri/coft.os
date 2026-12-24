@@ -11,7 +11,8 @@ reads the VGA screen; COM1 goes to a file.
 instructions. The log goes through a named pipe and is only counted (per 512-byte block of PCs),
 never written to disk. gdb then reads the option ROM headers (55 AA) to name the regions.
 
-Then runs trace.py on the record (unless --no-trace), writing target/viz/boot.json.
+Then runs trace.py on the record (unless --no-trace), writing target/viz/boot.json, and
+build_page.py, so target/viz/boot.html replays the new recording.
 
 Exits 0 on success, 1 if the kernel does not reach `halt_forever`, 2 if something is missing.
 """
@@ -152,7 +153,11 @@ def main() -> int:
 
     if args.no_trace:
         return 0
-    return subprocess.run([str(HERE / "trace.py"), str(out)]).returncode
+    sys.stdout.flush()  # keep this output before the child scripts' output
+    traced = subprocess.run([str(HERE / "trace.py"), str(out)])
+    if traced.returncode != 0:
+        return traced.returncode
+    return subprocess.run([str(HERE / "build_page.py"), str(kernel)]).returncode
 
 
 if __name__ == "__main__":

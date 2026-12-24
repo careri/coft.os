@@ -14,10 +14,14 @@ import build_page  # noqa: E402
 FACTS = {"functions": [{"name": "<x as y>::f</script><!--", "address": 1}], "n": 1}
 
 
-def embedded_facts(page: str) -> dict:
-    match = re.search(r"const FACTS = (.*);\n</script>", page)
+def embedded(page: str, name: str):
+    match = re.search(rf"^const {name} = (.*);$", page, re.M)
     # JSON allows "\/", so the escaped text parses back to the original.
     return json.loads(match.group(1).replace("<\\!--", "<!--"))
+
+
+def embedded_facts(page: str) -> dict:
+    return embedded(page, "FACTS")
 
 
 class ScriptSafeJson(unittest.TestCase):
@@ -45,6 +49,14 @@ class Build(unittest.TestCase):
         facts = {"name": build_page.JS_SLOT}
         self.assertEqual(embedded_facts(build_page.build(facts)), facts)
 
+    def test_trace_is_embedded_or_null(self):
+        self.assertIsNone(embedded(build_page.build(FACTS), "TRACE"))
+        trace = {"pcs": [1, 2], "com1": "</script>"}
+        page = build_page.build(FACTS, trace)
+        self.assertEqual(embedded(page, "TRACE"), trace)
+        self.assertEqual(embedded_facts(page), FACTS)
+        self.assertIn("function initReplay", page)
+
     def test_template_without_slot_is_refused(self):
         with tempfile.TemporaryDirectory() as tmp:
             static = Path(tmp)
@@ -52,7 +64,21 @@ class Build(unittest.TestCase):
             (static / "boot.css").write_text("")
             (static / "boot.js").write_text("")
             with self.assertRaises(ValueError):
-                build_page.build(FACTS, static)
+                build_page.build(FACTS, static=static)
+
+
+class TraceMismatch(unittest.TestCase):
+    FACTS = {"kernel": {"entry": 0x100},
+             "functions": [{"instructions": [{"address": 0x100}, {"address": 0x105}]}]}
+
+    def test_matching_trace(self):
+        self.assertIsNone(build_page.trace_mismatch({"pcs": [0x100, 0x105]}, self.FACTS))
+
+    def test_unknown_pc(self):
+        self.assertIn("1 recorded PCs", build_page.trace_mismatch({"pcs": [0x100, 0x999]}, self.FACTS))
+
+    def test_wrong_start(self):
+        self.assertIn("entry", build_page.trace_mismatch({"pcs": [0x105]}, self.FACTS))
 
 
 if __name__ == "__main__":
