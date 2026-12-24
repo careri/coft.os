@@ -63,6 +63,21 @@ class GdbResult:
             raise SessionError(f"kernel did not reach the breakpoint: {reason}")
 
 
+# One line of gdb's `x/N<unit>x ADDR` output: "0xb8000:\t0x0748\t0x0765 ..." or
+# "0x100000 <__kernel_start>:\t0x02\t0xb0 ...".
+EXAMINE_LINE = re.compile(r"^(0x[0-9a-f]+)(?: <[^>]*>)?:\s+((?:0x[0-9a-f]+\s*)+)$", re.M)
+
+
+def parse_examine(output: str, unit: int) -> dict[int, int]:
+    """Memory values from gdb `x` dumps, by address. `unit` is the size in bytes (b=1, h=2, w=4)."""
+    memory = {}
+    for match in EXAMINE_LINE.finditer(output):
+        address = int(match.group(1), 16)
+        for index, word in enumerate(match.group(2).split()):
+            memory[address + index * unit] = int(word, 16)
+    return memory
+
+
 def port_open(port: int) -> bool:
     try:
         with socket.create_connection(("127.0.0.1", port), timeout=0.2):
@@ -85,8 +100,10 @@ def kernel_path(argv: list[str]) -> Path:
 
 
 class QemuSession:
-    def __init__(self, kernel: Path):
+    def __init__(self, kernel: Path, run_args: list[str] = ()):
+        """`run_args`: extra run.py options, e.g. ["--exec-log", path, "--one-insn"]."""
         self.kernel = kernel
+        self.run_args = list(run_args)
         self.qemu: subprocess.Popen | None = None
         self._serial_dir: tempfile.TemporaryDirectory | None = None
         self.serial_file: Path | None = None
@@ -105,7 +122,7 @@ class QemuSession:
             # run.py execs QEMU, so this Popen is the QEMU process itself.
             self.qemu = subprocess.Popen(
                 [str(ROOT / "run.py"), str(self.kernel), "--headless", "--gdb",
-                 "--serial-file", str(self.serial_file)],
+                 "--serial-file", str(self.serial_file), *self.run_args],
                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
             )
             self._wait_for_gdb_stub()
@@ -125,7 +142,7 @@ class QemuSession:
             time.sleep(0.1)
         raise SessionError(f"QEMU gdb stub did not start within {START_TIMEOUT} s")
 
-    def run_gdb(self, commands: list[str]) -> GdbResult:
+    def run_gdb(self, commands: list[str], timeout: float = GDB_TIMEOUT) -> GdbResult:
         """Run gdb in batch mode against the stub; `kill` is appended to end the session."""
         script = ["set confirm off", "set pagination off", f"target remote 127.0.0.1:{GDB_PORT}",
                   *commands, "kill"]
@@ -133,9 +150,9 @@ class QemuSession:
         for command in script:
             args += ["-ex", command]
         try:
-            completed = subprocess.run(args, capture_output=True, text=True, timeout=GDB_TIMEOUT)
+            completed = subprocess.run(args, capture_output=True, text=True, timeout=timeout)
         except subprocess.TimeoutExpired as error:
-            raise SessionError(f"gdb did not finish within {GDB_TIMEOUT} s") from error
+            raise SessionError(f"gdb did not finish within {timeout} s") from error
         return GdbResult(completed.stdout + completed.stderr)
 
     def serial_output(self) -> str:

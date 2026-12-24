@@ -18,7 +18,9 @@ result.require_breakpoint()   # FAIL with the stop reason if the breakpoint was 
 |------|-----------|
 | Start | Refuses if `gdb` or `qemu-system-i386` is missing, or port 1234 is taken. Starts `run.py <kernel> --headless --gdb --serial-file <tmp>/com1.txt` and waits (up to 10 s) for the gdb stub. If QEMU exits first (e.g. `check_elf.py` failed in `run.py`), its stderr is part of the failure message |
 | COM1 | Written to a temporary file, not a pipe: a full pipe (64 KiB) would block QEMU. The directory is made in `__enter__`, inside the same `try` that stops QEMU, so a failed start removes it too |
-| `run_gdb(commands)` | `gdb -batch` with `target remote 127.0.0.1:1234`, the commands, then `kill`. 30 s timeout, reported as a failure, not a traceback |
+| Extra options | `QemuSession(kernel, run_args)` passes `run_args` on to `run.py`, e.g. `["--exec-log", path, "--one-insn"]` |
+| `run_gdb(commands, timeout=30)` | `gdb -batch` with `target remote 127.0.0.1:1234`, the commands, then `kill`. The timeout is reported as a failure, not a traceback |
+| `parse_examine(output, unit)` | Memory values from gdb `x/N<unit>x` dumps as `{address: value}`; `unit` is the size in bytes. Breakpoint and other lines are skipped |
 | Stop reason | `GdbResult.stop_reason()`: `breakpoint` if gdb printed `Breakpoint 1,`; `triple fault at <address> (<function>)` if gdb got `SIGQUIT` (how QEMU with `-no-shutdown` reports a triple fault); otherwise the signal or "unknown". `require_breakpoint()` turns anything but `breakpoint` into a failure |
 | Stop | On leaving the `with` block, on an exception, and on SIGTERM (turned into `SystemExit` so cleanup runs), QEMU is terminated, then killed after 5 s. `run.py` execs QEMU, so the started process *is* QEMU |
 

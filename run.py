@@ -8,6 +8,8 @@ Also the cargo runner: cargo passes the built ELF path as the first argument.
     ./run.py path/to/kernel --trace    # log interrupts and CPU resets
     ./run.py path/to/kernel --headless # no window (serial only)
     ./run.py path/to/kernel --serial-file out.txt   # COM1 to a file instead of the terminal
+    ./run.py path/to/kernel --exec-log t.log --one-insn --dfilter 0x100000+0x1b000
+                                       # log every executed instruction in that range
 
 Before booting, tools/check_elf.py must pass: QEMU's -cpu 486 does not trap every instruction a
 486 lacks, so the static check is the only reliable one.
@@ -28,7 +30,8 @@ DEBUG_EXIT_PORT = "0xf4"
 GDB_ADDRESS = "tcp:127.0.0.1:1234"  # not -s, which listens on every network interface
 
 
-def qemu_args(kernel: str, gdb: bool, trace: bool, headless: bool, serial_file: str | None = None) -> list[str]:
+def qemu_args(kernel: str, gdb: bool, trace: bool, headless: bool, serial_file: str | None = None,
+              exec_log: str | None = None, one_insn: bool = False, dfilter: str | None = None) -> list[str]:
     args = [
         QEMU,
         "-cpu", "486",
@@ -48,8 +51,19 @@ def qemu_args(kernel: str, gdb: bool, trace: bool, headless: bool, serial_file: 
         args += ["-serial", "stdio"]
     if gdb:
         args += ["-gdb", GDB_ADDRESS, "-S"]
+    if trace and exec_log:
+        raise ValueError("--trace and --exec-log both use QEMU's one log; use one of them")
     if trace:
         args += ["-d", "int,cpu_reset"]
+    if exec_log:
+        # One line per executed translation block (nochain: also when blocks are chained).
+        args += ["-d", "exec,nochain", "-D", exec_log]
+    if one_insn:
+        # One instruction per translation block, so the exec log has a line per instruction.
+        args += ["-accel", "tcg,one-insn-per-tb=on"]
+    if dfilter:
+        # Log only blocks whose address is in this range, e.g. 0x100000+0x1b000.
+        args += ["-dfilter", dfilter]
     if gdb or trace:
         # On a triple fault, stop the CPU and keep the machine state for gdb or the monitor
         # instead of exiting.
@@ -64,6 +78,9 @@ def main() -> int:
     parser.add_argument("--trace", action="store_true", help="log interrupts and CPU resets")
     parser.add_argument("--headless", action="store_true", help="no display window")
     parser.add_argument("--serial-file", metavar="PATH", help="write COM1 to this file")
+    parser.add_argument("--exec-log", metavar="PATH", help="log each executed block to this file")
+    parser.add_argument("--one-insn", action="store_true", help="one instruction per block (slow)")
+    parser.add_argument("--dfilter", metavar="RANGE", help="log only this address range, e.g. 0x100000+0x1b000")
     opts = parser.parse_args()
 
     if not shutil.which(QEMU):
@@ -79,7 +96,10 @@ def main() -> int:
         print("run.py: kernel ELF check failed, not booting", file=sys.stderr)
         return check.returncode
 
-    args = qemu_args(opts.kernel, opts.gdb, opts.trace, opts.headless, opts.serial_file)
+    if opts.trace and opts.exec_log:
+        parser.error("--trace and --exec-log both use QEMU's one log; use one of them")
+    args = qemu_args(opts.kernel, opts.gdb, opts.trace, opts.headless, opts.serial_file,
+                     opts.exec_log, opts.one_insn, opts.dfilter)
     print(" ".join(args), file=sys.stderr)
     sys.stderr.flush()
     # Replace this process with QEMU, so whoever started run.py (cargo, a test) owns QEMU directly

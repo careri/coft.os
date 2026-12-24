@@ -18,6 +18,7 @@ loaded.
 | `./run.py <kernel> --gdb` | Start paused and wait for gdb on 127.0.0.1:1234 |
 | `./run.py <kernel> --trace` | Log every interrupt and CPU reset to stderr |
 | `./run.py <kernel> --serial-file <path>` | COM1 to a file instead of the terminal (the tests use this) |
+| `./run.py <kernel> --exec-log <path> [--one-insn] [--dfilter <range>]` | Log every executed block (or instruction) to a file or named pipe; the visualiser's [record.py](../viz/record-and-trace.md) uses this |
 
 The flags combine, e.g. `--headless --gdb`. Cargo uses it as the runner, so `cargo run -- <flags>`
 calls it with the built ELF; `cargo test` will too from step 4 (see [cargo-config.md](cargo-config.md)).
@@ -38,6 +39,9 @@ calls it with the built ELF; `cargo test` will too from step 4 (see [cargo-confi
 | `-display none -serial mon:stdio` | (`--headless`) no window; COM1 and the monitor share this terminal |
 | `-gdb tcp:127.0.0.1:1234 -S` | (`--gdb`) gdb stub on port 1234, CPU paused at start. Not `-s`: that listens on every network interface, so another machine on the network could control the emulator |
 | `-d int,cpu_reset` | (`--trace`) log interrupts and resets, the first thing to check after a triple fault |
+| `-d exec,nochain -D <path>` | (`--exec-log`) one line per executed translation block, with its linear address; `nochain` so chained blocks are logged too. QEMU has one log, so this and `--trace` exclude each other |
+| `-accel tcg,one-insn-per-tb=on` | (`--one-insn`) one instruction per block, so the exec log has a line per instruction. Several times slower |
+| `-dfilter <start>+<size>` | (`--dfilter`) log only blocks in this address range, e.g. the kernel's `0x100000+0x1b000` |
 
 ## The QEMU monitor
 
