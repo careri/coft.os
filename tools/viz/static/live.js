@@ -66,6 +66,9 @@ function initLive() {
     }
     status.textContent = "QEMU: " + parts.join(" ") + (state.note ? " · " + state.note : "");
 
+    // The details box shows register values only while paused: they are the values before the
+    // instruction at the PC runs. While running they are from the last stop.
+    liveState = state.status === "paused" ? state : null;
     const body = document.getElementById("live-body");
     body.hidden = !state.registers;
     // Registers, stack and screen are from the last stop: greyed while not paused.

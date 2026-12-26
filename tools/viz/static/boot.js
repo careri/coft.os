@@ -416,7 +416,7 @@ function openDetails(address, {follow = false, scroll = true} = {}) {
   if (parts.operands && parts.operands.length) section("Operands", list(parts.operands));
   if (parts.flags) section("Flags", list(parts.flags));
   if (parts.flow) section("Control flow", el("p", {}, parts.flow));
-  if (parts.live) section("Before this instruction runs", list(parts.live.length ? parts.live : ["(no register values)"]));
+  if (parts.live) section("Before this instruction runs", list(parts.live.length ? parts.live : ["This instruction uses no registers."]));
   else if (follow && address === currentPc && LIVE) {
     box.append(el("p", {class: "muted"}, "Live values show here while QEMU is paused."));
   }
