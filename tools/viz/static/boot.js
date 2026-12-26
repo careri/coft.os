@@ -327,10 +327,11 @@ function markInstruction(address, scroll = true) {
 // Scroll only the panel, never the window: scrollIntoView would also move the page, which in the
 // one-column layout takes the replay's timeline off screen on every step.
 function scrollPanelTo(row) {
+  // Screen rectangles have one reference; a row's offsetTop is relative to its table instead.
   const panel = document.getElementById("disasm");
-  const top = row.offsetTop - panel.offsetTop, bottom = top + row.offsetHeight;
-  if (top < panel.scrollTop) panel.scrollTop = top;
-  else if (bottom > panel.scrollTop + panel.clientHeight) panel.scrollTop = bottom - panel.clientHeight;
+  const p = panel.getBoundingClientRect(), r = row.getBoundingClientRect();
+  if (r.top < p.top) panel.scrollTop -= p.top - r.top;
+  else if (r.bottom > p.bottom) panel.scrollTop += r.bottom - p.bottom;
 }
 
 function showFunction(address, {reveal: doReveal = false, highlight = null} = {}) {

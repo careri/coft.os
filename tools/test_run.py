@@ -39,6 +39,11 @@ class GdbStub(unittest.TestCase):
         with self.assertRaises(ValueError):
             run.qemu_args("k", gdb=True, trace=False, headless=True, gdb_socket="/d/s")
 
+    def test_long_path_refused(self):
+        args(gdb_socket="/" + "d" * (run.SOCKET_PATH_MAX - 1))  # exactly the limit
+        with self.assertRaises(ValueError):
+            args(gdb_socket="/" + "d" * run.SOCKET_PATH_MAX)
+
     def test_comma_in_path_refused(self):
         with self.assertRaises(ValueError):
             args(gdb_socket="/d/a,b")

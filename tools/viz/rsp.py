@@ -29,6 +29,9 @@ RETRIES = 3
 # registers follow; they are not used.
 REGISTERS = ("eax", "ecx", "edx", "ebx", "esp", "ebp", "esi", "edi",
              "eip", "eflags", "cs", "ss", "ds", "es", "fs", "gs")
+# Monitor commands that run, stop, reset or end the machine behind the client's back.
+RUN_STATE_COMMANDS = {"c", "cont", "stop", "system_reset", "system_powerdown", "quit", "q",
+                      "loadvm", "gdbserver", "singlestep"}
 SIGNALS = {2: "SIGINT", 3: "SIGQUIT", 5: "SIGTRAP", 9: "SIGKILL", 15: "SIGTERM"}
 
 
@@ -131,7 +134,8 @@ class RspClient:
         self.buffer = bytearray()
         self.lock = threading.Lock()        # one request/reply exchange at a time
         self.write_lock = threading.Lock()  # whole writes, so the 0x03 byte never splits a packet
-        self.running = False                # after `c`, until the stop reply is read
+        self.running = False                # after `c` (or a step that timed out), until the stop reply
+        self.unexpected: list[str] = []     # stop replies that came in place of an ack
 
     @classmethod
     def connect_unix(cls, path: str, timeout: float = TIMEOUT) -> "RspClient":
@@ -188,6 +192,14 @@ class RspClient:
                     return
                 if byte == ord("-"):
                     break  # resend
+                if byte == ord("$"):
+                    # A packet instead of the ack: a stop reply from a target that was running.
+                    # QEMU took our first byte as a pause and dropped the packet: keep the stop
+                    # reply and resend.
+                    reply = self._packet_body()
+                    if reply is not None:
+                        self.unexpected.append(reply)
+                    break
                 # Anything else before the ack is noise; skip it.
         raise RspError(f"stub refused packet {data[:20]!r} {RETRIES} times")
 
@@ -196,27 +208,45 @@ class RspClient:
         while True:
             while self._read_byte(timeout) != ord("$"):
                 pass  # stray acks or noise between packets
-            body = bytearray()
-            while (byte := self._read_byte(self.timeout)) != ord("#"):
-                body.append(byte)
-            sent = bytes((self._read_byte(self.timeout), self._read_byte(self.timeout)))
-            if sent.lower() == checksum(bytes(body)):
-                self._write(b"+")
-                return unescape(bytes(body)).decode("latin-1")
-            self._write(b"-")  # bad checksum: ask again
+            reply = self._packet_body()
+            if reply is not None:
+                return reply
+
+    def _packet_body(self) -> str | None:
+        """The rest of a packet after its '$'. Acknowledged; None (and '-') on a bad checksum."""
+        body = bytearray()
+        while (byte := self._read_byte(self.timeout)) != ord("#"):
+            body.append(byte)
+        sent = bytes((self._read_byte(self.timeout), self._read_byte(self.timeout)))
+        if sent.lower() == checksum(bytes(body)):
+            self._write(b"+")
+            return unescape(bytes(body)).decode("latin-1")
+        self._write(b"-")  # bad checksum: ask again
+        return None
 
     def request(self, data: str, timeout: float | None = None) -> str:
         """Send one packet and return the reply. An `Exx` reply raises RspError."""
+        self._refuse_if_running()  # before the lock, which wait_stop holds while the target runs
         with self.lock:
-            if self.running:
-                raise RspError("the target is running; pause it first")
+            self._refuse_if_running()
             self._send_packet(data.encode("latin-1"))
-            reply = self._receive_packet(self.timeout if timeout is None else timeout)
+            try:
+                reply = self._receive_packet(self.timeout if timeout is None else timeout)
+            except RspTimeout:
+                if data in ("s", "c"):
+                    # The target runs on (e.g. a step on hlt with interrupts off): pause it with
+                    # interrupt() and wait_stop(), as after cont().
+                    self.running = True
+                raise
         if len(reply) == 3 and reply[0] == "E" and all(c in "0123456789abcdefABCDEF" for c in reply[1:]):
             raise RspError(f"{data.split(',')[0][:20]}: error {reply}")
         return reply
 
     # ---------------------------------------------------------------------------------- commands
+
+    def _refuse_if_running(self) -> None:
+        if self.running:
+            raise RspError("the target is running; pause it first")
 
     def stop_reason(self) -> StopReply:
         return parse_stop(self.request("?"))
@@ -272,10 +302,14 @@ class RspClient:
 
     def monitor(self, command: str) -> str:
         """A QEMU monitor command through `qRcmd`; returns its output text."""
+        word = command.split()[0] if command.split() else ""
+        if word in RUN_STATE_COMMANDS:
+            raise RspError(f"monitor {word!r} changes the run state; use cont(), interrupt() or "
+                           "restart QEMU")
         output = []
+        self._refuse_if_running()
         with self.lock:
-            if self.running:
-                raise RspError("the target is running; pause it first")
+            self._refuse_if_running()
             self._send_packet(b"qRcmd," + command.encode().hex().encode())
             while True:
                 reply = self._receive_packet(self.timeout)

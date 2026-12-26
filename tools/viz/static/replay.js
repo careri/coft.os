@@ -334,6 +334,7 @@ function initReplay() {
   section.addEventListener("keydown", (event) => {
     const tag = event.target.tagName;
     if (tag === "SELECT" || (tag === "INPUT" && event.target.type !== "range")) return;
+    if (tag === "BUTTON" && event.key === " ") return;  // Space presses the focused button
     const keys = {
       ArrowRight: () => (event.shiftKey ? nextCall() : setCursor(cursor + 1)),
       ArrowLeft: () => setCursor(cursor - 1),

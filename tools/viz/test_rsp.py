@@ -19,12 +19,15 @@ class FakeStub(threading.Thread):
     """Answers packets with `replies[packet]` (a string or a list of packets to send).
 
     nack_first: answer the first packet with '-' (the client must resend).
+    stop_before_ack_first: answer the first packet with a stop reply and drop it.
     bad_checksum_first: send the first reply with a wrong checksum (the client must ask again).
     """
 
-    def __init__(self, sock, replies, nack_first=False, bad_checksum_first=False):
+    def __init__(self, sock, replies, nack_first=False, bad_checksum_first=False,
+                 stop_before_ack_first=False):
         super().__init__(daemon=True)
         self.sock, self.replies = sock, replies
+        self.stop_before_ack_first = stop_before_ack_first
         self.nack_first, self.bad_checksum_first = nack_first, bad_checksum_first
         self.received: list[str] = []
         self.interrupts = 0
@@ -70,6 +73,12 @@ class FakeStub(threading.Thread):
                 while (b := self.read()) != b"#":
                     body += b
                 self.read(2)
+                if self.stop_before_ack_first:
+                    # As QEMU when a packet arrives while the VM runs: pause, send the stop reply,
+                    # drop the packet.
+                    self.stop_before_ack_first = False
+                    self.send("T02thread:01;")
+                    continue
                 if self.nack_first:
                     self.nack_first = False
                     self.sock.sendall(b"-")
@@ -208,6 +217,47 @@ class Client(unittest.TestCase):
                                                   "O" + output[half:].encode().hex(), "OK"]})
         with client:
             self.assertEqual(client.monitor("info registers"), output)
+
+    def test_monitor_refuses_run_state_commands(self):
+        client, stub = connect({})
+        with client:
+            for command in ("cont", "stop", "system_reset", "quit", "q"):
+                with self.assertRaisesRegex(rsp.RspError, "run state"):
+                    client.monitor(command)
+        self.assertEqual(stub.received, [])
+
+    def test_step_that_never_ends_leaves_the_target_running(self):
+        client, _ = connect({"s": None, "g": RESET_REGISTERS})  # a step on hlt: no stop reply
+        with client:
+            with self.assertRaises(rsp.RspTimeout):
+                client.step(timeout=0.1)
+            with self.assertRaisesRegex(rsp.RspError, "running"):
+                client.registers()
+            client.interrupt()
+            self.assertEqual(client.wait_stop(timeout=2).name, "SIGINT")
+            self.assertEqual(client.registers()["eip"], 0xFFF0)
+
+    def test_request_while_another_thread_waits_raises_at_once(self):
+        client, _ = connect({"c": None})
+        with client:
+            client.cont()
+            waiter = threading.Thread(target=client.wait_stop, daemon=True)
+            waiter.start()
+            waiter.join(timeout=0.1)  # now waiting, holding the lock
+            with self.assertRaisesRegex(rsp.RspError, "running"):
+                client.registers()
+            with self.assertRaisesRegex(rsp.RspError, "running"):
+                client.monitor("info registers")
+            client.interrupt()
+            waiter.join(timeout=2)
+            self.assertFalse(waiter.is_alive())
+
+    def test_stop_reply_in_place_of_ack_is_kept_and_packet_resent(self):
+        client, stub = connect({"g": RESET_REGISTERS}, stop_before_ack_first=True)
+        with client:
+            self.assertEqual(client.registers()["eip"], 0xFFF0)
+            self.assertEqual(client.unexpected, ["T02thread:01;"])
+        self.assertEqual(stub.received, ["g"])
 
     def test_monitor_not_supported(self):
         client, _ = connect({})

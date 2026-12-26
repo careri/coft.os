@@ -29,6 +29,7 @@ ROOT = Path(__file__).resolve().parent
 QEMU = "qemu-system-i386"
 DEBUG_EXIT_PORT = "0xf4"
 GDB_ADDRESS = "tcp:127.0.0.1:1234"  # not -s, which listens on every network interface
+SOCKET_PATH_MAX = 107               # bytes in a Unix socket path (sun_path is 108 with the NUL)
 
 
 def qemu_args(kernel: str, gdb: bool, trace: bool, headless: bool, serial_file: str | None = None,
@@ -55,10 +56,15 @@ def qemu_args(kernel: str, gdb: bool, trace: bool, headless: bool, serial_file: 
         raise ValueError("--gdb and --gdb-socket both start the gdb stub; use one of them")
     if gdb_socket and "," in gdb_socket:
         raise ValueError("the gdb socket path must not contain ',' (QEMU option separator)")
+    if gdb_socket and len(os.fsencode(gdb_socket)) > SOCKET_PATH_MAX:
+        raise ValueError(f"the gdb socket path is longer than {SOCKET_PATH_MAX} bytes; "
+                         "use a short temporary directory")
     if gdb:
         args += ["-gdb", GDB_ADDRESS, "-S"]
     if gdb_socket:
-        # Only the owner of the socket's directory can connect: no TCP port, no clash with port 1234.
+        # No TCP port, so no clash with port 1234. QEMU makes the socket readable by all (mode
+        # 755), so the caller must put it in a directory of its own with mode 700: then only that
+        # user can connect. run.py does not make or check the directory.
         args += ["-gdb", f"unix:{gdb_socket},server=on,wait=off", "-S"]
     if trace and exec_log:
         raise ValueError("--trace and --exec-log both use QEMU's one log; use one of them")
@@ -112,6 +118,8 @@ def main() -> int:
         parser.error("--gdb and --gdb-socket both start the gdb stub; use one of them")
     if opts.gdb_socket and "," in opts.gdb_socket:
         parser.error("the gdb socket path must not contain ','")
+    if opts.gdb_socket and len(os.fsencode(opts.gdb_socket)) > SOCKET_PATH_MAX:
+        parser.error(f"the gdb socket path is longer than {SOCKET_PATH_MAX} bytes")
     if (opts.one_insn or opts.dfilter) and not opts.exec_log:
         parser.error("--one-insn and --dfilter only change the exec log; add --exec-log")
     args = qemu_args(opts.kernel, opts.gdb, opts.trace, opts.headless, opts.serial_file,

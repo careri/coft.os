@@ -28,7 +28,7 @@ marks the PC.
 ## Controls
 
 The keys work while the focus is in the replay section (click it, or a control in it); elsewhere
-the page keeps Space, Home and the arrows. They are ignored while the speed list has the focus.
+the page keeps Space, Home and the arrows. They are ignored while the speed list has the focus, and Space on a focused button presses that button.
 
 | Control | Key | Does |
 |---------|-----|------|

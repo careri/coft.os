@@ -39,7 +39,7 @@ calls it with the built ELF; `cargo test` will too from step 4 (see [cargo-confi
 | `-serial file:<path>` | (`--serial-file`) COM1 goes to a file. A file never fills up like a pipe, so a chatty kernel can't block QEMU |
 | `-display none -serial mon:stdio` | (`--headless`) no window; COM1 and the monitor share this terminal |
 | `-gdb tcp:127.0.0.1:1234 -S` | (`--gdb`) gdb stub on port 1234, CPU paused at start. Not `-s`: that listens on every network interface, so another machine on the network could control the emulator |
-| `-gdb unix:<path>,server=on,wait=off -S` | (`--gdb-socket`) gdb stub on a Unix socket, CPU paused. In a mode-700 directory only its owner can connect, and it never clashes with port 1234. Refused together with `--gdb`, and for a path with `,` (QEMU's option separator) |
+| `-gdb unix:<path>,server=on,wait=off -S` | (`--gdb-socket`) gdb stub on a Unix socket, CPU paused. In a mode-700 directory only its owner can connect, and it never clashes with port 1234. Refused together with `--gdb`, for a path with `,` (QEMU's option separator), and for a path over 107 bytes (the Unix socket limit). QEMU makes the socket mode 755: the caller makes the directory |
 | `-d int,cpu_reset` | (`--trace`) log interrupts and resets, the first thing to check after a triple fault |
 | `-d exec,nochain -D <path>` | (`--exec-log`) one line per executed translation block, with its linear address; `nochain` so chained blocks are logged too. QEMU has one log, so this and `--trace` exclude each other |
 | `-accel tcg,one-insn-per-tb=on` | (`--one-insn`) one instruction per block, so the exec log has a line per instruction. Several times slower |

@@ -11,10 +11,11 @@ import timeline  # noqa: E402
 
 
 def fn(name, address, *instructions):
-    """A function for the instruction map: instructions are (offset, kind, length)."""
+    """A function for the instruction map: instructions are (offset, kind, length[, target])."""
     return {"name": name, "address": address,
-            "instructions": [{"address": address + off, "kind": kind, "length": length}
-                             for off, kind, length in instructions]}
+            "instructions": [{"address": address + ins[0], "kind": ins[1], "length": ins[2],
+                              **({"target": ins[3]} if len(ins) > 3 else {})}
+                             for ins in instructions]}
 
 
 # _start (0x100): call main; hlt
@@ -124,6 +125,46 @@ class Interrupts(unittest.TestCase):
         functions = [fn("H", 0x700, (0, "iret", 1)), fn("X", 0x800, (0, "hlt", 1))]
         _root, warnings = timeline.build_tree([0x700, 0x800], timeline.InstructionMap(functions))
         self.assertEqual(len(warnings), 1)
+
+    # M calls A; A: jmp to its next part, call B, ret. B: one instruction, ret. Direct targets known.
+    CONTROL = [
+        fn("M", 0x500, (0, "call", 5, 0x600), (5, "hlt", 1)),
+        fn("A", 0x600, (0, "jmp", 2, 0x602), (2, "call", 5, 0x800), (7, "ret", 1)),
+        fn("H", 0x700, (0, "other", 1), (1, "iret", 1)),
+        fn("B", 0x800, (0, "other", 1), (1, "ret", 1)),
+    ]
+    HANDLER = [0x700, 0x701]
+
+    def tree(self, pcs):
+        root, warnings = timeline.build_tree(pcs, timeline.InstructionMap(self.CONTROL))
+        self.assertEqual(warnings, [])
+        m = root.items[0]
+        (a,) = [item for item in m.items if isinstance(item, timeline.Node)]
+        self.assertEqual((a.function, a.interrupt), (0x600, False))
+        return a
+
+    @staticmethod
+    def children(node):
+        return [(item.function, item.interrupt) for item in node.items if isinstance(item, timeline.Node)]
+
+    def test_without_interrupt(self):
+        a = self.tree([0x500, 0x600, 0x602, 0x800, 0x801, 0x607, 0x505])
+        self.assertEqual(self.children(a), [(0x800, False)])
+
+    def test_interrupt_after_jmp(self):
+        a = self.tree([0x500, 0x600, *self.HANDLER, 0x602, 0x800, 0x801, 0x607, 0x505])
+        self.assertEqual(self.children(a), [(0x700, True), (0x800, False)])
+
+    def test_interrupt_after_call(self):
+        a = self.tree([0x500, 0x600, 0x602, *self.HANDLER, 0x800, 0x801, 0x607, 0x505])
+        (b,) = [item for item in a.items if isinstance(item, timeline.Node)]
+        self.assertEqual((b.function, b.ret), (0x800, 0x607))
+        self.assertEqual(self.children(b), [(0x700, True)])
+        self.assertEqual([i for i in b.items if isinstance(i, int)], [0x800, 0x801])
+
+    def test_interrupt_after_ret(self):
+        a = self.tree([0x500, 0x600, 0x602, 0x800, 0x801, *self.HANDLER, 0x607, 0x505])
+        self.assertEqual(self.children(a), [(0x800, False), (0x700, True)])
 
     def test_tail_jump_is_not_an_interrupt(self):
         root, _ = timeline.build_tree(PCS, timeline.InstructionMap(FUNCTIONS))

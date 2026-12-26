@@ -98,10 +98,14 @@ class Loop:
 class InstructionMap:
     def __init__(self, functions: list[dict]):
         self.by_address = {}
+        self.targets = {}  # address of a direct jmp, branch or call -> its target
         for function in functions:
             for ins in function["instructions"]:
                 self.by_address[ins["address"]] = (function["address"], ins["kind"], ins["length"])
+                if ins.get("target") is not None:
+                    self.targets[ins["address"]] = ins["target"]
         self.starts = sorted(f["address"] for f in functions)
+        self.start_set = set(self.starts)
 
     def function_of(self, pc: int) -> int | None:
         known = self.by_address.get(pc)
@@ -115,9 +119,15 @@ def build_tree(pcs, imap: InstructionMap) -> tuple[Node, list[str]]:
     """The call tree of a PC sequence. Returns (root, warnings). The root is synthetic
     (function None); its children are the top-level calls (normally just the entry).
 
-    Interrupts: a jump to another function that no control-flow instruction explains (the last
-    instruction was not a call, ret, jmp, branch or iret, and the PC is not the next address) is
-    an interrupt or exception entry. It pushes an interrupt frame; `iret` pops back to it."""
+    Interrupts: an interrupt or exception can come after any instruction. The next PC is then the
+    handler, not where the last instruction leads:
+      * other instruction: the PC is in another function and is not the next address
+      * direct call, jmp: the PC is not the target; direct branch: neither target nor next address
+      * ret: no frame returns to the PC, and the PC is a function start
+    The last instruction's own effect is applied first (the call's frame is pushed, the jmp's
+    function replaces the top, the ret pops), then an interrupt frame is pushed; `iret` pops back
+    to it. After an indirect call or jmp the target is unknown, so an interrupt there is not seen
+    (needs the -d int events in the log: OS step 7)."""
     root = Node(None, None)
     stack = [root]
     warnings: list[str] = []
@@ -131,7 +141,18 @@ def build_tree(pcs, imap: InstructionMap) -> tuple[Node, list[str]]:
         else:
             prev_pc, kind, length = previous
             following = prev_pc + length if length else None
-            if kind == "call" and pc != following:
+            target = imap.targets.get(prev_pc)
+            if target is not None and kind in ("call", "jmp", "branch") and pc != target \
+                    and not (kind == "branch" and pc == following):
+                # Interrupted right after a direct call, jmp or branch.
+                if kind == "call":
+                    callee = Node(imap.function_of(target), following)
+                    stack[-1].items.append(callee)
+                    stack.append(callee)
+                elif kind == "jmp" and imap.function_of(target) != stack[-1].function:
+                    replace_top(stack, imap.function_of(target))
+                push_interrupt(stack, function, target if kind != "branch" else None)
+            elif kind == "call" and pc != following:
                 node = Node(function, following)
                 stack[-1].items.append(node)
                 stack.append(node)
@@ -153,18 +174,22 @@ def build_tree(pcs, imap: InstructionMap) -> tuple[Node, list[str]]:
                         break
                     if stack[i].interrupt:
                         break
-                if depth is None:
+                if depth is None and pc in imap.start_set and len(stack) > 2 \
+                        and not stack[-1].interrupt:
+                    # Interrupted right after the ret: it returned from the top frame.
+                    done = stack.pop()
+                    push_interrupt(stack, function, done.ret)
+                    depth = len(stack)  # nothing more to pop
+                elif depth is None:
                     if len(warnings) < 20:
                         warnings.append(f"ret at {prev_pc:#x} to {pc:#x}: no frame returns there")
-                else:
+                if depth is not None:
                     del stack[depth:]
                 if function != stack[-1].function:
                     replace_top(stack, function)
             elif (function != stack[-1].function and pc != following
                   and kind not in ("jmp", "branch")):
-                node = Node(function, following, interrupt=True)
-                stack[-1].items.append(node)
-                stack.append(node)
+                push_interrupt(stack, function, following)
             elif function != stack[-1].function:
                 # A tail jump (jmp to another function), or falling through into the next one.
                 replace_top(stack, function)
@@ -172,6 +197,12 @@ def build_tree(pcs, imap: InstructionMap) -> tuple[Node, list[str]]:
         known = imap.by_address.get(pc)
         previous = (pc, known[1], known[2]) if known else (pc, "other", None)
     return root, warnings
+
+
+def push_interrupt(stack: list[Node], function: int | None, resume: int | None) -> None:
+    node = Node(function, resume, interrupt=True)
+    stack[-1].items.append(node)
+    stack.append(node)
 
 
 def replace_top(stack: list[Node], function: int | None) -> None:
