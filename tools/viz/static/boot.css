@@ -100,6 +100,17 @@ button { font: inherit; font-size: 13px; padding: 3px 10px; border: 1px solid va
 .disasm tr.here td { background: var(--rodata); }
 .disasm a { color: inherit; cursor: pointer; text-decoration: underline dotted; }
 .disasm .callers { font-size: 12px; margin: 4px 0 8px; }
+.disasm table tr:not(.details) { cursor: pointer; }
+.disasm td.addr:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.disasm tr.open td { background: var(--line); }
+.disasm tr.details td { white-space: normal; padding: 0 0 6px; background: none; }
+.ins-details { font-family: var(--sans, system-ui, sans-serif); font-size: 12px; line-height: 1.45; background: var(--bg); border: 1px solid var(--line); border-left: 3px solid var(--accent); border-radius: 4px; padding: 6px 10px; margin: 2px 0 4px; position: sticky; left: 0; box-sizing: border-box; overflow-wrap: anywhere; }
+.ins-details h4 { margin: 8px 0 2px; font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
+.ins-details p { margin: 2px 0; }
+.ins-details ul { margin: 0; padding-left: 16px; }
+.ins-details code, .ins-details .mono { font-family: var(--mono); }
+.ins-details .ins-title { font-size: 13px; }
+.ins-details .ins-note { color: var(--muted); }
 .disasm .callers a { font-family: var(--mono); display: block; word-break: break-all; }
 
 /* Replay */

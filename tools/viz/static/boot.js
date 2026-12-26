@@ -342,13 +342,99 @@ for (const fn of FACTS.functions) for (const ins of fn.instructions) functionOfI
 // function with the instruction marked, and the call tree marks the function. Returns the
 // function, or undefined for a PC outside the kernel's instructions.
 function followPc(pc) {
+  currentPc = pc;
   const fnAddress = functionOfInstruction.get(pc);
   if (fnAddress === undefined) return undefined;
   if (shownFunction !== fnAddress) showFunction(fnAddress, {highlight: pc});
   else markInstruction(pc);
+  if (details && details.follow) openDetails(pc, {follow: true, scroll: false});
   document.querySelectorAll(".tree .fn.current").forEach((n) => n.classList.remove("current"));
   document.querySelectorAll(`.tree .fn[data-address="${fnAddress}"]`).forEach((n) => n.classList.add("current"));
   return functionsByAddress.get(fnAddress);
+}
+
+// ------------------------------------------------------------------------- instruction details
+
+// The details box under a clicked row (isa.js explains the instruction). One at a time.
+// follow: opened on the PC row; it then moves with the PC (replay steps, live steps). Else it
+// stays on its row until the panel shows another function.
+let currentPc = null;           // the last PC given to followPc (replay cursor or live CPU)
+let details = null;             // {address, follow, row}
+let liveState = null;           // set by live.js: the state while QEMU is paused, else null
+
+const symbolsByAddress = [...FACTS.symbols].sort((a, b) => a.address - b.address);
+
+// "kernel::vga::WRITER + 0x4" for an address inside a symbol, else null.
+function symbolAt(address) {
+  let lo = 0, hi = symbolsByAddress.length - 1, found = null;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (symbolsByAddress[mid].address <= address) { found = symbolsByAddress[mid]; lo = mid + 1; }
+    else hi = mid - 1;
+  }
+  if (!found || address >= found.address + Math.max(found.size, 1)) return null;
+  return found.name + (address > found.address ? " + 0x" + (address - found.address).toString(16) : "");
+}
+
+// Text with `code` spans, as text nodes only (the tables are data, never HTML).
+function richText(text) {
+  return text.split(/`([^`]+)`/).map((part, i) => (i % 2 ? el("code", {}, part) : part));
+}
+
+function removeDetailsRow() {
+  if (details && details.row) details.row.remove();
+  document.querySelectorAll("#disasm tr.open").forEach((r) => r.classList.remove("open"));
+}
+
+function closeDetails() {
+  removeDetailsRow();
+  details = null;
+}
+
+function openDetails(address, {follow = false, scroll = true} = {}) {
+  removeDetailsRow();
+  const row = shownRows.get(address);
+  const fn = functionsByAddress.get(shownFunction);
+  const ins = fn && fn.instructions.find((i) => i.address === address);
+  if (!row || !ins) { details = follow ? {address, follow, row: null} : null; return; }
+  const parts = isaExplain(ins, fn, {sections: FACTS.sections, symbolAt,
+                                     live: address === currentPc ? liveState : null});
+  const box = el("div", {class: "ins-details"});
+  const section = (title, ...content) => box.append(el("h4", {}, title), ...content);
+  const list = (lines) => el("ul", {}, ...lines.map((line) => el("li", {}, ...richText(line))));
+  if (parts.instruction) {
+    const i = parts.instruction;
+    box.append(el("p", {class: "ins-title"}, el("b", {}, i.mnemonic), i.name !== i.mnemonic ? ` — ${i.name}` : ""));
+    box.append(el("p", {}, ...richText(i.does)));
+    if (i.prefix) box.append(el("p", {}, ...richText(i.prefix)));
+    if (i.note) box.append(el("p", {class: "ins-note"}, ...richText(i.note)));
+  }
+  if (parts.instance) section("This instruction", el("p", {}, parts.instance));
+  if (parts.problem) box.append(el("p", {class: "error"}, parts.problem));
+  section("Address", list(parts.address));
+  if (parts.bytes) section("Machine code", el("p", {class: "mono"}, parts.bytes));
+  if (parts.operands && parts.operands.length) section("Operands", list(parts.operands));
+  if (parts.flags) section("Flags", list(parts.flags));
+  if (parts.flow) section("Control flow", el("p", {}, parts.flow));
+  if (parts.live) section("Before this instruction runs", list(parts.live.length ? parts.live : ["(no register values)"]));
+  else if (follow && address === currentPc && LIVE) {
+    box.append(el("p", {class: "muted"}, "Live values show here while QEMU is paused."));
+  }
+  // Long symbol rows make the table wider than the panel: keep the box to the panel's width,
+  // stuck to its left edge.
+  const panel = document.getElementById("disasm");
+  box.style.maxWidth = `${panel.clientWidth - 26}px`;
+  const detailsRow = el("tr", {class: "details"}, el("td", {colspan: "2"}, box));
+  row.after(detailsRow);
+  row.classList.add("open");
+  details = {address, follow, row: detailsRow};
+  if (scroll) scrollPanelTo(detailsRow);
+}
+
+// A click on the address cell or the row background; a link in the row still navigates.
+function toggleDetails(address) {
+  if (details && details.address === address && details.row) { closeDetails(); return; }
+  openDetails(address, {follow: address === currentPc});
 }
 
 // ------------------------------------------------------------------------------------- screens
@@ -395,6 +481,8 @@ function showFunction(address, {reveal: doReveal = false, highlight = null} = {}
     panel.append(box);
   }
   const table = el("table");
+  const previous = details;
+  details = null;
   for (const ins of fn.instructions) {
     let text = ins.text;
     const start = ins.target === undefined ? null : ins.target - ins.target_offset;
@@ -404,14 +492,24 @@ function showFunction(address, {reveal: doReveal = false, highlight = null} = {}
     } else if (ins.indirect) {
       text = el("span", {title: "indirect call: the target is known only at run time"}, ins.text, "  ⤳ indirect");
     }
-    const row = el("tr", {class: "k-" + ins.kind},
-                   el("td", {class: "addr"}, hex(ins.address)), el("td", {class: "text"}, text));
+    const addressCell = el("td", {class: "addr", tabindex: "0", title: "details (click or Enter)"}, hex(ins.address));
+    addressCell.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") { event.preventDefault(); toggleDetails(ins.address); }
+    });
+    const row = el("tr", {class: "k-" + ins.kind}, addressCell, el("td", {class: "text"}, text));
+    row.addEventListener("click", (event) => {
+      if (event.target.closest("a")) return;  // links go to their target
+      toggleDetails(ins.address);
+    });
     shownRows.set(ins.address, row);
     table.append(row);
   }
   panel.append(table);
   panel.scrollTop = 0;
   if (highlight !== null) markInstruction(highlight);
+  // A box that follows the PC is reopened by followPc; another one only on its own function.
+  if (previous && previous.follow) details = {...previous, row: null};
+  else if (previous && shownRows.has(previous.address)) openDetails(previous.address, {scroll: false});
 }
 
 // ---------------------------------------------------------------------------------------- wiring
