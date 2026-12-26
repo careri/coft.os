@@ -6,6 +6,11 @@ a few lines of assembly that run first and hand over to Rust.
 
 ## From power-on to `kmain`
 
+The diagram is a short overview; each step is explained in more depth further down: the header
+search in [The Multiboot 1 header](#the-multiboot-1-header), what the loader leaves behind in
+[Machine state when `_start` runs](#machine-state-when-_start-runs), the stub's lines in
+[`_start`, line by line](#_start-line-by-line), and `kmain` in [The Rust side](#the-rust-side).
+
 ```mermaid
 sequenceDiagram
     participant BIOS as BIOS (SeaBIOS)
