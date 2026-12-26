@@ -27,6 +27,22 @@ programs that an OS loads) with a layout for a kernel that Multiboot loads at a 
 | `__kernel_start` / `__kernel_end` | The frame allocator (step 8) must never hand out the kernel's own memory. These tell it where that is |
 | `*(COMMON)` in `.bss` | Uninitialised globals some object files emit; they belong with the zeroed data |
 
+### `.data` and `.bss`
+
+Both hold static variables; they differ in what the file must carry.
+
+| | `.data` | `.bss` |
+|---|---|---|
+| Holds | Statics with a non-zero start value | Statics that start at zero (the 16 KiB boot stack, a lock that starts unlocked) |
+| In the ELF file | The bytes themselves (section type `PROGBITS`) | Only a size, no bytes (`NOBITS`) |
+| At load | Copied from the file | The loader clears that much memory to zero |
+| Debug kernel now | 0x18 bytes at 0x116000 | 0x4000 bytes (the boot stack) at 0x117000 |
+
+`readelf -lW` shows it as one writable segment whose size in the file (`0x18`, only `.data`) is
+smaller than its size in memory (`0x5000`, up to the end of `.bss`); the loader zeroes the
+difference. So a large zeroed array costs nothing in the file. The name `.bss` is historical: "Block
+Started by Symbol", an assembler directive from the 1950s.
+
 `.multiboot` comes first so the header lands in the first 8 KiB of the file (offset 0x1000), where
 the loader searches. Step 9 splits the addresses into VMA 0xC0100000 and LMA 0x100000 for the higher half.
 
