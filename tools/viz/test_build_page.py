@@ -64,6 +64,12 @@ class Build(unittest.TestCase):
         self.assertEqual(embedded_facts(page), FACTS)
         self.assertIn("function initReplay", page)
 
+    def test_instruction_tables_are_embedded(self):
+        page = build_page.build(FACTS)
+        tables = json.loads((build_page.STATIC / "isa.json").read_text())
+        self.assertIn("const ISA = " + build_page.script_safe_json(tables) + ";", page)
+        self.assertLess(page.index("function isaExplain"), page.index("function showFunction"))
+
     def test_live_flag(self):
         self.assertIn("const LIVE = false;", build_page.build(FACTS))
         page = build_page.build(FACTS, live=True)

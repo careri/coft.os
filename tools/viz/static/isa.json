@@ -131,15 +131,15 @@
   },
 
   "families": {
-    "j": {"name": "jump if {cond}", "does": "jumps to the target if the condition holds ({test}); otherwise the next instruction in memory runs. After `cmp a, b` it means: a {cond} b, {kind}.", "this": "jumps to {1} if {test}", "operands": ["r"], "reads": [], "writes": []},
-    "set": {"name": "set byte if {cond}", "does": "writes 1 to a byte if the condition holds ({test}), else 0. After `cmp a, b` it means: a {cond} b, {kind}.", "this": "sets {1} to 1 if {test}, else to 0", "operands": ["w"], "reads": [], "writes": []}
+    "j": {"name": "jump if {cond}", "does": "jumps to the target if the condition holds ({test}); otherwise the next instruction in memory runs.", "this": "jumps to {1} if {test}", "operands": ["r"], "reads": [], "writes": []},
+    "set": {"name": "set byte if {cond}", "does": "writes 1 to a byte if the condition holds ({test}), else 0.", "this": "sets {1} to 1 if {test}, else to 0", "operands": ["w"], "reads": [], "writes": []}
   },
 
   "instructions": {
     "mov": {"name": "move", "does": "copies the source into the destination. Changes no flags.", "this": "copies {2} into {1}", "operands": ["w", "r"], "reads": [], "writes": []},
     "movzx": {"name": "move with zero-extend", "does": "copies a smaller source into a larger register and fills the upper bits with 0 (an unsigned widen).", "this": "copies {2} into {1}, upper bits 0", "operands": ["w", "r"], "reads": [], "writes": []},
     "movsx": {"name": "move with sign-extend", "does": "copies a smaller source into a larger register and fills the upper bits with copies of the sign bit (a signed widen).", "this": "copies {2} into {1}, sign-extended", "operands": ["w", "r"], "reads": [], "writes": []},
-    "lea": {"name": "load effective address", "does": "computes the address of the memory operand and puts the address itself in the register. It reads no memory and changes no flags.", "this": "puts the address {2} into {1}; no memory is read", "operands": ["w", "a"], "reads": [], "writes": [], "note": "Compilers also use lea for arithmetic: `lea eax, [ecx+ecx*4]` is EAX = ECX × 5, without changing flags."},
+    "lea": {"name": "load effective address", "does": "computes the address of the memory operand and puts the address itself in the register. It reads no memory and changes no flags.", "this": "puts {2} into {1}; no memory is read", "operands": ["w", "a"], "reads": [], "writes": [], "note": "Compilers also use lea for arithmetic: `lea eax, [ecx+ecx*4]` is EAX = ECX × 5, without changing flags."},
     "xchg": {"name": "exchange", "does": "swaps the two operands.", "this": "swaps {1} and {2}", "operands": ["rw", "rw"], "reads": [], "writes": [], "note": "With a memory operand xchg locks the bus by itself, without a `lock` prefix: it is an atomic swap (used for spin locks)."},
     "push": {"name": "push", "does": "subtracts 4 from ESP, then writes the operand to the new top of the stack.", "this": "pushes {1} onto the stack", "operands": ["r"], "reads": ["esp"], "writes": ["esp", "stack"]},
     "pop": {"name": "pop", "does": "reads the top of the stack into the operand, then adds 4 to ESP.", "this": "pops the top of the stack into {1}", "operands": ["w"], "reads": ["esp", "stack"], "writes": ["esp"]},

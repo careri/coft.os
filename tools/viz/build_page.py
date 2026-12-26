@@ -3,7 +3,8 @@
 
 Runs elfinfo on the kernel (or reads a JSON file elfinfo wrote), puts the
 facts, the recorded boot (target/viz/boot.json from record.py, if there is
-one) and the page's CSS and JS from tools/viz/static/ into one HTML file
+one), the instruction tables (isa.json) and the page's CSS and JS from
+tools/viz/static/ into one HTML file
 that opens from disk with no server and no network.
 
     tools/viz/build_page.py                 # debug kernel -> target/viz/boot.html
@@ -35,7 +36,8 @@ JS_SLOT = "/*BOOT_JS*/"
 DATA_SLOT = "/*ELFINFO*/null"
 TRACE_SLOT = "/*TRACE*/null"
 LIVE_SLOT = "/*LIVE*/false"
-JS_FILES = ("boot.js", "replay.js", "live.js")
+ISA_SLOT = "/*ISA*/null"
+JS_FILES = ("isa.js", "boot.js", "replay.js", "live.js")
 
 
 def script_safe_json(facts: dict) -> str:
@@ -81,14 +83,16 @@ def load_trace(path: Path, facts: dict) -> tuple[dict | None, str | None]:
 def build(facts: dict, trace: dict | None = None, static: Path = STATIC, live: bool = False) -> str:
     """The page. live: served by server.py, which shows the live controls."""
     page = (static / "boot.html").read_text()
-    for slot in (CSS_SLOT, JS_SLOT, DATA_SLOT, TRACE_SLOT, LIVE_SLOT):
+    for slot in (CSS_SLOT, JS_SLOT, DATA_SLOT, TRACE_SLOT, LIVE_SLOT, ISA_SLOT):
         if page.count(slot) != 1:
             raise ValueError(f"template must hold {slot} exactly once")
     js = "\n".join((static / name).read_text() for name in JS_FILES if (static / name).is_file())
     fills = {CSS_SLOT: (static / "boot.css").read_text(), JS_SLOT: js,
              DATA_SLOT: script_safe_json(facts),
              TRACE_SLOT: script_safe_json(trace) if trace is not None else "null",
-             LIVE_SLOT: "true" if live else "false"}
+             LIVE_SLOT: "true" if live else "false",
+             ISA_SLOT: script_safe_json(json.loads((static / "isa.json").read_text()))
+             if (static / "isa.json").is_file() else "null"}
     # One pass over the template: text put into one slot (symbol names, COM1 output) is never
     # searched for another slot.
     pattern = re.compile("|".join(re.escape(slot) for slot in fills))
