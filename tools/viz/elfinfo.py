@@ -108,16 +108,26 @@ def parse_sections(readelf_sections: str, loads: list[dict]) -> list[dict]:
         match = SECTION_LINE.match(line)
         if not match or "A" not in match.group(5):
             continue
-        name, vma, _offset, size, flags = match.groups()
-        vma, size = int(vma, 16), int(size, 16)
+        name, vma, offset, size, flags = match.groups()
+        vma, offset, size = int(vma, 16), int(offset, 16), int(size, 16)
         lma = vma
         for load in loads:
             # The segment's memory size, not the section's: a section can start anywhere in it.
             if load["vaddr"] <= vma < load["vaddr"] + max(load["memsz"], 1):
                 lma = load["paddr"] + (vma - load["vaddr"])
                 break
-        sections.append({"name": name, "vma": vma, "lma": lma, "size": size, "flags": flags})
+        sections.append({"name": name, "vma": vma, "lma": lma, "size": size, "flags": flags,
+                         "offset": offset})
     return sections
+
+
+def add_code_bytes(sections: list[dict], data: bytes) -> None:
+    """Gives each code section (flag X) `bytes`: its contents from the file as one hex string.
+    The page slices it per instruction (address − VMA, length): smaller than a string on every
+    instruction."""
+    for section in sections:
+        if "X" in section["flags"]:
+            section["bytes"] = data[section["offset"]:section["offset"] + section["size"]].hex()
 
 
 NM_LINE = re.compile(r"^([0-9a-f]{8})(?: ([0-9a-f]{8}))? (\w) (.+)$")
@@ -272,6 +282,8 @@ def analyse(kernel: Path) -> dict:
     symbols = parse_symbols(run("nm", "-n", "-S", "--demangle", str(kernel)))
     functions = parse_disassembly(run("objdump", "-d", "-C", "-M", "intel", "--insn-width=16",
                                       str(kernel)))
+    data = kernel.read_bytes()
+    add_code_bytes(sections, data)
     header = run("readelf", "-h", str(kernel))
     entry = int(re.search(r"Entry point address:\s+0x([0-9a-f]+)", header).group(1), 16)
     by_name = {symbol["name"]: symbol["address"] for symbol in symbols}
@@ -289,13 +301,13 @@ def analyse(kernel: Path) -> dict:
         # crate: the prefix of our own symbols ("kernel::..."); the binary is named after its crate.
         "kernel": {"path": display_path(kernel), "commit": repo_head(), "entry": entry,
                    "profile": kernel.parent.name, "crate": kernel.name,
-                   "sha256": hashlib.sha256(kernel.read_bytes()).hexdigest()},
+                   "sha256": hashlib.sha256(data).hexdigest()},
         "kernel_range": {"start": by_name["__kernel_start"], "end": by_name["__kernel_end"]},
         "sections": sections,
         "symbols": [s for s in symbols if not s["name"].startswith("__kernel_")],
         "functions": functions,
         "call_graph": call_graph(functions, entry),
-        "multiboot": decode_multiboot(kernel.read_bytes(), file_offset_to_address),
+        "multiboot": decode_multiboot(data, file_offset_to_address),
         "regions": REGIONS,
         "boot_phases": BOOT_PHASES,
     }

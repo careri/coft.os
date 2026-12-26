@@ -110,6 +110,15 @@ class Sections(unittest.TestCase):
         # Not first in its segment, and further in than its own size: found by the segment's MemSiz.
         self.assertEqual(bss["lma"], 0x00117000)
 
+    def test_code_sections_get_their_bytes(self) -> None:
+        sections = elfinfo.parse_sections(READELF_SECTIONS, LOADS)
+        data = bytes(range(256)) * 0x200  # a fake file, long enough for .text
+        elfinfo.add_code_bytes(sections, data)
+        text = sections[1]
+        self.assertEqual(len(text["bytes"]), 2 * text["size"])
+        self.assertEqual(text["bytes"][:4], data[0x2000:0x2002].hex())
+        self.assertEqual([s["name"] for s in sections if "bytes" in s], [".text"])
+
     def test_loads_keep_memory_size(self) -> None:
         self.assertEqual(elfinfo.parse_loads(READELF_SEGMENTS_HIGH)[1]["memsz"], 0x1010)
 
@@ -228,6 +237,16 @@ class RealKernel(unittest.TestCase):
     def test_multiboot_header_first(self) -> None:
         self.assertTrue(self.info["multiboot"]["valid"])
         self.assertEqual(self.info["multiboot"]["address"], self.info["kernel_range"]["start"])
+
+    def test_instruction_bytes_come_from_text(self) -> None:
+        text = next(s for s in self.info["sections"] if s["name"] == ".text")
+        self.assertEqual(len(text["bytes"]), 2 * text["size"])
+        start = next(f for f in self.info["functions"] if f["name"] == "_start")["instructions"][0]
+        offset = start["address"] - text["vma"]
+        # mov esp, boot_stack_top: opcode BC, then the 4-byte address.
+        self.assertEqual(start["text"].split()[0], "mov")
+        self.assertEqual(text["bytes"][2 * offset:2 * (offset + start["length"])][:2], "bc")
+        self.assertEqual(start["length"], 5)
 
     def test_every_instruction_has_a_length(self) -> None:
         for function in self.info["functions"]:
