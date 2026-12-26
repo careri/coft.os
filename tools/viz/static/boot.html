@@ -22,6 +22,40 @@
       <ol id="phases" class="phases"></ol>
     </section>
 
+    <section id="live" hidden>
+      <h2>Live QEMU</h2>
+      <p class="muted">A real QEMU, driven by <code>tools/viz/server.py</code>. Start stops it at the reset vector, before the BIOS.</p>
+      <div class="controls">
+        <button id="live-start" title="Launch QEMU, paused at the reset vector">Start</button>
+        <button id="live-run" title="Continue">▶ Run</button>
+        <button id="live-pause" title="Pause">⏸ Pause</button>
+        <button id="live-step" title="One instruction">Step</button>
+        <button id="live-reset" title="Stop QEMU and start it again">Reset</button>
+        <button id="live-stop" title="Terminate QEMU">Stop</button>
+        <span id="live-status" class="mono"></span>
+        <span id="live-error" class="error"></span>
+      </div>
+      <div id="live-body" hidden>
+        <div id="live-position" class="mono"></div>
+        <div class="live-cpu">
+          <table id="live-registers" class="registers"></table>
+          <div>
+            <h3>Top of the stack</h3>
+            <ol id="live-stack" class="stack"></ol>
+          </div>
+        </div>
+        <div class="outputs">
+          <div>
+            <h3>VGA screen</h3>
+            <div id="live-vga" class="vga"></div>
+          </div>
+          <div>
+            <h3>COM1</h3>
+            <pre id="live-com1" class="com1"></pre>
+          </div>
+        </div>
+      </div>
+    </section>
     <section id="replay" tabindex="0">
       <h2>Recorded boot</h2>
       <p id="replay-none" class="muted">No recording in this page. Run <code>tools/viz/record.py</code> (add <code>--firmware</code> for the firmware counts); it rebuilds this page.</p>
@@ -101,6 +135,7 @@
 <script>
 const FACTS = /*ELFINFO*/null;
 const TRACE = /*TRACE*/null;
+const LIVE = /*LIVE*/false;
 </script>
 <script>
 /*BOOT_JS*/

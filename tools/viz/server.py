@@ -1,0 +1,425 @@
+#!/usr/bin/env python3
+"""Live boot visualiser: the start page, served with controls that drive a real QEMU.
+
+    tools/viz/server.py [kernel] [--port 8765]      then open http://127.0.0.1:8765/
+
+Start launches QEMU paused at the reset vector (run.py --headless --gdb-socket, through
+qemu_session.py); Run, Pause, Step, Reset and Stop drive it through the gdb Remote Serial
+Protocol (rsp.py). On each stop the server reads the registers, the CS base and HLT flag
+(`info registers`), the VGA screen (`xp`, physical) and COM1, and pushes them to every open page
+over Server-Sent Events.
+
+    GET  /             the page (built from the kernel and target/viz/boot.json, live controls on)
+    GET  /api/state    the current state as JSON
+    GET  /api/events   Server-Sent Events: the state after every change
+    POST /api/control  {"action": "start" | "run" | "pause" | "step" | "reset" | "stop"}
+
+Only 127.0.0.1. Requests whose Host header is not this server's are refused (a web page
+elsewhere cannot reach it through DNS rebinding), a POST must be application/json (a plain
+cross-site form cannot send that) and must not come from another Origin; no CORS headers.
+
+Ctrl+C or SIGTERM stops QEMU and the server. Exit status: 0 stopped, 2 missing kernel or port.
+"""
+
+import argparse
+import json
+import queue
+import re
+import signal
+import sys
+import threading
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(HERE.parent))
+import build_page  # noqa: E402
+import elfinfo  # noqa: E402
+import rsp  # noqa: E402
+from qemu_session import QemuSession, SessionError, SetupError  # noqa: E402
+
+DEFAULT_PORT = 8765
+STEP_TIMEOUT = 2      # seconds; a step on hlt with interrupts off never ends
+POLL = 0.5            # seconds between checks while the target runs
+KEEPALIVE = 15        # seconds between SSE comments, so a dead page is noticed
+MAX_BODY = 1024
+VGA_BUFFER, VGA_CELLS = 0xB8000, 80 * 25
+STACK_WORDS = 8
+ACTIONS = ("start", "run", "pause", "step", "reset", "stop")
+
+# `info registers`: "CS =f000 ffff0000 0000ffff 00009b00" (selector, base, limit, flags).
+SEGMENT_LINE = re.compile(r"^(ES|CS|SS|DS|FS|GS) =([0-9a-f]{4}) ([0-9a-f]{8})", re.M)
+# `xp /Nhx ADDR`: "00000000000b8000: 0x0748 0x0765 ...".
+XP_LINE = re.compile(r"^([0-9a-f]+):((?:\s+0x[0-9a-f]+)+)\s*$", re.M)
+
+
+class ControlError(Exception):
+    """An action that does not fit the current state (HTTP 409)."""
+
+
+def parse_info_registers(text: str) -> dict:
+    """Segment selectors and bases, HLT and CR0 from the monitor's `info registers`."""
+    segments = {m.group(1).lower(): {"selector": int(m.group(2), 16), "base": int(m.group(3), 16)}
+                for m in SEGMENT_LINE.finditer(text)}
+    hlt = re.search(r"\bHLT=(\d)", text)
+    cr0 = re.search(r"\bCR0=([0-9a-f]{8})", text)
+    if "cs" not in segments or "ss" not in segments or not hlt or not cr0:
+        raise rsp.RspError("unexpected `info registers` output")
+    return {"segments": segments, "halted": hlt.group(1) == "1", "cr0": int(cr0.group(1), 16)}
+
+
+def parse_xp(text: str, unit: int) -> dict[int, int]:
+    """Values by physical address from the monitor's `xp` output; `unit` in bytes."""
+    memory = {}
+    for match in XP_LINE.finditer(text):
+        address = int(match.group(1), 16)
+        for index, word in enumerate(match.group(2).split()):
+            memory[address + index * unit] = int(word, 16)
+    return memory
+
+
+class Live:
+    """At most one QEMU, driven through one RSP connection. Every change of state is published
+    to the subscribed queues (one per open event stream)."""
+
+    def __init__(self, kernel: Path, session_factory=None, connect=rsp.RspClient.connect_unix):
+        self.kernel = kernel
+        self.session_factory = session_factory or (
+            lambda: QemuSession(kernel, gdb_socket=True, handle_sigterm=False))
+        self.connect = connect
+        self.session = None
+        self.gdb: rsp.RspClient | None = None
+        self.generation = 0                 # +1 on each start and stop; old waiters then quit
+        self.control_lock = threading.Lock()
+        self.listeners: set[queue.Queue] = set()
+        self.listeners_lock = threading.Lock()
+        self.state = {"status": "stopped"}
+
+    # -------------------------------------------------------------------------------- listeners
+
+    def subscribe(self) -> queue.Queue:
+        q = queue.Queue(maxsize=100)
+        with self.listeners_lock:
+            self.listeners.add(q)
+        return q
+
+    def unsubscribe(self, q: queue.Queue) -> None:
+        with self.listeners_lock:
+            self.listeners.discard(q)
+
+    def publish(self, state: dict) -> None:
+        self.state = state
+        with self.listeners_lock:
+            for q in list(self.listeners):
+                try:
+                    q.put_nowait(state)
+                except queue.Full:
+                    pass  # a page that does not read; it gets the newest state on reconnect
+
+    # ---------------------------------------------------------------------------------- actions
+
+    def control(self, action: str) -> dict:
+        if action not in ACTIONS:
+            raise ControlError(f"unknown action {action!r}")
+        with self.control_lock:
+            try:
+                getattr(self, "_" + action)()
+            except rsp.RspError as error:
+                # The connection broke or QEMU answered nonsense: drop this QEMU, so the page
+                # shows it and Start works again.
+                if self.session is not None:
+                    self._lost(str(error))
+                raise
+            return self.state
+
+    def _require(self, *statuses: str) -> None:
+        if self.state["status"] not in statuses:
+            raise ControlError(f"cannot do that while {self.state['status']}")
+
+    def _start(self) -> None:
+        self._require("stopped", "exited")
+        session = self.session_factory()
+        session.__enter__()
+        try:
+            gdb = self.connect(str(session.socket_path))
+        except OSError as error:
+            session.__exit__(None, None, None)
+            raise SessionError(f"cannot connect to the gdb stub: {error}") from error
+        self.session, self.gdb = session, gdb
+        self.generation += 1
+        self._snapshot("paused", gdb.stop_reason().name)  # an RspError here: control() cleans up
+
+    def _run(self) -> None:
+        self._require("paused")
+        self.gdb.cont()
+        self._running()
+
+    def _pause(self) -> None:
+        self._require("running")
+        self.gdb.interrupt()  # the waiter reads the stop reply and publishes the paused state
+
+    def _step(self) -> None:
+        self._require("paused")
+        try:
+            stop = self.gdb.step(timeout=STEP_TIMEOUT)
+        except rsp.RspTimeout:
+            self._running("the step did not end (hlt?): Pause to stop it")
+            return
+        self._snapshot("paused", stop.name)
+
+    def _reset(self) -> None:
+        # system_reset would make QEMU exit under -no-reboot: start a new QEMU instead.
+        self._require("paused", "running")
+        self._stop()
+        self._start()
+
+    def _stop(self) -> None:
+        self.generation += 1
+        if self.gdb is not None:
+            self.gdb.close()
+            self.gdb = None
+        if self.session is not None:
+            self.session.__exit__(None, None, None)
+            self.session = None
+        self.publish({"status": "stopped"})
+
+    def shutdown(self) -> None:
+        with self.control_lock:
+            if self.session is not None:
+                self._stop()
+
+    # ------------------------------------------------------------------------- running and state
+
+    def _running(self, note: str | None = None) -> None:
+        state = {**self.state, "status": "running", "note": note}
+        self.publish(state)
+        threading.Thread(target=self._wait, args=(self.generation, self.gdb), daemon=True).start()
+
+    def _wait(self, generation: int, gdb: rsp.RspClient) -> None:
+        """Waits for the stop reply of a running target, then publishes the paused state."""
+        while True:
+            try:
+                stop = gdb.wait_stop(timeout=POLL)
+            except rsp.RspTimeout:
+                if generation != self.generation:
+                    return
+                continue
+            except rsp.RspError as error:
+                with self.control_lock:
+                    if generation == self.generation:  # not closed by Stop: QEMU went away
+                        self._lost(str(error))
+                return
+            with self.control_lock:
+                if generation == self.generation:
+                    try:
+                        self._snapshot("paused", stop.name)
+                    except rsp.RspError as error:
+                        self._lost(str(error))
+            return
+
+    def _lost(self, why: str) -> None:
+        self.generation += 1
+        if self.gdb is not None:
+            self.gdb.close()
+            self.gdb = None
+        if self.session is not None:
+            self.session.__exit__(None, None, None)
+            self.session = None
+        self.publish({"status": "exited", "note": f"QEMU went away: {why}"})
+
+    def _snapshot(self, status: str, stop: str) -> None:
+        gdb = self.gdb
+        registers = gdb.registers()
+        info = parse_info_registers(gdb.monitor("info registers"))
+        # The linear PC: CS base + EIP. In real mode the base is not always CS × 16 (at reset it
+        # is 0xFFFF0000), so it comes from QEMU, not from the selector.
+        pc = (info["segments"]["cs"]["base"] + registers["eip"]) & 0xFFFFFFFF
+        memory = parse_xp(gdb.monitor(f"xp /{VGA_CELLS}hx {VGA_BUFFER:#x}"), 2)
+        # Top of the stack, as physical memory (paging is off until OS step 9).
+        top = (info["segments"]["ss"]["base"] + registers["esp"]) & 0xFFFFFFFF
+        words = parse_xp(gdb.monitor(f"xp /{STACK_WORDS}wx {top:#x}"), 4)
+        stack = [{"address": top + 4 * i, "value": words.get(top + 4 * i)} for i in range(STACK_WORDS)]
+        self.publish({
+            "status": status, "stop": stop, "note": None,
+            "registers": registers, "segments": info["segments"], "halted": info["halted"],
+            "cr0": info["cr0"], "pc": pc, "stack": stack,
+            "vga": [memory.get(VGA_BUFFER + 2 * i, 0) for i in range(VGA_CELLS)],
+            "com1": self.session.serial_output(),
+        })
+
+
+class PageCache:
+    """The page for the current kernel, rebuilt when the kernel file changes."""
+
+    def __init__(self, kernel: Path, trace: Path):
+        self.kernel, self.trace = kernel, trace
+        self.key, self.page = None, None
+        self.lock = threading.Lock()
+
+    def get(self) -> bytes:
+        with self.lock:
+            stat = self.kernel.stat()
+            key = (stat.st_mtime_ns, stat.st_size)
+            if key != self.key:
+                facts = elfinfo.analyse(self.kernel)
+                try:
+                    trace, problem = build_page.load_trace(self.trace, facts)
+                except (OSError, ValueError) as error:
+                    trace, problem = None, f"cannot read {self.trace}: {error}"
+                if problem:
+                    print(f"server.py: {problem}", file=sys.stderr)
+                self.page = build_page.build(facts, trace, live=True).encode()
+                self.key = key
+            return self.page
+
+
+def make_handler(live: Live, pages: PageCache, closing: threading.Event):
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+        server_version = "os-viz"
+
+        def log_message(self, fmt, *args):  # quiet: one line per error only
+            pass
+
+        def allowed_hosts(self) -> set[str]:
+            port = self.server.server_address[1]
+            return {f"127.0.0.1:{port}", f"localhost:{port}"}
+
+        def check_host(self) -> bool:
+            if self.headers.get("Host") in self.allowed_hosts():
+                return True
+            self.send_json(HTTPStatus.FORBIDDEN, {"error": "wrong Host header"})
+            return False
+
+        def send_body(self, status: HTTPStatus, body: bytes, content_type: str) -> None:
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def send_json(self, status: HTTPStatus, data: dict) -> None:
+            self.send_body(status, json.dumps(data).encode(), "application/json")
+
+        def do_GET(self) -> None:
+            if not self.check_host():
+                return
+            if self.path == "/":
+                try:
+                    page = pages.get()
+                except (OSError, elfinfo.ToolError) as error:
+                    self.send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(error)})
+                    return
+                self.send_body(HTTPStatus.OK, page, "text/html; charset=utf-8")
+            elif self.path == "/api/state":
+                self.send_json(HTTPStatus.OK, live.state)
+            elif self.path == "/api/events":
+                self.events()
+            else:
+                self.send_json(HTTPStatus.NOT_FOUND, {"error": "not found"})
+
+        def events(self) -> None:
+            q = live.subscribe()
+            try:
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.close_connection = True
+                self.wfile.write(f"data: {json.dumps(live.state)}\n\n".encode())
+                self.wfile.flush()
+                while not closing.is_set():
+                    try:
+                        state = q.get(timeout=KEEPALIVE)
+                        # Newer states may be queued already: send only the latest.
+                        while not q.empty():
+                            state = q.get_nowait()
+                        self.wfile.write(f"data: {json.dumps(state)}\n\n".encode())
+                    except queue.Empty:
+                        self.wfile.write(b": keepalive\n\n")
+                    self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+            finally:
+                live.unsubscribe(q)
+
+        def do_POST(self) -> None:
+            if not self.check_host():
+                return
+            if self.path != "/api/control":
+                self.send_json(HTTPStatus.NOT_FOUND, {"error": "not found"})
+                return
+            content_type = self.headers.get("Content-Type", "").split(";")[0].strip().lower()
+            if content_type != "application/json":
+                self.send_json(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, {"error": "send application/json"})
+                return
+            origin = self.headers.get("Origin")
+            if origin is not None and origin not in {"http://" + h for h in self.allowed_hosts()}:
+                self.send_json(HTTPStatus.FORBIDDEN, {"error": "wrong Origin"})
+                return
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+            except ValueError:
+                length = -1
+            if not 0 < length <= MAX_BODY:
+                self.send_json(HTTPStatus.BAD_REQUEST, {"error": "bad Content-Length"})
+                return
+            try:
+                action = json.loads(self.rfile.read(length))["action"]
+            except (ValueError, KeyError, TypeError):
+                self.send_json(HTTPStatus.BAD_REQUEST, {"error": 'send {"action": ...}'})
+                return
+            try:
+                state = live.control(action)
+            except ControlError as error:
+                self.send_json(HTTPStatus.CONFLICT, {"error": str(error)})
+            except (SessionError, SetupError, rsp.RspError, OSError) as error:
+                self.send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(error)})
+            else:
+                self.send_json(HTTPStatus.OK, {"ok": True, "state": state})
+
+    return Handler
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("kernel", nargs="?", default=str(elfinfo.DEFAULT_KERNEL))
+    parser.add_argument("--port", type=int, default=DEFAULT_PORT, help="0: any free port")
+    parser.add_argument("--trace", default=str(build_page.DEFAULT_TRACE), help="recorded boot to include")
+    args = parser.parse_args()
+
+    kernel = Path(args.kernel)
+    if not kernel.is_file():
+        print(f"server.py: no kernel at {kernel} (run cargo build)", file=sys.stderr)
+        return 2
+    live = Live(kernel)
+    closing = threading.Event()
+    try:
+        server = ThreadingHTTPServer(("127.0.0.1", args.port),
+                                     make_handler(live, PageCache(kernel, Path(args.trace)), closing))
+    except OSError as error:
+        print(f"server.py: cannot listen on 127.0.0.1:{args.port}: {error}", file=sys.stderr)
+        return 2
+    server.daemon_threads = True
+
+    def on_sigterm(signum, frame):
+        raise KeyboardInterrupt
+    signal.signal(signal.SIGTERM, on_sigterm)
+    print(f"http://127.0.0.1:{server.server_address[1]}/  (Ctrl+C stops QEMU and the server)", flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        closing.set()
+        live.shutdown()
+        server.server_close()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

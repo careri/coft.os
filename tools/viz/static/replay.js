@@ -3,8 +3,6 @@
 // COM1 output. Uses helpers from boot.js (el, hex, functionsByAddress, showFunction, ...).
 "use strict";
 
-const CGA = ["#000000", "#0000aa", "#00aa00", "#00aaaa", "#aa0000", "#aa00aa", "#aa5500", "#aaaaaa",
-             "#555555", "#5555ff", "#55ff55", "#55ffff", "#ff5555", "#ff55ff", "#ffff55", "#ffffff"];
 const ROW = 17;  // timeline row height in CSS pixels
 
 function initReplay() {
@@ -22,8 +20,7 @@ function initReplay() {
   const loops = spans.filter((s) => s.kind === "loop").sort((a, b) => a.start - b.start);
   const callStarts = [...new Set(calls.map((s) => s.start))].sort((a, b) => a - b);
   const maxDepth = Math.max(0, ...spans.map((s) => s.depth + (s.kind === "loop" ? 1 : 0)));
-  const functionOfPc = new Map();
-  for (const fn of FACTS.functions) for (const ins of fn.instructions) functionOfPc.set(ins.address, fn.address);
+  const functionOfPc = functionOfInstruction;
 
   // Instructions really executed before collapsed position i: i, plus what each loop that ended
   // before i left out (only outermost ones: an outer loop's count already holds its inner loops).
@@ -69,18 +66,7 @@ function initReplay() {
 
   // --------------------------------------------------------------------------------- outputs
 
-  const vga = document.getElementById("vga");
-  for (let row = 0; row < 25; row++) {
-    const line = el("div");
-    for (let col = 0; col < 80; col++) {
-      const cell = TRACE.vga[row * 80 + col] || 0;
-      const code = cell & 0xff;
-      const attr = cell >> 8;
-      const ch = code >= 0x20 && code < 0x7f ? String.fromCharCode(code) : (code ? "·" : " ");
-      line.append(el("span", {style: `color:${CGA[attr & 15]};background:${CGA[(attr >> 4) & 7]}`}, ch));
-    }
-    vga.append(line);
-  }
+  renderVga(document.getElementById("vga"), TRACE.vga);
   document.getElementById("com1").textContent = TRACE.com1;
 
   // -------------------------------------------------------------------------------- timeline
@@ -274,12 +260,7 @@ function initReplay() {
       }
     }
 
-    if (fnAddress !== undefined) {
-      if (shownFunction !== fnAddress) showFunction(fnAddress, {highlight: pc});
-      else markInstruction(pc);
-      document.querySelectorAll(".tree .fn.current").forEach((n) => n.classList.remove("current"));
-      document.querySelectorAll(`.tree .fn[data-address="${fnAddress}"]`).forEach((n) => n.classList.add("current"));
-    }
+    followPc(pc);
     marker.style.left = `${100 * (pc - kStart) / (kEnd - kStart)}%`;
   }
 

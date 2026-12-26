@@ -34,7 +34,8 @@ CSS_SLOT = "/*BOOT_CSS*/"
 JS_SLOT = "/*BOOT_JS*/"
 DATA_SLOT = "/*ELFINFO*/null"
 TRACE_SLOT = "/*TRACE*/null"
-JS_FILES = ("boot.js", "replay.js")
+LIVE_SLOT = "/*LIVE*/false"
+JS_FILES = ("boot.js", "replay.js", "live.js")
 
 
 def script_safe_json(facts: dict) -> str:
@@ -65,15 +66,29 @@ def trace_mismatch(trace: dict, facts: dict) -> str | None:
     return None
 
 
-def build(facts: dict, trace: dict | None = None, static: Path = STATIC) -> str:
+def load_trace(path: Path, facts: dict) -> tuple[dict | None, str | None]:
+    """The recorded boot at `path` if it belongs to this kernel: (trace, None), else (None, why).
+    No file is (None, None). Raises OSError or ValueError if the file cannot be read."""
+    if not path.is_file():
+        return None, None
+    trace = json.loads(path.read_text())
+    problem = trace_mismatch(trace, facts)
+    if problem:
+        return None, f"{path} left out: {problem} (run tools/viz/record.py)"
+    return trace, None
+
+
+def build(facts: dict, trace: dict | None = None, static: Path = STATIC, live: bool = False) -> str:
+    """The page. live: served by server.py, which shows the live controls."""
     page = (static / "boot.html").read_text()
-    for slot in (CSS_SLOT, JS_SLOT, DATA_SLOT, TRACE_SLOT):
+    for slot in (CSS_SLOT, JS_SLOT, DATA_SLOT, TRACE_SLOT, LIVE_SLOT):
         if page.count(slot) != 1:
             raise ValueError(f"template must hold {slot} exactly once")
     js = "\n".join((static / name).read_text() for name in JS_FILES if (static / name).is_file())
     fills = {CSS_SLOT: (static / "boot.css").read_text(), JS_SLOT: js,
              DATA_SLOT: script_safe_json(facts),
-             TRACE_SLOT: script_safe_json(trace) if trace is not None else "null"}
+             TRACE_SLOT: script_safe_json(trace) if trace is not None else "null",
+             LIVE_SLOT: "true" if live else "false"}
     # One pass over the template: text put into one slot (symbol names, COM1 output) is never
     # searched for another slot.
     pattern = re.compile("|".join(re.escape(slot) for slot in fills))
@@ -107,17 +122,14 @@ def main() -> int:
             return 2
 
     trace = None
-    if not args.no_trace and Path(args.trace).is_file():
+    if not args.no_trace:
         try:
-            trace = json.loads(Path(args.trace).read_text())
+            trace, problem = load_trace(Path(args.trace), facts)
         except (OSError, ValueError) as error:
             print(f"build_page: cannot read {args.trace}: {error}", file=sys.stderr)
             return 2
-        problem = trace_mismatch(trace, facts)
         if problem:
-            print(f"build_page: {args.trace} left out: {problem} (run tools/viz/record.py)",
-                  file=sys.stderr)
-            trace = None
+            print(f"build_page: {problem}", file=sys.stderr)
 
     output = Path(args.output)
     output.parent.mkdir(parents=True, exist_ok=True)

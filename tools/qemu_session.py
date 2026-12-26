@@ -100,28 +100,47 @@ def kernel_path(argv: list[str]) -> Path:
 
 
 class QemuSession:
-    def __init__(self, kernel: Path, run_args: list[str] = ()):
-        """`run_args`: extra run.py options, e.g. ["--exec-log", path, "--one-insn"]."""
+    def __init__(self, kernel: Path, run_args: list[str] = (), gdb_socket: bool = False,
+                 handle_sigterm: bool = True):
+        """`run_args`: extra run.py options, e.g. ["--exec-log", path, "--one-insn"].
+
+        gdb_socket: the gdb stub on a Unix socket (`socket_path`) in the session's mode-700
+        temporary directory, not on TCP port 1234; for an RSP client, so no gdb is needed.
+        handle_sigterm: turn SIGTERM into SystemExit while the session is open. Only possible on
+        the main thread; a server that starts sessions from request threads handles it itself."""
         self.kernel = kernel
         self.run_args = list(run_args)
+        self.gdb_socket = gdb_socket
+        self.handle_sigterm = handle_sigterm
+        self.socket_path: Path | None = None
         self.qemu: subprocess.Popen | None = None
         self._serial_dir: tempfile.TemporaryDirectory | None = None
         self.serial_file: Path | None = None
         self._previous_sigterm = None
 
     def __enter__(self) -> "QemuSession":
-        require_tools("gdb", "qemu-system-i386")
-        if port_open(GDB_PORT):
-            raise SessionError(f"port {GDB_PORT} is already in use (another QEMU running?)")
-        # Turn SIGTERM into SystemExit, so `finally` / `__exit__` runs and QEMU is stopped.
-        self._previous_sigterm = signal.signal(signal.SIGTERM, _raise_system_exit)
+        if self.gdb_socket:
+            require_tools("qemu-system-i386")
+        else:
+            require_tools("gdb", "qemu-system-i386")
+            if port_open(GDB_PORT):
+                raise SessionError(f"port {GDB_PORT} is already in use (another QEMU running?)")
+        if self.handle_sigterm:
+            # Turn SIGTERM into SystemExit, so `finally` / `__exit__` runs and QEMU is stopped.
+            self._previous_sigterm = signal.signal(signal.SIGTERM, _raise_system_exit)
         try:
             # Made here, not in __init__, so every path that makes it also reaches __exit__.
+            # mkdtemp makes it mode 700, so only this user can reach the gdb socket in it.
             self._serial_dir = tempfile.TemporaryDirectory(prefix="os-test-")
             self.serial_file = Path(self._serial_dir.name) / "com1.txt"
+            if self.gdb_socket:
+                self.socket_path = Path(self._serial_dir.name) / "gdb.sock"
+                stub = ["--gdb-socket", str(self.socket_path)]
+            else:
+                stub = ["--gdb"]
             # run.py execs QEMU, so this Popen is the QEMU process itself.
             self.qemu = subprocess.Popen(
-                [str(ROOT / "run.py"), str(self.kernel), "--headless", "--gdb",
+                [str(ROOT / "run.py"), str(self.kernel), "--headless", *stub,
                  "--serial-file", str(self.serial_file), *self.run_args],
                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
             )
@@ -137,13 +156,29 @@ class QemuSession:
             if self.qemu.poll() is not None:
                 stderr = self.qemu.stderr.read().strip()
                 raise SessionError(f"QEMU exited before its gdb stub started:\n{stderr}")
-            if port_open(GDB_PORT):
+            if self._stub_listening():
                 return
             time.sleep(0.1)
         raise SessionError(f"QEMU gdb stub did not start within {START_TIMEOUT} s")
 
+    def _stub_listening(self) -> bool:
+        if not self.gdb_socket:
+            return port_open(GDB_PORT)
+        if not self.socket_path.exists():
+            return False
+        # A probe connection would take QEMU's single gdb connection slot until it is closed;
+        # closing it is fine, QEMU accepts the next one.
+        with socket.socket(socket.AF_UNIX) as probe:
+            try:
+                probe.connect(str(self.socket_path))
+                return True
+            except OSError:
+                return False
+
     def run_gdb(self, commands: list[str], timeout: float = GDB_TIMEOUT) -> GdbResult:
         """Run gdb in batch mode against the stub; `kill` is appended to end the session."""
+        if self.gdb_socket:
+            raise SessionError("run_gdb needs the TCP stub; this session has a gdb socket")
         script = ["set confirm off", "set pagination off", f"target remote 127.0.0.1:{GDB_PORT}",
                   *commands, "kill"]
         args = ["gdb", "-batch", "-nx", str(self.kernel)]

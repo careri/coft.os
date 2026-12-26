@@ -14,10 +14,11 @@ xdg-open target/viz/boot.html
 | File | What |
 |------|------|
 | [`tools/viz/build_page.py`](../../tools/viz/build_page.py) | Runs [elfinfo](elfinfo.md) (or reads its JSON with `--json`), puts CSS, JS and facts into the template |
-| [`tools/viz/static/boot.html`](../../tools/viz/static/boot.html) | Template with four slots: `/*BOOT_CSS*/`, `/*BOOT_JS*/` (`boot.js` then `replay.js`), `/*ELFINFO*/null`, `/*TRACE*/null` |
+| [`tools/viz/static/boot.html`](../../tools/viz/static/boot.html) | Template with five slots: `/*BOOT_CSS*/`, `/*BOOT_JS*/` (`boot.js`, `replay.js`, `live.js`), `/*ELFINFO*/null`, `/*TRACE*/null`, `/*LIVE*/false` (true only when [server.py](server.md) serves the page). Filled in one pass |
 | [`tools/viz/static/boot.css`](../../tools/viz/static/boot.css) | Styles; light and dark follow the system setting |
 | [`tools/viz/static/boot.js`](../../tools/viz/static/boot.js) | Draws the page from `FACTS` |
 | [`tools/viz/static/replay.js`](../../tools/viz/static/replay.js) | The recorded boot from `TRACE`, if there is one: see [replay.md](replay.md) |
+| [`tools/viz/static/live.js`](../../tools/viz/static/live.js) | The live QEMU section, only when `LIVE`: see [server.md](server.md) |
 | [`tools/viz/test_build_page.py`](../../tools/viz/test_build_page.py) | Unit tests: slots filled, facts and trace round-trip, `</script>` in a name is harmless, a recording of another kernel is refused |
 
 | Option | Default | Meaning |

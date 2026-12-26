@@ -334,6 +334,44 @@ function scrollPanelTo(row) {
   else if (r.bottom > p.bottom) panel.scrollTop += r.bottom - p.bottom;
 }
 
+// The function an instruction address belongs to (only exact instruction starts).
+const functionOfInstruction = new Map();
+for (const fn of FACTS.functions) for (const ins of fn.instructions) functionOfInstruction.set(ins.address, fn.address);
+
+// Follow a PC (replay cursor or live CPU) in the rest of the page: the disassembly shows its
+// function with the instruction marked, and the call tree marks the function. Returns the
+// function, or undefined for a PC outside the kernel's instructions.
+function followPc(pc) {
+  const fnAddress = functionOfInstruction.get(pc);
+  if (fnAddress === undefined) return undefined;
+  if (shownFunction !== fnAddress) showFunction(fnAddress, {highlight: pc});
+  else markInstruction(pc);
+  document.querySelectorAll(".tree .fn.current").forEach((n) => n.classList.remove("current"));
+  document.querySelectorAll(`.tree .fn[data-address="${fnAddress}"]`).forEach((n) => n.classList.add("current"));
+  return functionsByAddress.get(fnAddress);
+}
+
+// ------------------------------------------------------------------------------------- screens
+
+const CGA = ["#000000", "#0000aa", "#00aa00", "#00aaaa", "#aa0000", "#aa00aa", "#aa5500", "#aaaaaa",
+             "#555555", "#5555ff", "#55ff55", "#55ffff", "#ff5555", "#ff55ff", "#ffff55", "#ffffff"];
+
+// 80×25 VGA text cells (character + attribute << 8) into a container, in CGA colours.
+function renderVga(container, cells) {
+  container.replaceChildren();
+  for (let row = 0; row < 25; row++) {
+    const line = el("div");
+    for (let col = 0; col < 80; col++) {
+      const cell = cells[row * 80 + col] || 0;
+      const code = cell & 0xff;
+      const attr = cell >> 8;
+      const ch = code >= 0x20 && code < 0x7f ? String.fromCharCode(code) : (code ? "·" : " ");
+      line.append(el("span", {style: `color:${CGA[attr & 15]};background:${CGA[(attr >> 4) & 7]}`}, ch));
+    }
+    container.append(line);
+  }
+}
+
 function showFunction(address, {reveal: doReveal = false, highlight = null} = {}) {
   const fn = functionsByAddress.get(address);
   const panel = document.getElementById("disasm");

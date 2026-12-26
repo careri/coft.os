@@ -64,6 +64,24 @@ class Build(unittest.TestCase):
         self.assertEqual(embedded_facts(page), FACTS)
         self.assertIn("function initReplay", page)
 
+    def test_live_flag(self):
+        self.assertIn("const LIVE = false;", build_page.build(FACTS))
+        page = build_page.build(FACTS, live=True)
+        self.assertIn("const LIVE = true;", page)
+        self.assertIn("function initLive", page)
+
+    def test_load_trace(self):
+        facts = {"kernel": {"entry": 1, "sha256": "aa"}, "functions": [{"instructions": [{"address": 1}]}]}
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "boot.json"
+            self.assertEqual(build_page.load_trace(path, facts), (None, None))
+            path.write_text(json.dumps({"pcs": [1], "kernel_sha256": "aa"}))
+            self.assertEqual(build_page.load_trace(path, facts)[0]["pcs"], [1])
+            path.write_text(json.dumps({"pcs": [1], "kernel_sha256": "bb"}))
+            trace, problem = build_page.load_trace(path, facts)
+            self.assertIsNone(trace)
+            self.assertIn("SHA-256", problem)
+
     def test_template_without_slot_is_refused(self):
         with tempfile.TemporaryDirectory() as tmp:
             static = Path(tmp)
