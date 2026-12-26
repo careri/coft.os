@@ -1,6 +1,6 @@
 # gdb Remote Serial Protocol client (`tools/viz/rsp.py`)
 
-The live visualiser (planned: `server.py`) drives QEMU through this client alone: run, pause, step,
+The live visualiser (`server.py`) drives QEMU through this client alone: run, pause, step,
 breakpoints, registers, memory, and QEMU monitor commands. Standard library only; it talks to QEMU's
 gdb stub on a Unix socket (`run.py --gdb-socket`).
 
@@ -25,7 +25,7 @@ with RspClient.connect_unix("/tmp/viz/gdb.sock") as gdb:
 |------|-----|
 | Packet | `$<data>#<two hex digits: sum of data bytes mod 256>`; the receiver answers `+` (good) or `-` (resend) |
 | Sending | Resent on `-`, at most 3 times |
-| Stop reply in place of an ack | QEMU takes a packet that arrives while the VM runs as a pause: it sends the stop reply and drops the packet. The client keeps the reply in `unexpected` and resends |
+| Stop reply in place of an ack | QEMU takes a packet that arrives while the VM runs as a pause: it sends the stop reply and drops the packet. The client logs the reply (one warning on the `rsp` logger), drops it and resends |
 | Receiving | Bytes before `$` are skipped; a bad checksum is answered with `-`. `}` escapes (byte XOR 0x20) and run-length encoding (`X*n`: n − 29 more copies) are undone |
 | Errors | An `Exx` reply raises `RspError`; an empty reply means "not supported". A closed socket or no answer within the timeout (10 s) raises `RspError` / `RspTimeout` |
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Live boot visualiser: the start page, served with controls that drive a real QEMU.
 
-    tools/viz/server.py [kernel] [--port 8486]      then open http://127.0.0.1:8486/
+    tools/viz/server.py [kernel] [--port 8486]      then open the URL it prints
 
 Start launches QEMU paused at the reset vector (run.py --headless --gdb-socket, through
 qemu_session.py); Run, Pause, Step, Reset and Stop drive it through the gdb Remote Serial
@@ -14,23 +14,31 @@ over Server-Sent Events.
     GET  /api/events   Server-Sent Events: the state after every change
     POST /api/control  {"action": "start" | "run" | "pause" | "step" | "reset" | "stop"}
 
-Only 127.0.0.1. Requests whose Host header is not this server's are refused (a web page
-elsewhere cannot reach it through DNS rebinding), a POST must be application/json (a plain
-cross-site form cannot send that) and must not come from another Origin; no CORS headers.
+Only 127.0.0.1. The printed URL holds a random token made at start: opening it sets a cookie,
+and every request without that cookie is refused (other local users can reach 127.0.0.1 too).
+Requests whose Host header is not this server's are refused (a web page elsewhere cannot reach it
+through DNS rebinding), a POST must be application/json (a plain cross-site form cannot send that)
+and must not come from another Origin; no CORS headers.
 
-Ctrl+C or SIGTERM stops QEMU and the server. Exit status: 0 stopped, 2 missing kernel or port.
+Ctrl+C or SIGTERM stops QEMU and the server; `kill -9` of the server leaves QEMU running.
+Exit status: 0 stopped, 2 missing kernel or port.
 """
 
 import argparse
+import hashlib
+import hmac
 import json
 import queue
 import re
+import secrets
 import signal
 import sys
 import threading
 from http import HTTPStatus
+from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -96,6 +104,7 @@ class Live:
         self.listeners: set[queue.Queue] = set()
         self.listeners_lock = threading.Lock()
         self.state = {"status": "stopped"}
+        self.kernel_sha256 = None           # of the kernel the running QEMU loaded
 
     # -------------------------------------------------------------------------------- listeners
 
@@ -140,16 +149,28 @@ class Live:
 
     def _start(self) -> None:
         self._require("stopped", "exited")
+        try:
+            sha256 = hashlib.sha256(self.kernel.read_bytes()).hexdigest()
+        except OSError:
+            sha256 = None  # QEMU then fails to load it too and says why
         session = self.session_factory()
         session.__enter__()
         try:
             gdb = self.connect(str(session.socket_path))
-        except OSError as error:
+        except BaseException as error:
             session.__exit__(None, None, None)
-            raise SessionError(f"cannot connect to the gdb stub: {error}") from error
-        self.session, self.gdb = session, gdb
+            if isinstance(error, OSError):
+                raise SessionError(f"cannot connect to the gdb stub: {error}") from error
+            raise
+        self.session, self.gdb, self.kernel_sha256 = session, gdb, sha256
         self.generation += 1
-        self._snapshot("paused", gdb.stop_reason().name)  # an RspError here: control() cleans up
+        try:
+            self._snapshot("paused", gdb.stop_reason().name)
+        except BaseException as error:
+            # Any failure here, not only RspError, must not leave a QEMU behind while the state
+            # says stopped: the next Start would make a second one.
+            self._lost(str(error) or type(error).__name__)
+            raise
 
     def _run(self) -> None:
         self._require("paused")
@@ -247,11 +268,12 @@ class Live:
             "cr0": info["cr0"], "pc": pc, "stack": stack,
             "vga": [memory.get(VGA_BUFFER + 2 * i, 0) for i in range(VGA_CELLS)],
             "com1": self.session.serial_output(),
+            "kernel_sha256": self.kernel_sha256,
         })
 
 
 class PageCache:
-    """The page for the current kernel, rebuilt when the kernel file changes."""
+    """The page for the current kernel, rebuilt when the kernel file or the trace file changes."""
 
     def __init__(self, kernel: Path, trace: Path):
         self.kernel, self.trace = kernel, trace
@@ -261,7 +283,12 @@ class PageCache:
     def get(self) -> bytes:
         with self.lock:
             stat = self.kernel.stat()
-            key = (stat.st_mtime_ns, stat.st_size)
+            try:
+                trace = self.trace.stat()
+                trace_key = (trace.st_mtime_ns, trace.st_size)
+            except OSError:
+                trace_key = None  # no recording (yet)
+            key = (stat.st_mtime_ns, stat.st_size, trace_key)
             if key != self.key:
                 facts = elfinfo.analyse(self.kernel)
                 try:
@@ -275,7 +302,7 @@ class PageCache:
             return self.page
 
 
-def make_handler(live: Live, pages: PageCache, closing: threading.Event):
+def make_handler(live: Live, pages: PageCache, closing: threading.Event, token: str):
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
         server_version = "os-viz"
@@ -293,8 +320,45 @@ def make_handler(live: Live, pages: PageCache, closing: threading.Event):
             self.send_json(HTTPStatus.FORBIDDEN, {"error": "wrong Host header"})
             return False
 
+        def cookie_name(self) -> str:
+            # Cookies are not kept apart by port: one name per port.
+            return f"os-viz-{self.server.server_address[1]}"
+
+        def check_token(self) -> bool:
+            """The token cookie must be there: other local users can connect to 127.0.0.1 too."""
+            try:
+                cookie = SimpleCookie(self.headers.get("Cookie", "")).get(self.cookie_name())
+            except CookieError:
+                cookie = None
+            if cookie is not None and hmac.compare_digest(cookie.value, token):
+                return True
+            self.send_json(HTTPStatus.FORBIDDEN, {"error": "no token: open the URL server.py printed"})
+            return False
+
+        def login(self) -> bool:
+            """`GET /?token=…`: with the right token, set the cookie and go to `/`. True if answered."""
+            url = urlsplit(self.path)
+            given = parse_qs(url.query).get("token", [""])[0]
+            if url.path != "/" or not given:
+                return False
+            if not hmac.compare_digest(given, token):
+                self.send_json(HTTPStatus.FORBIDDEN, {"error": "wrong token"})
+                return True
+            self.send_response(HTTPStatus.SEE_OTHER)
+            self.send_header("Set-Cookie", f"{self.cookie_name()}={token}; Path=/; HttpOnly; SameSite=Strict")
+            self.send_header("Location", "/")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return True
+
         def send_body(self, status: HTTPStatus, body: bytes, content_type: str) -> None:
+            if status >= 400:
+                # A refused request may leave its body unread; it must not be read as the next
+                # request on this connection.
+                self.close_connection = True
             self.send_response(status)
+            if self.close_connection:
+                self.send_header("Connection", "close")
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
@@ -306,13 +370,14 @@ def make_handler(live: Live, pages: PageCache, closing: threading.Event):
             self.send_body(status, json.dumps(data).encode(), "application/json")
 
         def do_GET(self) -> None:
-            if not self.check_host():
+            if not self.check_host() or self.login() or not self.check_token():
                 return
             if self.path == "/":
                 try:
                     page = pages.get()
-                except (OSError, elfinfo.ToolError) as error:
-                    self.send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(error)})
+                except Exception as error:  # noqa: BLE001 - e.g. a kernel that cargo is still writing
+                    self.send_json(HTTPStatus.SERVICE_UNAVAILABLE,
+                                   {"error": f"cannot read the kernel (being built?): {error!r}"})
                     return
                 self.send_body(HTTPStatus.OK, page, "text/html; charset=utf-8")
             elif self.path == "/api/state":
@@ -348,7 +413,7 @@ def make_handler(live: Live, pages: PageCache, closing: threading.Event):
                 live.unsubscribe(q)
 
         def do_POST(self) -> None:
-            if not self.check_host():
+            if not self.check_host() or not self.check_token():
                 return
             if self.path != "/api/control":
                 self.send_json(HTTPStatus.NOT_FOUND, {"error": "not found"})
@@ -379,6 +444,8 @@ def make_handler(live: Live, pages: PageCache, closing: threading.Event):
                 self.send_json(HTTPStatus.CONFLICT, {"error": str(error)})
             except (SessionError, SetupError, rsp.RspError, OSError) as error:
                 self.send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(error)})
+            except Exception as error:  # noqa: BLE001 - a bug; Live has cleaned up, tell the page
+                self.send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": repr(error)})
             else:
                 self.send_json(HTTPStatus.OK, {"ok": True, "state": state})
 
@@ -398,9 +465,10 @@ def main() -> int:
         return 2
     live = Live(kernel)
     closing = threading.Event()
+    token = secrets.token_urlsafe(16)
     try:
         server = ThreadingHTTPServer(("127.0.0.1", args.port),
-                                     make_handler(live, PageCache(kernel, Path(args.trace)), closing))
+                                     make_handler(live, PageCache(kernel, Path(args.trace)), closing, token))
     except OSError as error:
         print(f"server.py: cannot listen on 127.0.0.1:{args.port}: {error}", file=sys.stderr)
         return 2
@@ -409,7 +477,8 @@ def main() -> int:
     def on_sigterm(signum, frame):
         raise KeyboardInterrupt
     signal.signal(signal.SIGTERM, on_sigterm)
-    print(f"http://127.0.0.1:{server.server_address[1]}/  (Ctrl+C stops QEMU and the server)", flush=True)
+    print(f"http://127.0.0.1:{server.server_address[1]}/?token={token}  (Ctrl+C stops QEMU and the server)",
+          flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

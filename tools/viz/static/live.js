@@ -60,10 +60,17 @@ function initLive() {
     const parts = [state.status];
     if (state.status === "paused" && state.stop) parts.push(`(${state.stop})`);
     if (state.halted) parts.push("· CPU halted (hlt)");
+    // The running QEMU loaded the kernel as it was at Start; the page follows the file on disk.
+    if (state.kernel_sha256 && state.kernel_sha256 !== FACTS.kernel.sha256) {
+      parts.push("· kernel changed since Start: Reset to load it");
+    }
     status.textContent = "QEMU: " + parts.join(" ") + (state.note ? " · " + state.note : "");
 
     const body = document.getElementById("live-body");
     body.hidden = !state.registers;
+    // Registers, stack and screen are from the last stop: greyed while not paused.
+    body.classList.toggle("stale", state.status !== "paused");
+    body.title = state.status === "paused" ? "" : "values from the last stop";
     if (!state.registers) { marker.hidden = true; return; }
     const r = state.registers, seg = state.segments;
     const protectedMode = (state.cr0 & 1) === 1;

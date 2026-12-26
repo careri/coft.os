@@ -136,3 +136,4 @@ button { font: inherit; font-size: 13px; padding: 3px 10px; border: 1px solid va
 .registers td { padding: 1px 8px 1px 0; font-size: 12px; }
 .registers td:nth-child(odd) { color: var(--muted); }
 .pc-marker.live { background: var(--fg); }
+#live-body.stale { opacity: 0.45; }

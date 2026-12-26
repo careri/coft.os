@@ -252,11 +252,11 @@ class Client(unittest.TestCase):
             waiter.join(timeout=2)
             self.assertFalse(waiter.is_alive())
 
-    def test_stop_reply_in_place_of_ack_is_kept_and_packet_resent(self):
+    def test_stop_reply_in_place_of_ack_is_logged_and_packet_resent(self):
         client, stub = connect({"g": RESET_REGISTERS}, stop_before_ack_first=True)
-        with client:
+        with client, self.assertLogs("rsp", "WARNING") as logs:
             self.assertEqual(client.registers()["eip"], 0xFFF0)
-            self.assertEqual(client.unexpected, ["T02thread:01;"])
+        self.assertIn("T02thread:01;", logs.output[0])
         self.assertEqual(stub.received, ["g"])
 
     def test_monitor_not_supported(self):

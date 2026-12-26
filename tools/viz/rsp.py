@@ -17,10 +17,13 @@ As a script, connects to a stub and prints the stop reason and the registers:
 Exit status: 0 read, 1 protocol error, 2 cannot connect.
 """
 
+import logging
 import socket
 import sys
 import threading
 from dataclasses import dataclass, field
+
+log = logging.getLogger("rsp")
 
 TIMEOUT = 10
 MEMORY_CHUNK = 1024  # bytes per `m` packet; QEMU's packet buffer holds much more
@@ -135,7 +138,6 @@ class RspClient:
         self.lock = threading.Lock()        # one request/reply exchange at a time
         self.write_lock = threading.Lock()  # whole writes, so the 0x03 byte never splits a packet
         self.running = False                # after `c` (or a step that timed out), until the stop reply
-        self.unexpected: list[str] = []     # stop replies that came in place of an ack
 
     @classmethod
     def connect_unix(cls, path: str, timeout: float = TIMEOUT) -> "RspClient":
@@ -194,11 +196,11 @@ class RspClient:
                     break  # resend
                 if byte == ord("$"):
                     # A packet instead of the ack: a stop reply from a target that was running.
-                    # QEMU took our first byte as a pause and dropped the packet: keep the stop
-                    # reply and resend.
+                    # QEMU took our first byte as a pause and dropped the packet: log the stop
+                    # reply, drop it and resend.
                     reply = self._packet_body()
                     if reply is not None:
-                        self.unexpected.append(reply)
+                        log.warning("stop reply %r in place of an ack; resending", reply)
                     break
                 # Anything else before the ack is noise; skip it.
         raise RspError(f"stub refused packet {data[:20]!r} {RETRIES} times")

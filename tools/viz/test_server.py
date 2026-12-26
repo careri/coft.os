@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Unit tests for server.py: monitor parsing, the Live state machine with a fake QEMU and gdb
-stub, and the HTTP checks (Host, Content-Type, Origin, SSE). No QEMU needed."""
+stub, the page cache, and the HTTP checks (token, Host, Content-Type, Origin, SSE). No QEMU needed."""
 
+import hashlib
 import http.client
 import json
 import sys
+import tempfile
 import threading
 import time
 import unittest
@@ -204,20 +206,80 @@ class LiveStates(unittest.TestCase):
         self.assertEqual([q.get_nowait()["status"], q.get_nowait()["status"]], ["paused", "stopped"])
         live.unsubscribe(q)
 
+    def test_any_failure_in_start_closes_the_session(self):
+        live, sessions, _ = fake_live()
+        original_connect = live.connect
+
+        def connect(path):
+            gdb = original_connect(path)
+            gdb.monitor = lambda command: (_ for _ in ()).throw(ValueError("odd output"))
+            return gdb
+        live.connect = connect
+        with self.assertRaises(ValueError):
+            live.control("start")
+        self.assertFalse(sessions[0].open)
+        self.assertEqual(live.state["status"], "exited")
+        live.connect = original_connect
+        live.control("start")  # one new QEMU, not a second one next to a forgotten first
+        self.assertEqual([s.open for s in sessions], [False, True])
+
+    def test_state_names_the_kernel_qemu_loaded(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            kernel = Path(tmp) / "kernel"
+            kernel.write_bytes(b"kernel v1")
+            live, _, _ = fake_live()
+            live.kernel = kernel
+            state = live.control("start")
+            self.assertEqual(state["kernel_sha256"], hashlib.sha256(b"kernel v1").hexdigest())
+            kernel.write_bytes(b"kernel v2")  # rebuilt while QEMU runs the old one
+            self.assertEqual(live.control("step")["kernel_sha256"], hashlib.sha256(b"kernel v1").hexdigest())
+
+
+class PageCacheTests(unittest.TestCase):
+    def test_rebuilt_when_the_trace_appears(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            kernel, trace = Path(tmp) / "kernel", Path(tmp) / "boot.json"
+            kernel.write_bytes(b"k")
+            builds = []
+            pages = server.PageCache(kernel, trace)
+            original = (server.elfinfo.analyse, server.build_page.load_trace, server.build_page.build)
+            server.elfinfo.analyse = lambda path: {}
+            server.build_page.load_trace = lambda path, facts: (None, None)
+            server.build_page.build = lambda facts, trace, live: builds.append(1) or "page"
+            try:
+                pages.get()
+                pages.get()
+                self.assertEqual(len(builds), 1)
+                trace.write_text("{}")  # record.py ran
+                pages.get()
+                self.assertEqual(len(builds), 2)
+            finally:
+                server.elfinfo.analyse, server.build_page.load_trace, server.build_page.build = original
+
 
 class FakePages:
+    def __init__(self, error=None):
+        self.error = error
+
     def get(self):
+        if self.error:
+            raise self.error
         return b"<!DOCTYPE html><p>page"
+
+
+TOKEN = "s3cret-token"
 
 
 class Http(unittest.TestCase):
     def setUp(self):
         self.live, _, _ = fake_live()
         self.closing = threading.Event()
+        self.pages = FakePages()
         self.httpd = server.ThreadingHTTPServer(
-            ("127.0.0.1", 0), server.make_handler(self.live, FakePages(), self.closing))
+            ("127.0.0.1", 0), server.make_handler(self.live, self.pages, self.closing, TOKEN))
         self.httpd.daemon_threads = True
         self.port = self.httpd.server_address[1]
+        self.cookie = f"os-viz-{self.port}={TOKEN}"
         threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
 
     def tearDown(self):
@@ -226,9 +288,10 @@ class Http(unittest.TestCase):
         self.httpd.server_close()
         self.live.shutdown()
 
-    def request(self, method, path, body=None, headers=None):
+    def request(self, method, path, body=None, headers=None, cookie=True):
         connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
-        connection.request(method, path, body, headers or {})
+        headers = ({"Cookie": self.cookie} if cookie else {}) | (headers or {})
+        connection.request(method, path, body, headers)
         response = connection.getresponse()
         data = response.read()
         connection.close()
@@ -244,6 +307,43 @@ class Http(unittest.TestCase):
         status, body = self.request("GET", "/api/state")
         self.assertEqual(json.loads(body), {"status": "stopped"})
         self.assertEqual(self.request("GET", "/nothing")[0], 404)
+
+    def test_token_is_needed(self):
+        for path in ("/", "/api/state", "/api/events"):
+            self.assertEqual(self.request("GET", path, cookie=False)[0], 403, path)
+        self.assertEqual(self.request("GET", "/", headers={"Cookie": f"os-viz-{self.port}=wrong"})[0], 403)
+        status, _ = self.request("POST", "/api/control", json.dumps({"action": "start"}),
+                                 {"Content-Type": "application/json"}, cookie=False)
+        self.assertEqual(status, 403)
+        self.assertEqual(self.live.state["status"], "stopped")
+
+    def test_token_url_sets_the_cookie(self):
+        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        connection.request("GET", f"/?token={TOKEN}")
+        response = connection.getresponse()
+        response.read()
+        self.assertEqual(response.status, 303)
+        self.assertEqual(response.getheader("Location"), "/")
+        self.assertTrue(response.getheader("Set-Cookie").startswith(self.cookie + ";"))
+        self.assertIn("HttpOnly", response.getheader("Set-Cookie"))
+        connection.close()
+        self.assertEqual(self.request("GET", "/?token=wrong", cookie=False)[0], 403)
+
+    def test_refused_post_closes_the_connection(self):
+        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        connection.request("POST", "/api/control", "action=start",
+                           {"Cookie": self.cookie, "Content-Type": "text/plain"})
+        response = connection.getresponse()
+        response.read()
+        self.assertEqual(response.status, 415)
+        self.assertEqual(response.getheader("Connection"), "close")
+        connection.close()
+
+    def test_page_that_cannot_be_built(self):
+        self.pages.error = AttributeError("no entry point")  # a kernel cargo is still writing
+        status, body = self.request("GET", "/")
+        self.assertEqual(status, 503)
+        self.assertIn("being built", json.loads(body)["error"])
 
     def test_localhost_host_is_allowed(self):
         self.assertEqual(self.request("GET", "/", headers={"Host": f"localhost:{self.port}"})[0], 200)
@@ -274,7 +374,7 @@ class Http(unittest.TestCase):
 
     def test_events_start_with_the_current_state(self):
         connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
-        connection.request("GET", "/api/events")
+        connection.request("GET", "/api/events", headers={"Cookie": self.cookie})
         response = connection.getresponse()
         self.assertEqual(response.getheader("Content-Type"), "text/event-stream")
         self.assertEqual(json.loads(response.readline().decode()[len("data: "):]), {"status": "stopped"})
