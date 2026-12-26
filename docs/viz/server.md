@@ -7,7 +7,7 @@ screen and COM1. The disassembly, the call tree and the kernel map follow the PC
 
 ```sh
 cargo build
-tools/viz/server.py                 # http://127.0.0.1:8765/   (--port N, 0 = any free port)
+tools/viz/server.py                 # http://127.0.0.1:8486/   (--port N, 0 = any free port)
 ```
 
 Ctrl+C or SIGTERM stops QEMU and the server. The same page opened from disk (`target/viz/boot.html`)

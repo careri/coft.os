@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Live boot visualiser: the start page, served with controls that drive a real QEMU.
 
-    tools/viz/server.py [kernel] [--port 8765]      then open http://127.0.0.1:8765/
+    tools/viz/server.py [kernel] [--port 8486]      then open http://127.0.0.1:8486/
 
 Start launches QEMU paused at the reset vector (run.py --headless --gdb-socket, through
 qemu_session.py); Run, Pause, Step, Reset and Stop drive it through the gdb Remote Serial
@@ -40,7 +40,7 @@ import elfinfo  # noqa: E402
 import rsp  # noqa: E402
 from qemu_session import QemuSession, SessionError, SetupError  # noqa: E402
 
-DEFAULT_PORT = 8765
+DEFAULT_PORT = 8486
 STEP_TIMEOUT = 2      # seconds; a step on hlt with interrupts off never ends
 POLL = 0.5            # seconds between checks while the target runs
 KEEPALIVE = 15        # seconds between SSE comments, so a dead page is noticed
