@@ -1,0 +1,407 @@
+# Instruction texts as objdump -M intel prints them, for test_isa.py.
+# The top part is written by hand: forms the kernel does not use yet (measured with binutils on an
+# assembly test file). The bottom part is one line per form of the debug kernel, written by
+# tools/viz/test_isa.py --write-sample.
+mov    eax,ds:0x11b000
+mov    BYTE PTR ds:0x11b004,0x1
+call   DWORD PTR ds:0x11b008
+rep stos DWORD PTR es:[edi],eax
+rep movs DWORD PTR es:[edi],DWORD PTR ds:[esi]
+lock cmpxchg DWORD PTR [ecx],edx
+lgdtd  [eax]
+lidtd  ds:0x11b010
+jmp    0x8:0x101234
+jmp    DWORD PTR [eax*4+0x101234]
+mov    eax,DWORD PTR [esp+ecx*1+0x8]
+mov    eax,DWORD PTR [ebp-0x8]
+call   eax
+imul   eax,ecx,0x18
+mov    cr0,eax
+mov    eax,cr0
+mov    ds,eax
+mov    ss,ax
+ltr    ax
+sti
+iret
+int    0x80
+in     al,dx
+out    0x80,al
+shl    eax,1
+sar    eax,cl
+ret    0x4
+cld
+nop
+
+# --- from the kernel (test_isa.py --write-sample) ---
+push   esi
+sub    esp,0x38
+mov    eax,DWORD PTR [esp+0x48]
+mov    ecx,DWORD PTR [esp+0x44]
+mov    edx,DWORD PTR [esp+0x40]
+mov    DWORD PTR [esp+0x10],edx
+mov    DWORD PTR [esp+0x1c],ecx
+mov    DWORD PTR [esp+0x20],eax
+lea    eax,[esp+0x1c]
+mov    DWORD PTR [esp],eax
+call   102670 <<core::fmt::Arguments>::as_statically_known_str>
+xor    eax,eax
+mov    edx,0x1
+cmp    ecx,0x0
+je     101050 <<&mut kernel::serial::SerialPort as core::fmt::Write::write_fmt::SpecWriteFmt>::spec_write_fmt+0x50>
+test   eax,0x1
+mov    DWORD PTR [esp],edx
+and    al,0x1
+mov    BYTE PTR [esp+0x27],al
+jmp    1010b3 <<&mut kernel::serial::SerialPort as core::fmt::Write::write_fmt::SpecWriteFmt>::spec_write_fmt+0xb3>
+mov    esi,DWORD PTR [esp+0x10]
+lea    edx,ds:0x112000
+mov    DWORD PTR [esp],esi
+mov    al,BYTE PTR [esp+0x27]
+add    esp,0x38
+pop    esi
+ret
+xor    ecx,ecx
+mov    DWORD PTR [esp+0x4],0x0
+mov    DWORD PTR [esp],ecx
+mov    cl,BYTE PTR [esp+0x18]
+mov    BYTE PTR [esp+0x3],cl
+movzx  eax,al
+mov    eax,DWORD PTR [eax*4+0x112018]
+jmp    eax
+ud2
+xchg   BYTE PTR [ecx],al
+mov    BYTE PTR [eax],cl
+lea    eax,ds:0x112040
+mov    ecx,eax
+push   eax
+mov    dx,WORD PTR [esp+0x8]
+in     al,dx
+pop    ecx
+out    dx,al
+pop    eax
+mov    eax,DWORD PTR [eax]
+add    eax,0x10
+mov    ecx,DWORD PTR [ecx]
+mov    al,BYTE PTR [eax]
+cmp    al,BYTE PTR [ecx]
+setbe  al
+setb   al
+test   al,0x1
+jne    101406 <<kernel::sync::SpinLock<kernel::vga::Writer>>::lock+0x36>
+and    eax,0x3
+cmp    eax,0x0
+sete   al
+xor    al,0xff
+mov    DWORD PTR [esp],0x4
+cli
+lea    ecx,[esp+0x10]
+lea    ecx,ds:0x1124aa
+hlt
+cmp    DWORD PTR [esp+0x4c],0x2badb002
+mov    eax,esp
+mov    DWORD PTR [eax],ecx
+mov    DWORD PTR [eax+0x4],edx
+mov    esp,0x11b000
+push   0x0
+popf
+push   ebx
+mov    edx,eax
+lea    edx,[esp+0x30]
+mov    dx,ax
+mov    WORD PTR [esp+0x4a],dx
+mul    ecx
+seto   al
+mov    dl,al
+and    dl,0x1
+mov    BYTE PTR [esp+0x21],dl
+mov    cl,al
+and    cl,0x1
+mov    BYTE PTR [esp+0x22],0x0
+test   BYTE PTR [esp+0x22],0x1
+mov    eax,DWORD PTR [esp]
+mov    cx,WORD PTR [eax]
+mov    ax,cx
+add    ax,0x5
+mov    WORD PTR [esp+0xc],ax
+cmp    ax,cx
+jb     101d23 <<kernel::serial::SerialPort>::write_byte+0x43>
+mov    ax,WORD PTR [esp+0xc]
+movzx  eax,ax
+cmp    al,0x0
+mov    cx,WORD PTR [esp+0xa]
+movzx  ecx,cx
+mov    DWORD PTR [esp+0x10],esi
+mov    DWORD PTR [eax+0x8],esi
+cmp    eax,ecx
+mov    DWORD PTR [eax+0x8],0x11328c
+mov    edx,ecx
+shr    edx,0x0
+and    edx,0x3f
+or     dl,0x80
+shr    ecx,0x12
+and    ecx,0x3f
+or     cl,0xf0
+mov    BYTE PTR [eax+0x1],cl
+mov    ah,cl
+and    ah,0x1
+mov    BYTE PTR [esp+0xf],ah
+movzx  ecx,cl
+setne  al
+mov    eax,DWORD PTR [eax+0x4]
+mov    edx,DWORD PTR [eax]
+shr    ecx,1
+lea    edx,[ecx+ecx*1+0x1]
+lea    esi,ds:0x101cc0
+mov    DWORD PTR [ecx],edx
+mov    DWORD PTR [ecx+0x4],edx
+ret    0x4
+shl    al,0x4
+or     al,cl
+sub    al,0xa
+cmp    DWORD PTR [eax],0x50
+mov    DWORD PTR [eax],0x0
+mov    eax,DWORD PTR [esi+0x4]
+mov    eax,DWORD PTR [esi]
+movzx  eax,BYTE PTR [esi+0xc]
+mov    ecx,DWORD PTR [eax]
+mov    eax,ecx
+jae    10290a <<kernel::vga::Writer>::write_cell+0x2a>
+mov    ecx,DWORD PTR [ecx+0x8]
+mov    ecx,0x50
+jo     10296c <<kernel::vga::Writer>::write_cell+0x8c>
+add    eax,edx
+shl    edx,1
+add    ecx,edx
+mov    WORD PTR [eax],cx
+mov    bl,BYTE PTR [esp+0x10]
+mov    DWORD PTR [ecx],0x0
+mov    DWORD PTR [ecx+0x4],0x0
+mov    BYTE PTR [ecx+0xc],bl
+pop    ebx
+shl    ax,0x8
+or     ax,cx
+test   DWORD PTR [esp+0x14],0x1
+mov    ecx,DWORD PTR [eax+0x4]
+mov    cx,ax
+mov    WORD PTR [esp+0x16],cx
+sub    ecx,0x1
+mov    DWORD PTR [eax+0x4],ecx
+movzx  eax,BYTE PTR [eax+0xc]
+mov    eax,edx
+shl    ecx,1
+add    eax,ecx
+mov    ax,WORD PTR [eax]
+test   eax,eax
+sub    eax,0x1
+inc    edx
+mov    eax,0x1
+xor    esi,esi
+mov    edx,esi
+add    edx,eax
+mov    ecx,edx
+sub    ecx,esi
+setb   cl
+setb   BYTE PTR [esp+0x3b]
+jbe    103244 <<*mut _>::add::runtime_add_nowrap::runtime+0x84>
+mov    al,0x1
+pause
+shr    eax,0x0
+xor    edx,edx
+div    esi
+div    ecx
+push   edi
+mov    edi,DWORD PTR [esp+0x30]
+mov    DWORD PTR [esp+0x14],edi
+mov    DWORD PTR [eax+0xc],edi
+pop    edi
+push   ebp
+ja     103758 <<[u8]>::align_to::<usize>+0x158>
+lea    edi,[esp+0x48]
+mov    DWORD PTR [esp],edi
+mov    esi,edx
+mov    esi,eax
+sub    ecx,edx
+cmp    eax,edx
+mov    DWORD PTR [eax],edx
+mov    ebx,DWORD PTR [esp+0x18]
+mov    ebp,DWORD PTR [esp+0x14]
+mov    DWORD PTR [eax],ebp
+mov    DWORD PTR [eax+0x4],ebx
+pop    ebp
+mov    ebx,eax
+mov    edi,edx
+mov    DWORD PTR [esp+0x5c],ebx
+mov    DWORD PTR [ecx],ebx
+mov    DWORD PTR [ecx+0x4],edi
+mov    DWORD PTR [ecx+0x8],esi
+add    edx,esi
+lea    esi,[esp+0x24]
+sub    edx,ecx
+mov    ebp,esi
+shl    ebp,0x2
+add    edx,ebp
+mov    esi,DWORD PTR [edx]
+mov    DWORD PTR [ecx],esi
+mov    esi,DWORD PTR [edx+0x4]
+mov    edx,DWORD PTR [edx+0x8]
+xor    eax,0xd800
+mov    DWORD PTR [eax],esi
+add    esi,0xc
+jge    104a07 <<u32 as core::convert::TryFrom<i32>>::try_from+0x27>
+mov    BYTE PTR [eax+0x1],0x3
+mov    BYTE PTR [eax],0x1
+test   BYTE PTR [eax+0x25],0x1
+mov    eax,DWORD PTR [ecx+0x20]
+mov    DWORD PTR [edx+0x8],esi
+mov    eax,DWORD PTR [ecx]
+mov    edx,DWORD PTR [ecx+0x4]
+add    ecx,0x8
+cmp    BYTE PTR [esp+0x14],0xff
+mov    edx,DWORD PTR [ecx]
+test   DWORD PTR [eax],0x1
+movzx  eax,WORD PTR [esp+0xa]
+mov    dl,BYTE PTR [esp+0xa]
+mov    ch,cl
+and    ch,0x1
+mov    BYTE PTR [esp+0x27],ch
+mov    ecx,DWORD PTR [esp]
+shl    ecx,0xc
+or     ecx,edx
+shl    edx,0x12
+or     eax,ecx
+movzx  eax,BYTE PTR [eax+ecx*1]
+mov    dl,0x7f
+shr    dl,cl
+mov    cl,dl
+and    al,cl
+setl   al
+shl    eax,0x6
+cmp    DWORD PTR [esp+0x28],eax
+cmp    BYTE PTR [eax+ecx*1],dl
+xor    ecx,0xffffffff
+and    eax,ecx
+movzx  edx,dl
+movzx  ecx,al
+mov    eax,DWORD PTR [eax+ecx*1]
+mov    edx,DWORD PTR [edx+esi*1]
+xor    eax,ecx
+cmp    eax,DWORD PTR [esp+0x34]
+mov    edx,DWORD PTR [eax+0x4]
+mov    DWORD PTR [ecx],edi
+mov    BYTE PTR [ecx+0x8],0x0
+mov    esi,DWORD PTR [eax]
+mov    DWORD PTR [edx],edi
+mov    DWORD PTR [esp],ebx
+call   DWORD PTR [eax+0xc]
+cmp    DWORD PTR [ecx],0xffffffff
+mov    dh,BYTE PTR [esp+0x34]
+and    dh,0x1
+mov    BYTE PTR [esp+0x1e],dh
+mov    cl,BYTE PTR [ecx+0x1]
+mov    cl,BYTE PTR [ebx+0x4]
+mov    al,BYTE PTR [eax+0x4]
+mov    cl,BYTE PTR [eax+0x4]
+mov    cl,BYTE PTR [esi+0x8]
+mov    eax,esi
+mov    BYTE PTR [ecx+0x8],dh
+mov    BYTE PTR [ecx+0x9],dl
+mov    dh,dl
+test   BYTE PTR [eax],0x1
+sete   bl
+and    bl,0x1
+mov    BYTE PTR [edx],bl
+mov    bl,al
+mov    esi,DWORD PTR [eax+0x8]
+mov    BYTE PTR [esi],bl
+mov    BYTE PTR [esp],al
+mov    al,BYTE PTR [esp]
+mov    cl,BYTE PTR [ecx*1+0x113fc4]
+mov    ecx,DWORD PTR [edi]
+mov    eax,DWORD PTR [edi+0x4]
+mov    ebx,DWORD PTR [edi+0x8]
+mov    edi,DWORD PTR [edi+0xc]
+mov    ebx,DWORD PTR [edi]
+mov    DWORD PTR [ecx+0x8],ebx
+mov    WORD PTR [esp+0x4],0x0
+mov    ax,WORD PTR [eax+0x6]
+mov    WORD PTR [ecx+0x4],0x0
+movzx  eax,BYTE PTR [esp+0x1c]
+or     ecx,DWORD PTR [esp+0x10]
+mov    ah,al
+mov    DWORD PTR [eax+0x14],ebp
+cmp    WORD PTR [eax+0xc],0x0
+mov    BYTE PTR [esp+0x5a],bl
+mov    cx,WORD PTR [eax+0xc]
+sub    dx,cx
+movzx  eax,dx
+mov    si,WORD PTR [esp+0x78]
+mov    WORD PTR [esp+0x16],si
+mov    cx,WORD PTR [ecx+0xc]
+movzx  edx,al
+test   al,al
+shr    ax,1
+movzx  eax,bl
+movzx  ebx,bl
+add    edi,ebx
+movzx  ebx,ax
+seta   al
+movzx  ecx,WORD PTR [esp+0x78]
+movzx  ecx,dx
+shl    esi,0x3
+add    eax,esi
+movzx  eax,BYTE PTR [eax]
+mov    eax,DWORD PTR [edx+0x4]
+mov    edx,DWORD PTR [edx]
+call   eax
+movzx  edx,dx
+add    ax,cx
+tzcnt  ecx,edx
+sub    edx,esi
+and    ecx,edx
+sub    ecx,eax
+shl    edx,cl
+shr    eax,cl
+shr    edx,cl
+and    esi,ecx
+shr    esi,cl
+imul   eax,edx
+shr    eax,1
+imul   eax,eax,0x1010101
+sub    eax,ecx
+mov    ecx,DWORD PTR ds:0x1143b4
+movzx  eax,BYTE PTR [esp+eax*1+0x24]
+imul   edx,DWORD PTR [esp+0x20]
+imul   eax,ecx
+mul    DWORD PTR [esp+0x2c]
+and    eax,DWORD PTR [esp+0x20]
+mov    al,cl
+setae  al
+setge  al
+cmp    edx,0x0
+mov    ax,dx
+mov    cx,si
+sub    ax,dx
+add    ecx,eax
+sub    eax,edx
+mov    esi,DWORD PTR [ecx]
+movzx  ecx,BYTE PTR [ecx+0x18]
+mov    WORD PTR [esp],ax
+mov    DWORD PTR [esp+0x28],ebp
+mov    DWORD PTR [esp],ebp
+mov    edi,eax
+mov    DWORD PTR [ecx+0x4],ebp
+cmp    eax,DWORD PTR [ecx+0x4]
+mov    ax,WORD PTR [ecx]
+cmp    ax,WORD PTR [ecx+0x2]
+mov    WORD PTR [ecx],dx
+sub    esi,eax
+mov    dl,BYTE PTR [edx]
+mov    cl,BYTE PTR [ecx+edx*1]
+xor    edi,edi
+mov    bl,dh
+mov    bl,dl
+mov    al,BYTE PTR [eax+edx*1]
+cmp    al,cl
+mov    cl,BYTE PTR [eax]
+shl    eax,cl
+or     eax,DWORD PTR [esp+0xd4]
