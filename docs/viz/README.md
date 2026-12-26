@@ -9,7 +9,8 @@ Tools that show how the OS boots: which code runs, in which order, at which addr
 | Start page: memory map, boot phases, call graph (`build_page.py`, `static/`) | done | [start-page.md](start-page.md) |
 | Recorded kernel trace (`record.py`, `timeline.py`) | done | [record-and-trace.md](record-and-trace.md) |
 | Replay in the viewer (`static/replay.js`) | done | [replay.md](replay.md) |
-| Live control of QEMU from the browser | planned | |
+| gdb RSP client for live control (`rsp.py`) | done | [rsp.md](rsp.md) |
+| Live control of QEMU from the browser (`server.py`) | planned | |
 
 ## What runs before the kernel
 

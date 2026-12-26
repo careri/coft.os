@@ -5,6 +5,7 @@ Also the cargo runner: cargo passes the built ELF path as the first argument.
 
     ./run.py path/to/kernel            # run, serial output in this terminal
     ./run.py path/to/kernel --gdb      # wait for gdb on 127.0.0.1:1234 (target remote :1234)
+    ./run.py path/to/kernel --gdb-socket /dir/gdb.sock   # same, on a Unix socket
     ./run.py path/to/kernel --trace    # log interrupts and CPU resets
     ./run.py path/to/kernel --headless # no window (serial only)
     ./run.py path/to/kernel --serial-file out.txt   # COM1 to a file instead of the terminal
@@ -31,7 +32,8 @@ GDB_ADDRESS = "tcp:127.0.0.1:1234"  # not -s, which listens on every network int
 
 
 def qemu_args(kernel: str, gdb: bool, trace: bool, headless: bool, serial_file: str | None = None,
-              exec_log: str | None = None, one_insn: bool = False, dfilter: str | None = None) -> list[str]:
+              exec_log: str | None = None, one_insn: bool = False, dfilter: str | None = None,
+              gdb_socket: str | None = None) -> list[str]:
     args = [
         QEMU,
         "-cpu", "486",
@@ -49,8 +51,15 @@ def qemu_args(kernel: str, gdb: bool, trace: bool, headless: bool, serial_file: 
         args += ["-serial", "mon:stdio"]
     else:
         args += ["-serial", "stdio"]
+    if gdb and gdb_socket:
+        raise ValueError("--gdb and --gdb-socket both start the gdb stub; use one of them")
+    if gdb_socket and "," in gdb_socket:
+        raise ValueError("the gdb socket path must not contain ',' (QEMU option separator)")
     if gdb:
         args += ["-gdb", GDB_ADDRESS, "-S"]
+    if gdb_socket:
+        # Only the owner of the socket's directory can connect: no TCP port, no clash with port 1234.
+        args += ["-gdb", f"unix:{gdb_socket},server=on,wait=off", "-S"]
     if trace and exec_log:
         raise ValueError("--trace and --exec-log both use QEMU's one log; use one of them")
     if trace:
@@ -64,7 +73,7 @@ def qemu_args(kernel: str, gdb: bool, trace: bool, headless: bool, serial_file: 
     if dfilter:
         # Log only blocks whose address is in this range, e.g. 0x100000+0x1b000.
         args += ["-dfilter", dfilter]
-    if gdb or trace:
+    if gdb or gdb_socket or trace:
         # On a triple fault, stop the CPU and keep the machine state for gdb or the monitor
         # instead of exiting.
         args += ["-no-shutdown"]
@@ -75,6 +84,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("kernel", help="path to the kernel ELF")
     parser.add_argument("--gdb", action="store_true", help="start paused, gdb stub on 127.0.0.1:1234")
+    parser.add_argument("--gdb-socket", metavar="PATH", help="start paused, gdb stub on this Unix socket")
     parser.add_argument("--trace", action="store_true", help="log interrupts and CPU resets")
     parser.add_argument("--headless", action="store_true", help="no display window")
     parser.add_argument("--serial-file", metavar="PATH", help="write COM1 to this file")
@@ -98,10 +108,14 @@ def main() -> int:
 
     if opts.trace and opts.exec_log:
         parser.error("--trace and --exec-log both use QEMU's one log; use one of them")
+    if opts.gdb and opts.gdb_socket:
+        parser.error("--gdb and --gdb-socket both start the gdb stub; use one of them")
+    if opts.gdb_socket and "," in opts.gdb_socket:
+        parser.error("the gdb socket path must not contain ','")
     if (opts.one_insn or opts.dfilter) and not opts.exec_log:
         parser.error("--one-insn and --dfilter only change the exec log; add --exec-log")
     args = qemu_args(opts.kernel, opts.gdb, opts.trace, opts.headless, opts.serial_file,
-                     opts.exec_log, opts.one_insn, opts.dfilter)
+                     opts.exec_log, opts.one_insn, opts.dfilter, opts.gdb_socket)
     print(" ".join(args), file=sys.stderr)
     sys.stderr.flush()
     # Replace this process with QEMU, so whoever started run.py (cargo, a test) owns QEMU directly
