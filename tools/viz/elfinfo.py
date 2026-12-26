@@ -18,6 +18,7 @@ Exits 0 on success, 2 if the kernel or a tool is missing or the ELF is not our k
 """
 
 import argparse
+import hashlib
 import json
 import re
 import struct
@@ -287,7 +288,8 @@ def analyse(kernel: Path) -> dict:
     return {
         # crate: the prefix of our own symbols ("kernel::..."); the binary is named after its crate.
         "kernel": {"path": display_path(kernel), "commit": repo_head(), "entry": entry,
-                   "profile": kernel.parent.name, "crate": kernel.name},
+                   "profile": kernel.parent.name, "crate": kernel.name,
+                   "sha256": hashlib.sha256(kernel.read_bytes()).hexdigest()},
         "kernel_range": {"start": by_name["__kernel_start"], "end": by_name["__kernel_end"]},
         "sections": sections,
         "symbols": [s for s in symbols if not s["name"].startswith("__kernel_")],

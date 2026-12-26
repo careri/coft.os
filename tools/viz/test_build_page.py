@@ -49,6 +49,13 @@ class Build(unittest.TestCase):
         facts = {"name": build_page.JS_SLOT}
         self.assertEqual(embedded_facts(build_page.build(facts)), facts)
 
+    def test_slot_text_inside_trace_is_left_alone(self):
+        trace = {"pcs": [], "com1": build_page.DATA_SLOT + build_page.CSS_SLOT}
+        facts = {"name": build_page.TRACE_SLOT}
+        page = build_page.build(facts, trace)
+        self.assertEqual(embedded(page, "TRACE"), trace)
+        self.assertEqual(embedded_facts(page), facts)
+
     def test_trace_is_embedded_or_null(self):
         self.assertIsNone(embedded(build_page.build(FACTS), "TRACE"))
         trace = {"pcs": [1, 2], "com1": "</script>"}
@@ -68,17 +75,30 @@ class Build(unittest.TestCase):
 
 
 class TraceMismatch(unittest.TestCase):
-    FACTS = {"kernel": {"entry": 0x100},
+    FACTS = {"kernel": {"entry": 0x100, "sha256": "aa"},
              "functions": [{"instructions": [{"address": 0x100}, {"address": 0x105}]}]}
 
+    def mismatch(self, pcs, sha="aa", **extra):
+        return build_page.trace_mismatch({"pcs": pcs, "kernel_sha256": sha, **extra}, self.FACTS)
+
     def test_matching_trace(self):
-        self.assertIsNone(build_page.trace_mismatch({"pcs": [0x100, 0x105]}, self.FACTS))
+        self.assertIsNone(self.mismatch([0x100, 0x105]))
 
     def test_unknown_pc(self):
-        self.assertIn("1 recorded PCs", build_page.trace_mismatch({"pcs": [0x100, 0x999]}, self.FACTS))
+        self.assertIn("1 recorded PCs", self.mismatch([0x100, 0x999]))
 
     def test_wrong_start(self):
-        self.assertIn("entry", build_page.trace_mismatch({"pcs": [0x105]}, self.FACTS))
+        self.assertIn("entry", self.mismatch([0x105]))
+
+    def test_other_kernel_file(self):
+        self.assertIn("SHA-256 differs", self.mismatch([0x100, 0x105], sha="bb"))
+
+    def test_no_hash(self):
+        self.assertIn("no SHA-256", self.mismatch([0x100], sha=None))
+
+    def test_no_pcs(self):
+        self.assertIn("no list", build_page.trace_mismatch({"kernel_sha256": "aa"}, self.FACTS))
+        self.assertIn("no list", build_page.trace_mismatch([], self.FACTS))
 
 
 if __name__ == "__main__":

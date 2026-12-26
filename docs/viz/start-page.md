@@ -24,7 +24,7 @@ xdg-open target/viz/boot.html
 |--------|---------|---------|
 | `kernel` | `target/i486-os/debug/kernel` | ELF to describe |
 | `--json FILE` | — | Use facts `elfinfo.py -o FILE` wrote instead of running it |
-| `--trace FILE` | `target/viz/boot.json` | The recorded boot to embed, if the file exists. A recording whose PCs are not all instructions of this kernel, or that does not start at the entry, is left out with a warning |
+| `--trace FILE` | `target/viz/boot.json` | The recorded boot to embed, if the file exists. A recording is left out with a warning if it has no PC list, if its kernel SHA-256 (copied from `meta.json` by `timeline.py`) is missing or is not the SHA-256 of this kernel file, if its PCs are not all instructions of this kernel, or if it does not start at the entry |
 | `--no-trace` | — | Start page only |
 | `-o FILE` | `target/viz/boot.html` | Output |
 

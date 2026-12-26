@@ -11,14 +11,16 @@ that opens from disk with no server and no network.
     tools/viz/build_page.py --no-trace      # start page only
     tools/viz/build_page.py KERNEL -o out.html
 
-A recording that does not match the kernel (a PC that is not one of its
-instructions) is left out with a warning: rebuild and re-record.
+A recording that does not match the kernel (another SHA-256 of the kernel
+file, or a PC that is not one of its instructions) is left out with a
+warning: re-record.
 
 Exit status: 0 written, 2 missing kernel, JSON or tool.
 """
 
 import argparse
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -47,6 +49,13 @@ def script_safe_json(facts: dict) -> str:
 
 def trace_mismatch(trace: dict, facts: dict) -> str | None:
     """Why a recording does not belong to this kernel, or None if it does."""
+    if not isinstance(trace, dict) or not isinstance(trace.get("pcs"), list):
+        return "it has no list of recorded PCs"
+    recorded, built = trace.get("kernel_sha256"), facts["kernel"].get("sha256")
+    if not recorded:
+        return "it has no SHA-256 of the kernel it recorded"
+    if recorded != built:
+        return "it was recorded from another kernel file (SHA-256 differs)"
     known = {ins["address"] for function in facts["functions"] for ins in function["instructions"]}
     unknown = sum(1 for pc in trace["pcs"] if pc not in known)
     if unknown:
@@ -61,13 +70,14 @@ def build(facts: dict, trace: dict | None = None, static: Path = STATIC) -> str:
     for slot in (CSS_SLOT, JS_SLOT, DATA_SLOT, TRACE_SLOT):
         if page.count(slot) != 1:
             raise ValueError(f"template must hold {slot} exactly once")
-    css = (static / "boot.css").read_text()
     js = "\n".join((static / name).read_text() for name in JS_FILES if (static / name).is_file())
-    # Data last: the JSON is large and must not be searched for the other slots. The trace goes
-    # in before the facts, whose names could hold the text of the trace slot.
-    page = page.replace(CSS_SLOT, css).replace(JS_SLOT, js)
-    page = page.replace(TRACE_SLOT, script_safe_json(trace) if trace is not None else "null")
-    return page.replace(DATA_SLOT, script_safe_json(facts))
+    fills = {CSS_SLOT: (static / "boot.css").read_text(), JS_SLOT: js,
+             DATA_SLOT: script_safe_json(facts),
+             TRACE_SLOT: script_safe_json(trace) if trace is not None else "null"}
+    # One pass over the template: text put into one slot (symbol names, COM1 output) is never
+    # searched for another slot.
+    pattern = re.compile("|".join(re.escape(slot) for slot in fills))
+    return pattern.sub(lambda match: fills[match.group(0)], page)
 
 
 def main() -> int:

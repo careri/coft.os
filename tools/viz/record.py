@@ -15,7 +15,8 @@ The facts from elfinfo go into the record as facts.json, so timeline.py and buil
 describe the kernel that was booted, even if it is rebuilt or moved later.
 
 Then runs timeline.py on the record (unless --no-trace), writing target/viz/boot.json, and
-build_page.py, so target/viz/boot.html replays the new recording.
+build_page.py, so target/viz/boot.html replays the new recording. With -o DIR, the record,
+boot.json and boot.html all go to DIR.
 
 Exits 0 on success, 1 if the kernel does not reach `halt_forever`, 2 if something is missing.
 """
@@ -126,10 +127,13 @@ def main() -> int:
     parser.add_argument("kernel", nargs="?", default=str(elfinfo.DEFAULT_KERNEL))
     parser.add_argument("--firmware", action="store_true", help="also count firmware per region")
     parser.add_argument("--no-trace", action="store_true", help="only record, do not run timeline.py")
-    parser.add_argument("-o", "--output", default=str(DEFAULT_RECORD), help="record directory")
+    parser.add_argument("-o", "--output", help="put the record, boot.json and boot.html here "
+                                                "(default: record in target/viz/record, the rest "
+                                                "in target/viz)")
     args = parser.parse_args()
 
-    kernel, out = Path(args.kernel), Path(args.output)
+    kernel, out = Path(args.kernel), Path(args.output or DEFAULT_RECORD)
+    pages = Path(args.output) if args.output else DEFAULT_RECORD.parent
     try:
         if not kernel.is_file():
             raise SetupError(f"no kernel at {kernel} (run cargo build)")
@@ -139,6 +143,7 @@ def main() -> int:
         (out / "facts.json").write_text(json.dumps(facts, separators=(",", ":")))
         stop = next((f["address"] for f in facts["functions"] if f["name"] == STOP_AT), None)
         meta = {"kernel": facts["kernel"]["path"], "commit": facts["kernel"]["commit"],
+                "kernel_sha256": facts["kernel"]["sha256"],
                 "qemu": qemu_version(), "dfilter": kernel_filter(facts), "breakpoint": stop}
         meta.update(record_kernel(kernel, facts, out))
         (out / "meta.json").write_text(json.dumps(meta, indent=1))
@@ -159,10 +164,12 @@ def main() -> int:
     if args.no_trace:
         return 0
     sys.stdout.flush()  # keep this output before the child scripts' output
-    traced = subprocess.run([str(HERE / "timeline.py"), str(out)])
+    trace, page = pages / "boot.json", pages / "boot.html"
+    traced = subprocess.run([str(HERE / "timeline.py"), str(out), "-o", str(trace)])
     if traced.returncode != 0:
         return traced.returncode
-    return subprocess.run([str(HERE / "build_page.py"), "--json", str(out / "facts.json")]).returncode
+    return subprocess.run([str(HERE / "build_page.py"), "--json", str(out / "facts.json"),
+                           "--trace", str(trace), "-o", str(page)]).returncode
 
 
 if __name__ == "__main__":

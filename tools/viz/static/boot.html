@@ -22,14 +22,14 @@
       <ol id="phases" class="phases"></ol>
     </section>
 
-    <section id="replay">
+    <section id="replay" tabindex="0">
       <h2>Recorded boot</h2>
       <p id="replay-none" class="muted">No recording in this page. Run <code>tools/viz/record.py</code> (add <code>--firmware</code> for the firmware counts); it rebuilds this page.</p>
       <div id="replay-body" hidden>
         <p id="replay-about" class="muted"></p>
         <div id="firmware" class="firmware"></div>
         <h3>Kernel call timeline</h3>
-        <p class="muted">x: instructions in order, loops shown once (first iteration); y: call depth. Wheel to zoom, drag to pan, click to move the cursor, double-click a call to zoom to it.</p>
+        <p class="muted">x: instructions in order, loops shown once (first iteration); y: call depth. Ctrl or Shift + wheel to zoom, drag to pan, click to move the cursor, double-click a call to zoom to it.</p>
         <div class="timeline-wrap"><canvas id="timeline"></canvas><div id="timeline-tip" class="tip" hidden></div></div>
         <div class="controls">
           <button id="go-start" title="First instruction (Home)">⏮</button>

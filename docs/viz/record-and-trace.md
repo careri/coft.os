@@ -28,7 +28,7 @@ flowchart LR
 
 | Run | QEMU options (through [`run.py`](../toolchain/run-py.md)) | Ends | Writes to `target/viz/record/` |
 |-----|-------------------------------------|------|-------------------|
-| Kernel | `--exec-log trace.log --one-insn --dfilter <__kernel_start>+<size>` | gdb breakpoint at `kernel::halt_forever`, then reads the VGA screen | `trace.log`, `com1.txt`, `vga.json` (2000 cells), `meta.json` (QEMU version, stop reason, breakpoint address), `facts.json` (elfinfo's facts about the booted kernel) |
+| Kernel | `--exec-log trace.log --one-insn --dfilter <__kernel_start>+<size>` | gdb breakpoint at `kernel::halt_forever`, then reads the VGA screen | `trace.log`, `com1.txt`, `vga.json` (2000 cells), `meta.json` (QEMU version, stop reason, breakpoint address, SHA-256 of the kernel file), `facts.json` (elfinfo's facts about the booted kernel) |
 | Firmware (`--firmware`) | `--exec-log <named pipe>`: per translation block, no filter | Same breakpoint, then reads 3 bytes at each 2 KiB step in 0xC0000–0xDFFFF | `firmware.json`: block counts per 512 bytes of PC, option ROMs (`55 AA`, size), the last firmware PC before the kernel |
 
 | Option | Meaning |
@@ -36,7 +36,7 @@ flowchart LR
 | `kernel` | Default `target/i486-os/debug/kernel` |
 | `--firmware` | Also make the firmware run |
 | `--no-trace` | Only record; do not run `timeline.py` or `build_page.py` |
-| `-o DIR` | Record directory, default `target/viz/record` |
+| `-o DIR` | Put the record, `boot.json` and `boot.html` in `DIR`. Default: the record in `target/viz/record`, the other two in `target/viz` |
 
 Exit status: 0 recorded, 1 the kernel did not reach `halt_forever` (the stop reason is printed,
 e.g. a triple fault), 2 a missing kernel or tool.
@@ -74,6 +74,7 @@ Exit status: 0 written, 1 unknown log format, 2 a missing or damaged record file
 | `spans` | `[kind, function, start, end, depth, repeat, instructions]`: kind `call`, `interrupt` (a handler entered by an interrupt or exception) or `loop`; function address (`null` for a loop); `start`..`end` indexes into `pcs` (end exclusive); depth (a loop has the depth of its function); repeat; instructions really executed, loops expanded |
 | `instructions` | Total instructions really executed |
 | `stop`, `qemu` | Why the recording ended (`breakpoint`), QEMU version |
+| `kernel_sha256` | SHA-256 of the booted kernel file, from `meta.json`; `build_page.py` leaves the recording out if the kernel differs |
 | `com1` | Serial output |
 | `vga` | 2000 cells (character + attribute << 8) of the final screen |
 | `firmware` | With `--firmware`: `[{name, start, end, tbs}]` by address |

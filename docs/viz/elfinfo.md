@@ -14,7 +14,7 @@ Exit status 0 on success, 2 if the kernel or a tool is missing, or the ELF has n
 
 | Key | Content | From |
 |-----|---------|------|
-| `kernel` | Path (relative to the repository, else only the file name: the JSON goes into an HTML page), the repository HEAD with `-dirty` if the work tree has changes (the ELF does not record the commit it was built from), entry point, build profile, crate name (the prefix of our own symbols, from the file name) | `readelf -h`, `git` |
+| `kernel` | Path (relative to the repository, else only the file name: the JSON goes into an HTML page), the repository HEAD with `-dirty` if the work tree has changes (the ELF does not record the commit it was built from), entry point, build profile, crate name (the prefix of our own symbols, from the file name), SHA-256 of the kernel file (`build_page.py` checks a recording against it) | `readelf -h`, `git` |
 | `kernel_range` | `__kernel_start`, `__kernel_end`: everything in between is kernel code or data | `nm` |
 | `sections` | Allocated sections: name, VMA (linked address), LMA (load address), size, flags. Equal until step 9 moves the kernel to the higher half | `readelf -SW`, `readelf -lW` |
 | `symbols` | Functions and data with address, size and kind (`function`, `rodata`, `data`, `bss`). An assembly label without a size (`_start`) gets the distance to the next symbol | `nm -n -S --demangle` |

@@ -209,6 +209,11 @@ class RealKernel(unittest.TestCase):
                 self.assertEqual(this["address"] + this["length"], following["address"],
                                  (function["name"], this))
 
+    def test_sha256_is_of_the_kernel_file(self) -> None:
+        import hashlib
+        expected = hashlib.sha256(elfinfo.DEFAULT_KERNEL.read_bytes()).hexdigest()
+        self.assertEqual(self.info["kernel"]["sha256"], expected)
+
     def test_entry_is_start(self) -> None:
         start = next(f for f in self.info["functions"] if f["name"] == "_start")
         self.assertEqual(self.info["kernel"]["entry"], start["address"])

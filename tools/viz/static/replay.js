@@ -120,11 +120,21 @@ function initReplay() {
     ctx.font = "11px " + getComputedStyle(document.body).getPropertyValue("--mono");
     ctx.textBaseline = "middle";
     const onStack = new Set(stackAt(cursor));
+    const marked = new Set();  // depth/pixel columns that already hold a mark for narrow calls
     for (const span of spans) {
       if (span.end <= view.x0 || span.start >= view.x1) continue;
       const x = Math.max(0, xOf(span.start));
       const w = Math.min(width, xOf(span.end)) - x;
-      if (w < 0.3) continue;
+      if (w < 0.3) {
+        // Too narrow to draw: one 1 px mark per pixel column and depth, so busy areas do not look empty.
+        const column = Math.floor(x), key = span.depth * 100000 + column;
+        if (isCall(span) && !marked.has(key)) {
+          marked.add(key);
+          ctx.fillStyle = palette.lib;
+          ctx.fillRect(column, span.depth * ROW + 1, 1, ROW - 2);
+        }
+        continue;
+      }
       if (isCall(span)) {
         const fn = functionsByAddress.get(span.fn);
         ctx.fillStyle = onStack.has(span) ? palette.stack : fn && isOurs(fn) ? palette.ours : palette.lib;
@@ -181,6 +191,7 @@ function initReplay() {
   }
 
   canvas.addEventListener("wheel", (event) => {
+    if (!event.ctrlKey && !event.shiftKey) return;  // a plain wheel scrolls the page
     event.preventDefault();
     const at = indexOf(event.offsetX);
     const factor = event.deltaY > 0 ? 1.25 : 0.8;
@@ -318,8 +329,11 @@ function initReplay() {
   document.getElementById("go-out").addEventListener("click", stepOut);
   document.getElementById("go-fit").addEventListener("click", () => zoomTo(0, total));
   slider.addEventListener("input", () => setCursor(Number(slider.value)));
-  document.addEventListener("keydown", (event) => {
-    if (event.target.tagName === "INPUT" && event.target.type !== "range") return;
+  // Keys only while the focus is in the replay section, so the page keeps Space, Home and arrows.
+  const section = document.getElementById("replay");
+  section.addEventListener("keydown", (event) => {
+    const tag = event.target.tagName;
+    if (tag === "SELECT" || (tag === "INPUT" && event.target.type !== "range")) return;
     const keys = {
       ArrowRight: () => (event.shiftKey ? nextCall() : setCursor(cursor + 1)),
       ArrowLeft: () => setCursor(cursor - 1),

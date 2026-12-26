@@ -321,7 +321,16 @@ function markInstruction(address, scroll = true) {
   const row = shownRows.get(address);
   if (!row) return;
   row.classList.add("here");
-  if (scroll) row.scrollIntoView({block: "nearest"});
+  if (scroll) scrollPanelTo(row);
+}
+
+// Scroll only the panel, never the window: scrollIntoView would also move the page, which in the
+// one-column layout takes the replay's timeline off screen on every step.
+function scrollPanelTo(row) {
+  const panel = document.getElementById("disasm");
+  const top = row.offsetTop - panel.offsetTop, bottom = top + row.offsetHeight;
+  if (top < panel.scrollTop) panel.scrollTop = top;
+  else if (bottom > panel.scrollTop + panel.clientHeight) panel.scrollTop = bottom - panel.clientHeight;
 }
 
 function showFunction(address, {reveal: doReveal = false, highlight = null} = {}) {

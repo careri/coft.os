@@ -370,6 +370,7 @@ def build(record: Path, facts: dict) -> dict:
     with open(record / "trace.log", errors="replace") as log:
         trace = analyse_trace(without_last(parse_exec_log(log), meta.get("breakpoint")), facts)
     trace["stop"] = meta["stop"]
+    trace["kernel_sha256"] = meta.get("kernel_sha256")  # build_page.py checks it against the kernel
     trace["qemu"] = meta["qemu"]
     trace["com1"] = (record / "com1.txt").read_text(errors="replace").replace("\r\n", "\n")
     trace["vga"] = json.loads((record / "vga.json").read_text())
