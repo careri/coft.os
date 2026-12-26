@@ -13,7 +13,7 @@ sequenceDiagram
     participant S as _start (asm)
     participant K as kmain (Rust)
     BIOS->>L: machine reset, BIOS initialised
-    L->>L: search the first 8 KiB of the file for 0x1BADB002
+    L->>L: search the first 8 KiB of the kernel ELF file for 0x1BADB002
     L->>L: load the ELF segments at their physical addresses (1 MiB), zero .bss
     L->>L: build the Multiboot info (memory map) in low memory
     L->>S: jump to the ELF entry point<br/>32-bit protected mode, paging off, interrupts off<br/>EAX = 0x2BADB002, EBX = info address
@@ -26,6 +26,16 @@ sequenceDiagram
 
 Twelve bytes in the `.multiboot` section, which [`linker.ld`](linker-script.md) places first
 (file offset 0x1000, well inside the first 8 KiB).
+
+The loader searches the **kernel ELF file** given to QEMU's `-kernel` (with `cargo run`,
+`target/i486-os/debug/kernel`, passed on by [`run.py`](../toolchain/run-py.md)). It reads the raw
+bytes of that file on the host, before anything is in guest memory, so "the first 8 KiB" means file
+offsets 0–8191, ELF headers included. `0x1BADB002` is a magic number, not an address.
+
+| Who searches | What |
+|--------------|------|
+| QEMU's Multiboot loader | The file's first 8 KiB, on 4-byte boundaries, at boot |
+| [`tools/check_elf.py`](../toolchain/check-elf.md) | The same file, before every boot, so a missing header fails early |
 
 | Field | Value | Meaning |
 |-------|-------|---------|
