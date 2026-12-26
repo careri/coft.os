@@ -4,6 +4,9 @@ Serves the start page with a "Live QEMU" section whose buttons drive a real QEMU
 Pause, Step, Reset, Stop. After every stop the page shows the registers, the linear PC and where
 it is (a kernel function, or a memory region such as the BIOS), the top of the stack, the VGA
 screen and COM1. The disassembly, the call tree and the kernel map follow the PC, as in the replay.
+While paused, an instruction details box open on the PC row shows the values of the registers the
+instruction uses ([start-page.md](start-page.md#instruction-details)). The page is rebuilt when the
+kernel or the recording changes, not when `static/` changes: restart the server after editing it.
 
 ```sh
 cargo build

@@ -11,6 +11,7 @@ Tools that show how the OS boots: which code runs, in which order, at which addr
 | Replay in the viewer (`static/replay.js`) | done | [replay.md](replay.md) |
 | gdb RSP client for live control (`rsp.py`) | done | [rsp.md](rsp.md) |
 | Live control of QEMU from the browser (`server.py`, `static/live.js`): Start, Run, Pause, Step, Reset, Stop | done | [server.md](server.md) |
+| Instruction details: a box under a clicked disassembly row (`static/isa.json`, `static/isa.js`) | done | [isa.md](isa.md), [start-page.md](start-page.md#instruction-details) |
 | Step over/out, Run to, Animate, halt detection | planned | |
 
 ## What runs before the kernel

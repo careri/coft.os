@@ -14,12 +14,13 @@ xdg-open target/viz/boot.html
 | File | What |
 |------|------|
 | [`tools/viz/build_page.py`](../../tools/viz/build_page.py) | Runs [elfinfo](elfinfo.md) (or reads its JSON with `--json`), puts CSS, JS and facts into the template |
-| [`tools/viz/static/boot.html`](../../tools/viz/static/boot.html) | Template with five slots: `/*BOOT_CSS*/`, `/*BOOT_JS*/` (`boot.js`, `replay.js`, `live.js`), `/*ELFINFO*/null`, `/*TRACE*/null`, `/*LIVE*/false` (true only when [server.py](server.md) serves the page). Filled in one pass |
+| [`tools/viz/static/boot.html`](../../tools/viz/static/boot.html) | Template with six slots: `/*BOOT_CSS*/`, `/*BOOT_JS*/` (`isa.js`, `boot.js`, `replay.js`, `live.js`), `/*ELFINFO*/null`, `/*TRACE*/null`, `/*LIVE*/false` (true only when [server.py](server.md) serves the page), `/*ISA*/null` (`isa.json`). Filled in one pass |
 | [`tools/viz/static/boot.css`](../../tools/viz/static/boot.css) | Styles; light and dark follow the system setting |
 | [`tools/viz/static/boot.js`](../../tools/viz/static/boot.js) | Draws the page from `FACTS` |
+| [`tools/viz/static/isa.json`](../../tools/viz/static/isa.json), [`isa.js`](../../tools/viz/static/isa.js) | The instruction details box: tables and the code that reads an instruction with them; see [isa.md](isa.md) |
 | [`tools/viz/static/replay.js`](../../tools/viz/static/replay.js) | The recorded boot from `TRACE`, if there is one: see [replay.md](replay.md) |
 | [`tools/viz/static/live.js`](../../tools/viz/static/live.js) | The live QEMU section, only when `LIVE`: see [server.md](server.md) |
-| [`tools/viz/test_build_page.py`](../../tools/viz/test_build_page.py) | Unit tests: slots filled, facts and trace round-trip, `</script>` in a name is harmless, a recording of another kernel is refused |
+| [`tools/viz/test_build_page.py`](../../tools/viz/test_build_page.py) | Unit tests: slots filled, facts and trace round-trip, `</script>` in a name is harmless, a recording of another kernel is refused, the instruction tables are embedded |
 
 | Option | Default | Meaning |
 |--------|---------|---------|
@@ -39,7 +40,27 @@ Exit status: 0 written, 2 missing kernel, JSON or binutils tool.
 | Physical addresses | Fixed PC regions plus the kernel image; not to scale | — |
 | Kernel image | Sections to scale from `__kernel_start` to `__kernel_end`, alignment padding hatched; the decoded Multiboot header | A section lists its symbols with sizes |
 | Call graph | Tree from `_start`: direct calls and tail jumps from the static disassembly; indirect calls marked | Toggle, expand/collapse all, search, hide library-only branches |
-| Disassembly (right) | Instructions of the chosen function, its callers | Call and jump targets open that function |
+| Disassembly (right) | Instructions of the chosen function, its callers | Call and jump targets open that function; a click on a row's address or background (or Enter on the address) opens the instruction details below it |
+
+## Instruction details
+
+A click on a row opens a box under it; a second click, or a click on another row, closes or moves
+it. One box at a time.
+
+| Part | Content |
+|------|---------|
+| Title | Mnemonic and full name, what the instruction does in one sentence; the prefix (`rep`, `lock`); a note for common tricks (`xor eax, eax`, `test eax, eax`, `lea` as arithmetic) and 486 differences (`tzcnt`, `pause`, `ud2`) |
+| This instruction | The sentence with this row's operands put in: "Copies EAX into the 4 bytes at ESP + 0x8" |
+| Address | Function + offset and section; what the address is (the linear address of the first byte); the physical address, computed as address − VMA + LMA of the section; the length and the next address in memory (marked "not the next one that runs" after `jmp`, `ret`, `hlt`) |
+| Machine code | The instruction's bytes, sliced from the section's `bytes` ([elfinfo](elfinfo.md)) |
+| Operands | Each operand: register (role, size), memory (size, segment, address formula, "a slot on the stack"), constant (in decimal), target. Then the ones the text does not show: ESP and the stack slot for `push`/`call`/`ret`, EDX:EAX for `mul`/`div`, ECX/EDI/ES for `rep stos` |
+| Flags | The condition of a `jcc`/`setcc` in words, marked signed or unsigned; flags read and set |
+| Control flow | For `call`, `ret`, `jmp`, branches, `hlt`: where it goes; the return address a `call` pushes |
+| Before this instruction runs | Live view only, while QEMU is paused and the row is the PC: the registers it uses, the computed memory address (with the segment base), whether a conditional jump is taken, where a `ret` returns |
+
+Follow mode: a box opened on the PC row (the replay cursor, or the live CPU) moves with the PC,
+also into other functions. A box opened on another row stays until the panel shows another
+function.
 
 ## Choices
 
