@@ -10,11 +10,13 @@ kernel or the recording changes, not when `static/` changes: restart the server 
 
 ```sh
 cargo build
-tools/viz/server.py                 # prints http://127.0.0.1:8486/?token=…   (--port N, 0 = any free port)
+tools/viz/server.py                 # prints http://127.0.0.1:8486/   (--port N, 0 = any free port)
+tools/viz/server.py --token         # prints http://127.0.0.1:8486/?token=…
 ```
 
-Open the printed URL: it sets a cookie and goes to `/`. The token is new at each start, so open the
-new URL after a restart. Ctrl+C or SIGTERM stops QEMU and the server; `kill -9` of the server leaves
+The token is off by default during development: then any local user can drive QEMU. With
+`--token`, open the printed URL: it sets a cookie and goes to `/`. The token is new at each start,
+so open the new URL after a restart. Ctrl+C or SIGTERM stops QEMU and the server; `kill -9` of the server leaves
 QEMU running (stop it by hand). The same page opened from disk (`target/viz/boot.html`)
 has no live section.
 
@@ -29,13 +31,13 @@ flowchart LR
 
 | Request | Answer |
 |---------|--------|
-| `GET /?token=…` | With the right token: sets the cookie `os-viz-<port>` (HttpOnly, SameSite=Strict) and redirects to `/` (303); a wrong token: 403 |
+| `GET /?token=…` | Only with `--token`. With the right token: sets the cookie `os-viz-<port>` (HttpOnly, SameSite=Strict) and redirects to `/` (303); a wrong token: 403 |
 | `GET /` | The page, built like `build_page.py` does (kernel facts, `target/viz/boot.json` if it matches the kernel) with `LIVE = true`. Rebuilt when the kernel file or the trace file changes; 503 if the kernel cannot be read (cargo still writing it) |
 | `GET /api/state` | The current state (below) |
 | `GET /api/events` | Server-Sent Events: the current state at once, then the state after every change; a comment line every 15 s. The browser's `EventSource` reconnects by itself |
 | `POST /api/control` | `{"action": "start" \| "run" \| "pause" \| "step" \| "step_over" \| "reset" \| "stop"}`, or `{"action": "run_to", "address": N}` (N a number, the linear address) → `{"ok": true, "state": …}`; 409 with `{"error"}` if the action does not fit the state; 500 if QEMU or the gdb stub fails |
 
-Every request except the token URL needs the cookie (else 403). A refused request closes the
+With `--token`, every request except the token URL needs the cookie (else 403). A refused request closes the
 connection, so an unread body is never read as the next request.
 
 | State key | Content |
@@ -78,7 +80,7 @@ The server listens on 127.0.0.1 only, but any web page in the browser can send r
 
 | Check | Stops |
 |-------|-------|
-| A random token in the printed URL, then a cookie on every request (else 403) | Other local users: 127.0.0.1 has no user check, so without it anyone on the machine could drive QEMU and read its state |
+| With `--token` (off by default for now): a random token in the printed URL, then a cookie on every request (else 403) | Other local users: 127.0.0.1 has no user check, so without it anyone on the machine could drive QEMU and read its state |
 | `Host` must be `127.0.0.1:<port>` or `localhost:<port>` (else 403) | DNS rebinding: a site whose name resolves to 127.0.0.1 sends its own name as Host |
 | `POST` must be `Content-Type: application/json` (else 415) | Cross-site forms: a plain form cannot send that type without a CORS preflight, which this server never answers |
 | `Origin`, if sent, must be this server (else 403) | Requests from other pages' scripts |
@@ -92,12 +94,12 @@ actions exist in the API).
 
 ## Tests
 
-`tools/viz/test_server.py` (34 tests, no QEMU): `info registers` and `xp` parsing; the `Live`
+`tools/viz/test_server.py` (35 tests, no QEMU): `info registers` and `xp` parsing; the `Live`
 state machine with a fake session and gdb stub (start at the reset vector, refused actions, step,
 run + pause, a step that does not end, reset and stop, a lost connection, any failure in Start,
 the kernel hash, listeners); temporary breakpoints (Step over a call and anything else, no
 instruction map, Run to, Run to the PC, a bad address, Pause and Stop remove them); the page cache rebuilding on a new trace; the HTTP checks on a real
-server on a free port (token, token URL, other Host, form POST, refused POST closes the
+server on a free port (token, token URL, no-token mode, other Host, form POST, refused POST closes the
 connection, bad JSON, other Origin, 409, 503, SSE, `run_to` with its address).
 
 Checked with QEMU 10.2.1 and the debug kernel: Start gives PC 0xFFFFFFF0; two steps give 0xFE05B

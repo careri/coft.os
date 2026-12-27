@@ -408,6 +408,12 @@ class Http(unittest.TestCase):
         self.assertEqual(status, 403)
         self.assertEqual(self.live.state["status"], "stopped")
 
+    def test_no_token_mode(self):
+        self.httpd.RequestHandlerClass = server.make_handler(self.live, self.pages, self.closing, None)
+        self.assertEqual(self.request("GET", "/", cookie=False)[0], 200)
+        self.assertEqual(self.request("GET", "/api/state", cookie=False)[0], 200)
+        self.assertEqual(self.request("GET", "/", headers={"Host": "evil.example"}, cookie=False)[0], 403)
+
     def test_token_url_sets_the_cookie(self):
         connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
         connection.request("GET", f"/?token={TOKEN}")

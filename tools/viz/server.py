@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Live boot visualiser: the start page, served with controls that drive a real QEMU.
 
-    tools/viz/server.py [kernel] [--port 8486]      then open the URL it prints
+    tools/viz/server.py [kernel] [--port 8486] [--token]      then open the URL it prints
 
 Start launches QEMU paused at the reset vector (run.py --headless --gdb-socket, through
 qemu_session.py); Run, Pause, Step, Step over, Run to, Reset and Stop drive it through the gdb
@@ -16,8 +16,9 @@ over Server-Sent Events.
     POST /api/control  {"action": "start" | "run" | "pause" | "step" | "step_over" | "reset" | "stop"}
                        {"action": "run_to", "address": N}   N: linear address, a number
 
-Only 127.0.0.1. The printed URL holds a random token made at start: opening it sets a cookie,
-and every request without that cookie is refused (other local users can reach 127.0.0.1 too).
+Only 127.0.0.1. With --token (off by default during development) the printed URL holds a random
+token made at start: opening it sets a cookie, and every request without that cookie is refused
+(other local users can reach 127.0.0.1 too). Without it, anyone on this machine can drive QEMU.
 Requests whose Host header is not this server's are refused (a web page elsewhere cannot reach it
 through DNS rebinding), a POST must be application/json (a plain cross-site form cannot send that)
 and must not come from another Origin; no CORS headers.
@@ -363,7 +364,8 @@ class PageCache:
             return self.page
 
 
-def make_handler(live: Live, pages: PageCache, closing: threading.Event, token: str):
+def make_handler(live: Live, pages: PageCache, closing: threading.Event, token: str | None):
+    """`token` None: no token check (development)."""
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
         server_version = "os-viz"
@@ -387,6 +389,8 @@ def make_handler(live: Live, pages: PageCache, closing: threading.Event, token: 
 
         def check_token(self) -> bool:
             """The token cookie must be there: other local users can connect to 127.0.0.1 too."""
+            if token is None:
+                return True
             try:
                 cookie = SimpleCookie(self.headers.get("Cookie", "")).get(self.cookie_name())
             except CookieError:
@@ -398,6 +402,8 @@ def make_handler(live: Live, pages: PageCache, closing: threading.Event, token: 
 
         def login(self) -> bool:
             """`GET /?token=…`: with the right token, set the cookie and go to `/`. True if answered."""
+            if token is None:
+                return False
             url = urlsplit(self.path)
             given = parse_qs(url.query).get("token", [""])[0]
             if url.path != "/" or not given:
@@ -518,6 +524,8 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("kernel", nargs="?", default=str(elfinfo.DEFAULT_KERNEL))
     parser.add_argument("--port", type=int, default=DEFAULT_PORT, help="0: any free port")
+    parser.add_argument("--token", action="store_true",
+                        help="require the random token in the URL (off by default during development)")
     parser.add_argument("--trace", default=str(build_page.DEFAULT_TRACE), help="recorded boot to include")
     args = parser.parse_args()
 
@@ -527,7 +535,7 @@ def main() -> int:
         return 2
     live = Live(kernel)
     closing = threading.Event()
-    token = secrets.token_urlsafe(16)
+    token = secrets.token_urlsafe(16) if args.token else None
     try:
         server = ThreadingHTTPServer(("127.0.0.1", args.port),
                                      make_handler(live, PageCache(kernel, Path(args.trace)), closing, token))
@@ -539,8 +547,9 @@ def main() -> int:
     def on_sigterm(signum, frame):
         raise KeyboardInterrupt
     signal.signal(signal.SIGTERM, on_sigterm)
-    print(f"http://127.0.0.1:{server.server_address[1]}/?token={token}  (Ctrl+C stops QEMU and the server)",
-          flush=True)
+    url = f"http://127.0.0.1:{server.server_address[1]}/" + (f"?token={token}" if token else "")
+    note = "" if token else ", no token: any local user can use it"
+    print(f"{url}  (Ctrl+C stops QEMU and the server{note})", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
