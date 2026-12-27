@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Unit tests for server.py: monitor parsing, the Live state machine with a fake QEMU and gdb
-stub (temporary breakpoints for Step over, Step out and Run to; Animate), the page cache, and the HTTP checks (token, Host, Content-Type, Origin, SSE). No QEMU needed."""
+stub (temporary breakpoints for Step over, Step out and Run to; Animate; halt detection), the page cache, and the HTTP checks (token, Host, Content-Type, Origin, SSE). No QEMU needed."""
 
 import hashlib
 import http.client
@@ -100,6 +100,7 @@ class FakeGdb:
         return rsp.StopReply("T", 2)
 
     def interrupt(self):
+        self.calls.append("interrupt")
         self.stopped.set()
 
     def read_memory(self, address, length):
@@ -501,6 +502,74 @@ class Animate(unittest.TestCase):
         live, _, _ = self.animating(step_signal=11)
         wait_for(live, "paused")
         self.assertIn("signal 11", live.state["note"])
+
+
+class HaltDetection(unittest.TestCase):
+    def setUp(self):
+        original = server.HALT_POLL
+        server.HALT_POLL = 0.05
+        self.addCleanup(setattr, server, "HALT_POLL", original)
+
+    def running(self, steps=0, **gdb_options):
+        live, _, gdbs = fake_live(**gdb_options)
+        self.addCleanup(live.shutdown)
+        live.control("start")
+        for _ in range(steps):
+            live.control("step")
+        live.control("run")
+        return live, gdbs[0]
+
+    def test_not_halted_continues(self):
+        live, gdb = self.running()
+        time.sleep(0.3)
+        self.assertEqual(live.state["status"], "running")
+        self.assertGreaterEqual(gdb.calls.count("cont"), 3)  # Run, then after each check
+        self.assertEqual(live.control("pause")["status"], "running")
+        wait_for(live, "paused")
+        self.assertIsNone(live.state["note"])
+
+    def test_halted_pauses_with_the_function(self):
+        live, _ = self.running(halt_at=0xFFF0)
+        wait_for(live, "paused")
+        self.assertEqual(live.state["note"], "halted in f")
+        self.assertTrue(live.state["halted"])
+
+    def test_halted_outside_a_function(self):
+        live, _ = self.running(steps=1, halt_at=0xFFF0)  # 0xFFFFFFF1: inside the call's bytes
+        wait_for(live, "paused")
+        self.assertEqual(live.state["note"], "halted at 0xfffffff1")
+
+    def test_a_step_that_does_not_end_on_hlt(self):
+        live, _, _ = fake_live(step_hangs=True, halt_at=0xFFF0)
+        self.addCleanup(live.shutdown)
+        live.control("start")
+        live.control("step")
+        wait_for(live, "paused")
+        self.assertEqual(live.state["note"], "halted in f")
+
+    def test_pause_during_a_check_sends_no_second_interrupt(self):
+        server.HALT_POLL = 60
+        live, gdb = self.running()
+        with live.control_lock:  # as the waiter does when a check is due
+            gdb.interrupt()
+            live.polling = True
+            live._pause()
+        wait_for(live, "paused")
+        self.assertEqual(gdb.calls.count("interrupt"), 1)
+        self.assertEqual(gdb.calls.count("cont"), 1)  # only Run: the check did not continue
+        self.assertFalse(live.polling or live.pause_requested)
+
+    def test_breakpoint_reached_during_a_check_stops(self):
+        server.HALT_POLL = 60
+        live, gdb = self.running()
+        with live.control_lock:
+            live.temporary.add(0xFFFFFFF0)  # the PC: as if Run to's breakpoint was hit
+            gdb.interrupt()
+            live.polling = True
+        wait_for(live, "paused")
+        self.assertIsNone(live.state["note"])
+        self.assertEqual(gdb.calls.count("cont"), 1)
+        self.assertEqual(live.temporary, set())
 
 
 class PageCacheTests(unittest.TestCase):

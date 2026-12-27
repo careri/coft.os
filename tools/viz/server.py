@@ -57,6 +57,7 @@ from qemu_session import QemuSession, SessionError, SetupError  # noqa: E402
 DEFAULT_PORT = 8486
 STEP_TIMEOUT = 2      # seconds; a step on hlt with interrupts off never ends
 POLL = 0.5            # seconds between checks while the target runs
+HALT_POLL = 1.0       # seconds between halt checks (pause, `info registers`, continue) while running
 KEEPALIVE = 15        # seconds between SSE comments, so a dead page is noticed
 MAX_BODY = 1024
 VGA_BUFFER, VGA_CELLS = 0xB8000, 80 * 25
@@ -159,6 +160,8 @@ class Live:
         self.rate = RATE_DEFAULT            # Animate: steps per second
         self.wake = threading.Event()       # wakes the animate thread early (rate, Pause, Stop)
         self.animation = 0                  # +1 on each Animate and Pause; old threads then quit
+        self.polling = False                # the waiter paused the target to look for HLT=1
+        self.pause_requested = False        # Pause was pressed while running
 
     # -------------------------------------------------------------------------------- listeners
 
@@ -374,7 +377,11 @@ class Live:
             self.publish({**self.state, "status": "paused", "note": None})
             self.wake.set()
             return
-        self.gdb.interrupt()  # the waiter reads the stop reply and publishes the paused state
+        # The waiter reads the stop reply and publishes the paused state. During a halt check the
+        # target is stopping already: a second 0x03 is not needed, the flag tells the waiter.
+        if not self.polling:
+            self.gdb.interrupt()
+        self.pause_requested = True
 
     def _step(self) -> None:
         self._require("paused")
@@ -412,17 +419,30 @@ class Live:
 
     def _running(self, note: str | None = None) -> None:
         state = {**self.state, "status": "running", "note": note}
+        self.polling = self.pause_requested = False
         self.publish(state)
         threading.Thread(target=self._wait, args=(self.generation, self.gdb), daemon=True).start()
 
     def _wait(self, generation: int, gdb: rsp.RspClient) -> None:
-        """Waits for the stop reply of a running target, then publishes the paused state."""
+        """Waits for the stop reply of a running target, then publishes the paused state. Every
+        HALT_POLL seconds it pauses the target, and continues it unless the CPU is halted."""
+        check_at = time.monotonic() + HALT_POLL
         while True:
             try:
-                stop = gdb.wait_stop(timeout=POLL)
+                stop = gdb.wait_stop(timeout=max(0.01, min(POLL, check_at - time.monotonic())))
             except rsp.RspTimeout:
                 if generation != self.generation:
                     return
+                if time.monotonic() >= check_at:
+                    with self.control_lock:
+                        if (generation == self.generation and not self.polling
+                                and not self.pause_requested):
+                            try:
+                                gdb.interrupt()
+                            except rsp.RspError:
+                                pass  # wait_stop then reports the broken connection
+                            self.polling = True
+                    check_at = time.monotonic() + HALT_POLL
                 continue
             except rsp.RspError as error:
                 with self.control_lock:
@@ -430,12 +450,29 @@ class Live:
                         self._lost(str(error))
                 return
             with self.control_lock:
-                if generation == self.generation:
-                    try:
-                        self._remove_temporary()
-                        self._snapshot("paused", stop.name)
-                    except rsp.RspError as error:
-                        self._lost(str(error))
+                if generation != self.generation:
+                    return
+                try:
+                    note = None
+                    if self.polling and not self.pause_requested:
+                        info = parse_info_registers(gdb.monitor("info registers"))
+                        pc = (info["segments"]["cs"]["base"] + gdb.registers()["eip"]) & 0xFFFFFFFF
+                        if not info["halted"] and pc not in self.temporary:
+                            # Not halted, no breakpoint reached meanwhile: invisible to the guest.
+                            self.polling = False
+                            gdb.cont()
+                            check_at = time.monotonic() + HALT_POLL
+                            continue
+                        if info["halted"]:
+                            function = self.code.function_of.get(pc)
+                            note = f"halted in {function['name']}" if function else f"halted at {pc:#x}"
+                    self.polling = self.pause_requested = False
+                    self._remove_temporary()
+                    self._snapshot("paused", stop.name)
+                    if note:
+                        self.publish({**self.state, "note": note})
+                except rsp.RspError as error:
+                    self._lost(str(error))
             return
 
     def _lost(self, why: str) -> None:
