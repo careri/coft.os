@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Unit tests for server.py: monitor parsing, the Live state machine with a fake QEMU and gdb
-stub (temporary breakpoints for Step over and Run to), the page cache, and the HTTP checks (token, Host, Content-Type, Origin, SSE). No QEMU needed."""
+stub (temporary breakpoints for Step over, Step out and Run to), the page cache, and the HTTP checks (token, Host, Content-Type, Origin, SSE). No QEMU needed."""
 
 import hashlib
 import http.client
@@ -57,12 +57,14 @@ class FakeGdb:
         self.eip = 0xFFF0
         self.breakpoints = set()
         self.calls = []
+        self.esp = 0
+        self.memory = {}  # address -> 4-byte value, for read_memory
 
     def stop_reason(self):
         return rsp.StopReply("T", 5)
 
     def registers(self):
-        return {name: 0 for name in rsp.REGISTERS} | {"eip": self.eip}
+        return {name: 0 for name in rsp.REGISTERS} | {"eip": self.eip, "esp": self.esp}
 
     def monitor(self, command):
         if command == "info registers":
@@ -95,6 +97,10 @@ class FakeGdb:
 
     def interrupt(self):
         self.stopped.set()
+
+    def read_memory(self, address, length):
+        self.calls.append(("m", address))
+        return self.memory.get(address, 0).to_bytes(4, "little")[:length]
 
     def insert_breakpoint(self, address):
         self.calls.append(("Z0", address))
@@ -129,6 +135,11 @@ class FakeSession:
 FACTS = {"functions": [{"name": "f", "address": 0xFFFFFFF0, "instructions": [
     {"address": 0xFFFFFFF0, "text": "call   ffffff00 <g>", "kind": "call", "length": 5},
     {"address": 0xFFFFFFF5, "text": "nop", "kind": "other", "length": 1},
+]}, {"name": "g", "address": 0xFFFFFF00, "instructions": [
+    {"address": 0xFFFFFF00, "text": "push   esi", "kind": "other", "length": 1},
+    {"address": 0xFFFFFF01, "text": "nop", "kind": "other", "length": 1},
+    {"address": 0xFFFFFF02, "text": "mov    esp,0x1000", "kind": "other", "length": 1},
+    {"address": 0xFFFFFF03, "text": "ret", "kind": "ret", "length": 1},
 ]}], "kernel_range": {"start": 0xFFFFFFF0, "end": 0xFFFFFFF8}}
 
 
@@ -361,6 +372,48 @@ class FactsCacheTests(unittest.TestCase):
                 self.assertEqual(facts.get(), {"run": 2})
             finally:
                 server.elfinfo.analyse = original
+
+
+class StepOut(unittest.TestCase):
+    def paused_in_g(self, at=0xFF00, return_address=0xFFFFFFF5):
+        """Paused at g + (at - 0xFF00) + 1 (one step from `at`), ESP 0x1000, the slot one push up."""
+        live, _, gdbs = fake_live()
+        live.control("start")
+        gdb = gdbs[0]
+        gdb.eip, gdb.esp = at, 0x1000
+        gdb.memory[0x1004] = return_address
+        live.control("step")
+        gdb.calls.clear()
+        return live, gdb
+
+    def test_runs_to_the_return_address(self):
+        live, gdb = self.paused_in_g()
+        self.assertEqual(live.state["pc"], 0xFFFFFF01)  # after `push esi`: the slot is at ESP + 4
+        state = live.control("step_out")
+        self.assertIn("stepping out of g", state["note"])
+        wait_for(live, "paused")
+        self.assertEqual(gdb.calls, [("m", 0x1004), ("Z0", 0xFFFFFFF5), "cont", ("z0", 0xFFFFFFF5)])
+        self.assertEqual(live.state["pc"], 0xFFFFFFF5)
+
+    def test_value_that_is_not_after_a_call_is_refused(self):
+        live, gdb = self.paused_in_g(return_address=0x7C00)
+        with self.assertRaisesRegex(server.ControlError, "not right after a call"):
+            live.control("step_out")
+        self.assertEqual(gdb.breakpoints, set())
+        self.assertEqual(live.state["status"], "paused")
+
+    def test_unknown_depth_is_refused(self):
+        live, gdb = self.paused_in_g(at=0xFF02)  # past `mov esp, 0x1000`
+        with self.assertRaisesRegex(server.ControlError, "sets ESP"):
+            live.control("step_out")
+        self.assertEqual(gdb.calls, [])
+
+    def test_outside_the_kernel_is_refused(self):
+        live, _, _ = fake_live()
+        live.control("start")
+        live.control("step")  # 0xFFFFFFF1: inside the call's bytes, not an instruction start
+        with self.assertRaisesRegex(server.ControlError, "only inside a kernel function"):
+            live.control("step_out")
 
 
 class PageCacheTests(unittest.TestCase):

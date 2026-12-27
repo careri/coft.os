@@ -35,7 +35,7 @@ flowchart LR
 | `GET /` | The page, built like `build_page.py` does (kernel facts, `target/viz/boot.json` if it matches the kernel) with `LIVE = true`. Rebuilt when the kernel file or the trace file changes; 503 if the kernel cannot be read (cargo still writing it) |
 | `GET /api/state` | The current state (below) |
 | `GET /api/events` | Server-Sent Events: the current state at once, then the state after every change; a comment line every 15 s. The browser's `EventSource` reconnects by itself |
-| `POST /api/control` | `{"action": "start" \| "run" \| "pause" \| "step" \| "step_over" \| "reset" \| "stop"}`, or `{"action": "run_to", "address": N}` (N a number, the linear address) → `{"ok": true, "state": …}`; 409 with `{"error"}` if the action does not fit the state; 500 if QEMU or the gdb stub fails |
+| `POST /api/control` | `{"action": "start" \| "run" \| "pause" \| "step" \| "step_over" \| "step_out" \| "reset" \| "stop"}`, or `{"action": "run_to", "address": N}` (N a number, the linear address) → `{"ok": true, "state": …}`; 409 with `{"error"}` if the action does not fit the state; 500 if QEMU or the gdb stub fails |
 
 With `--token`, every request except the token URL needs the cookie (else 403). A refused request closes the
 connection, so an unread body is never read as the next request.
@@ -61,6 +61,7 @@ connection, so an unread body is never read as the next request.
 | Pause | running | the byte `0x03`; the waiter publishes the paused state |
 | Step | paused | `s`. If no stop reply comes within 2 s (a `hlt` with interrupts off never ends), the state becomes running and Pause stops it |
 | Step over | paused | On a `call` (from the instruction map: the `elfinfo.py` facts, shared with the page and redone only when the kernel file changes): a temporary breakpoint at the next instruction, then as Run. Anything else, outside the kernel, or no map: Step. A call that never returns (`halt_forever`) stays running; Pause stops it. In a recursive function the breakpoint can be hit by a deeper call first |
+| Step out | paused | Reads the return address at SS:ESP + *delta*, where *delta* is how far ESP has moved since the function's entry, from its code ([stackdelta.md](stackdelta.md)); it must be right after a `call` in the kernel. Then a temporary breakpoint there, and as Run. 409 with the reason outside a kernel function, when *delta* is unknown, or when the value is not a return address (`_start`, called by the bootloader). In a recursive function a deeper call can hit the breakpoint first |
 | Run to | paused | A temporary breakpoint at `address`, then as Run. If the PC is already there, it steps until the PC moves (at most 256 steps, for a `rep` row), so it runs to the next time that address runs. 409 if it is not a number from 0 to 0xFFFFFFFF, or if it is inside the kernel but not the start of an instruction (that breakpoint would never be hit) |
 | Reset | paused, running | Stop, then Start: `system_reset` would make QEMU exit under `-no-reboot` |
 | Stop | always | Close the connection, terminate QEMU |
@@ -90,17 +91,18 @@ The server listens on 127.0.0.1 only, but any web page in the browser can send r
 
 ## Not yet (step 7)
 
-Step out, Animate, polling `HLT` while running, and the buttons for Step over and Run to (the
+Animate, polling `HLT` while running, and the buttons for Step over, Step out and Run to (the
 actions exist in the API).
 
 ## Tests
 
-`tools/viz/test_server.py` (39 tests, no QEMU): `info registers` and `xp` parsing; the `Live`
+`tools/viz/test_server.py` (43 tests, no QEMU): `info registers` and `xp` parsing; the `Live`
 state machine with a fake session and gdb stub (start at the reset vector, refused actions, step,
 run + pause, a step that does not end, reset and stop, a lost connection, any failure in Start,
 the kernel hash, listeners); temporary breakpoints (Step over a call and anything else, no
 instruction map and its warning, Run to, Run to the PC, a `rep` row, inside an instruction, a bad
-address, Pause and Stop remove them); the facts cache; the page cache rebuilding on a new trace; the HTTP checks on a real
+address, Pause and Stop remove them); Step out (to the return address, a value not after a call,
+an unknown depth, outside the kernel); the facts cache; the page cache rebuilding on a new trace; the HTTP checks on a real
 server on a free port (token, token URL, a non-ASCII token, no-token mode, other Host, form POST, refused POST closes the
 connection, bad JSON, other Origin, 409, 503, SSE, `run_to` with its address).
 
@@ -110,4 +112,7 @@ and 0xFE062 (BIOS, real mode); Run then Pause stops in `halt_forever` with HLT=1
 stops at `_start`; Run to `kmain`, three steps, then Step over `call kernel::serial::init` stops at
 0x101650, the next row; Run to `kmain` again never gets there, Pause stops in `halt_forever` and a
 following Run does not stop at the old breakpoint. Run to 0x101641 (inside `kmain`'s first
-instruction): 409.
+instruction): 409. Step out at the entry of `kernel::vga::init` stops at 0x101655 in `kmain`, ESP
+4 higher; six steps into `vga::init` (inside `SpinLock::lock`), Step out stops at 0x102E91 in
+`vga::init`, another at 0x101655; Step out in `_start` is refused (the value at ESP, 0x8151, is not
+after a call).

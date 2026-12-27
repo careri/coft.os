@@ -4,16 +4,17 @@
     tools/viz/server.py [kernel] [--port 8486] [--token]      then open the URL it prints
 
 Start launches QEMU paused at the reset vector (run.py --headless --gdb-socket, through
-qemu_session.py); Run, Pause, Step, Step over, Run to, Reset and Stop drive it through the gdb
-Remote Serial Protocol (rsp.py). Step over and Run to continue to a temporary breakpoint, which is
-removed at the next stop. On each stop the server reads the registers, the CS base and HLT flag
+qemu_session.py); Run, Pause, Step, Step over, Step out, Run to, Reset and Stop drive it through
+the gdb Remote Serial Protocol (rsp.py). Step over, Step out and Run to continue to a temporary
+breakpoint, which is removed at the next stop. Step out finds the return address with a static pass
+over the function's code (stackdelta.py). On each stop the server reads the registers, the CS base and HLT flag
 (`info registers`), the VGA screen (`xp`, physical) and COM1, and pushes them to every open page
 over Server-Sent Events.
 
     GET  /             the page (built from the kernel and target/viz/boot.json, live controls on)
     GET  /api/state    the current state as JSON
     GET  /api/events   Server-Sent Events: the state after every change
-    POST /api/control  {"action": "start" | "run" | "pause" | "step" | "step_over" | "reset" | "stop"}
+    POST /api/control  {"action": "start" | "run" | "pause" | "step" | "step_over" | "step_out" | "reset" | "stop"}
                        {"action": "run_to", "address": N}   N: linear address, a number
 
 Only 127.0.0.1. With --token (off by default during development) the printed URL holds a random
@@ -49,6 +50,7 @@ sys.path.insert(0, str(HERE.parent))
 import build_page  # noqa: E402
 import elfinfo  # noqa: E402
 import rsp  # noqa: E402
+import stackdelta  # noqa: E402
 from qemu_session import QemuSession, SessionError, SetupError  # noqa: E402
 
 DEFAULT_PORT = 8486
@@ -59,7 +61,7 @@ MAX_BODY = 1024
 VGA_BUFFER, VGA_CELLS = 0xB8000, 80 * 25
 STACK_WORDS = 8
 STEP_OFF_LIMIT = 256  # Run to the PC: steps to leave the row (a `rep` row repeats in place)
-ACTIONS = ("start", "run", "pause", "step", "step_over", "run_to", "reset", "stop")
+ACTIONS = ("start", "run", "pause", "step", "step_over", "step_out", "run_to", "reset", "stop")
 
 # `info registers`: "CS =f000 ffff0000 0000ffff 00009b00" (selector, base, limit, flags).
 SEGMENT_LINE = re.compile(r"^(ES|CS|SS|DS|FS|GS) =([0-9a-f]{4}) ([0-9a-f]{8})", re.M)
@@ -90,6 +92,24 @@ def parse_xp(text: str, unit: int) -> dict[int, int]:
         for index, word in enumerate(match.group(2).split()):
             memory[address + index * unit] = int(word, 16)
     return memory
+
+
+class CodeMap:
+    """The running kernel's code, from the elfinfo facts: what Step over, Step out and Run to need."""
+
+    def __init__(self, facts: dict | None = None):
+        functions = facts["functions"] if facts else []
+        self.functions = {function["address"]: function for function in functions}
+        self.instructions: dict[int, dict] = {}   # by address
+        self.function_of: dict[int, dict] = {}    # instruction address -> its function
+        for function in functions:
+            for instruction in function["instructions"]:
+                self.instructions[instruction["address"]] = instruction
+                self.function_of[instruction["address"]] = function
+        # Addresses right after a call: the only values a return address can have.
+        self.after_call = {i["address"] + i["length"] for i in self.instructions.values() if i["kind"] == "call"}
+        kernel_range = facts.get("kernel_range") if facts else None
+        self.kernel_range = (kernel_range["start"], kernel_range["end"]) if kernel_range else None
 
 
 class FactsCache:
@@ -130,8 +150,7 @@ class Live:
         self.listeners_lock = threading.Lock()
         self.state = {"status": "stopped"}
         self.kernel_sha256 = None           # of the kernel the running QEMU loaded
-        self.code: dict[int, dict] = {}     # its instructions by address (elfinfo), for Step over
-        self.kernel_range = None            # (start, end) of the kernel image, for Run to
+        self.code = CodeMap()               # its instructions (elfinfo), for Step over/out, Run to
         self.code_problem = None            # why there is no instruction map, shown on the page
         self.temporary: set[int] = set()    # breakpoints that Step over and Run to set
 
@@ -185,7 +204,7 @@ class Live:
             sha256 = hashlib.sha256(self.kernel.read_bytes()).hexdigest()
         except OSError:
             sha256 = None  # QEMU then fails to load it too and says why
-        code, kernel_range, code_problem = self._load_code()
+        code, code_problem = self._load_code()
         session = self.session_factory()
         session.__enter__()
         try:
@@ -196,7 +215,7 @@ class Live:
                 raise SessionError(f"cannot connect to the gdb stub: {error}") from error
             raise
         self.session, self.gdb, self.kernel_sha256 = session, gdb, sha256
-        self.code, self.kernel_range, self.code_problem = code, kernel_range, code_problem
+        self.code, self.code_problem = code, code_problem
         self.temporary = set()
         self.generation += 1
         try:
@@ -215,7 +234,7 @@ class Live:
     def _step_over(self) -> None:
         """A `call`: run to the instruction after it. Anything else, or outside the kernel: Step."""
         self._require("paused")
-        instruction = self.code.get(self.state["pc"])
+        instruction = self.code.instructions.get(self.state["pc"])
         if instruction is None or instruction["kind"] != "call":
             self._step()
             return
@@ -226,8 +245,9 @@ class Live:
         self._require("paused")
         if isinstance(address, bool) or not isinstance(address, int) or not 0 <= address <= 0xFFFFFFFF:
             raise ControlError("run_to needs an address: a number from 0 to 0xFFFFFFFF")
-        if (self.code and self.kernel_range and self.kernel_range[0] <= address < self.kernel_range[1]
-                and address not in self.code):
+        kernel_range = self.code.kernel_range
+        if (self.code.instructions and kernel_range and kernel_range[0] <= address < kernel_range[1]
+                and address not in self.code.instructions):
             # A breakpoint inside an instruction (or on data) is never hit.
             raise ControlError(f"{address:#x} is not the start of an instruction")
         if address == self.state["pc"]:
@@ -244,6 +264,28 @@ class Live:
                     break
             self._snapshot("paused", stop.name)
         self._continue_to(address, f"running to {address:#x}")
+
+    def _step_out(self) -> None:
+        """Run to the return address of the function the PC is in. The address is read from
+        SS:ESP + delta, where delta is how far ESP has moved since the entry (stackdelta.py)."""
+        self._require("paused")
+        pc = self.state["pc"]
+        function = self.code.function_of.get(pc)
+        if function is None:
+            raise ControlError("Step out works only inside a kernel function"
+                               + (" (no instruction map)" if self.code_problem else ""))
+        try:
+            delta = stackdelta.stack_delta(function, pc, self.code.functions)
+        except stackdelta.Unknown as error:
+            raise ControlError(f"cannot step out of {function['name']}: {error}") from error
+        # The gdb stub reads virtual addresses (no segment base); SS has base 0 in the kernel.
+        slot = (self.state["segments"]["ss"]["base"] + self.state["registers"]["esp"] + delta) & 0xFFFFFFFF
+        back = int.from_bytes(self.gdb.read_memory(slot, 4), "little")
+        if back not in self.code.after_call:
+            # Firmware or a bootloader called it (`_start`), or the static pass was wrong.
+            raise ControlError(f"cannot step out of {function['name']}: the value at ESP + {delta}, "
+                               f"{back:#x}, is not right after a call in the kernel")
+        self._continue_to(back, f"stepping out of {function['name']}: running to {back:#x}")
 
     def _linear_pc(self) -> int:
         """CS base + EIP; the CS base is taken from the last snapshot (a step does not change it
@@ -338,19 +380,16 @@ class Live:
             self.session = None
         self.publish({"status": "exited", "note": f"QEMU went away: {why}"})
 
-    def _load_code(self) -> tuple[dict[int, dict], tuple[int, int] | None, str | None]:
-        """The kernel's instructions by address and its range; if it cannot be read, an empty map
-        and why (Step over then steps, Run to takes any address)."""
+    def _load_code(self) -> tuple[CodeMap, str | None]:
+        """The kernel's code; if it cannot be read, an empty map and why (Step over then steps,
+        Step out is refused, Run to takes any address)."""
         try:
             facts = self.facts()
         except Exception as error:  # noqa: BLE001 - objdump missing, a half-written kernel, ...
             problem = f"no instruction map, Step over steps: {error}"
             print(f"server.py: {problem}", file=sys.stderr)
-            return {}, None, problem
-        code = {instruction["address"]: instruction
-                for function in facts["functions"] for instruction in function["instructions"]}
-        kernel_range = facts.get("kernel_range")
-        return code, (kernel_range["start"], kernel_range["end"]) if kernel_range else None, None
+            return CodeMap(), problem
+        return CodeMap(facts), None
 
     def _snapshot(self, status: str, stop: str) -> None:
         gdb = self.gdb
