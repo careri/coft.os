@@ -15,6 +15,7 @@ over Server-Sent Events.
     GET  /api/state    the current state as JSON
     GET  /api/events   Server-Sent Events: the state after every change
     POST /api/control  {"action": "start" | "run" | "pause" | "step" | "step_over" | "step_out" | "reset" | "stop"}
+                       {"action": "animate", "rate": N}     N: steps/s, 1 to 50 (optional)
                        {"action": "run_to", "address": N}   N: linear address, a number
 
 Only 127.0.0.1. With --token (off by default during development) the printed URL holds a random
@@ -381,11 +382,16 @@ class Live:
                 last = time.monotonic()
                 try:
                     instruction = self.code.instructions.get(self.state["pc"])
-                    if (instruction is not None and split_mnemonic(instruction["text"]) == "hlt"
-                            and not self.state["registers"]["eflags"] & IF):
-                        # That step would never end (and would hold the lock for STEP_TIMEOUT).
-                        self.publish({**self.state, "status": "paused", "note":
-                                      "animation stopped: the next row is hlt with interrupts off"})
+                    if instruction is not None and split_mnemonic(instruction["text"]) == "hlt":
+                        # A step on `hlt` does not end: with interrupts off never, with them on
+                        # neither, because QEMU masks interrupts during a single step. It would hold
+                        # the lock for STEP_TIMEOUT.
+                        if not self.state["registers"]["eflags"] & IF:
+                            self.publish({**self.state, "status": "paused", "note":
+                                          "animation stopped: the next row is hlt with interrupts off"})
+                            return
+                        gdb.cont()
+                        self._running("animation stopped: hlt waits for an interrupt, so it runs")
                         return
                     try:
                         stop = gdb.step(timeout=STEP_TIMEOUT)
@@ -518,10 +524,17 @@ class Live:
                                 self.step_out_slot is not None and esp <= self.step_out_slot):
                             # Step out: a deeper call of a recursive function reached the
                             # return address; the frame has returned only when ESP is above it.
+                            # QEMU does not move on `c` with a breakpoint at the PC: step off it first.
                             self.polling = False
-                            gdb.cont()
                             check_at = time.monotonic() + HALT_POLL
-                            continue
+                            try:
+                                step = gdb.step(timeout=STEP_TIMEOUT)
+                            except rsp.RspTimeout:
+                                continue  # still running: the step's stop reply comes to wait_stop
+                            if step.signal == 5:
+                                gdb.cont()
+                                continue
+                            stop = step  # a fault during the step: a real stop
                         if pc in self.temporary and self.then_run_to is not None:
                             target, self.then_run_to = self.then_run_to, None
                             self._remove_temporary()
@@ -529,6 +542,7 @@ class Live:
                             self.temporary.add(target)
                             self.polling = False
                             gdb.cont()
+                            self.publish({**self.state, "note": f"running to {target:#x}"})
                             check_at = time.monotonic() + HALT_POLL
                             continue
                     self.polling = self.pause_requested = False

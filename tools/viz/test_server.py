@@ -93,6 +93,10 @@ class FakeGdb:
     def cont(self):
         self.calls.append("cont")
         self.stopped.clear()
+        if self.eip + CS_BASE in self.breakpoints:
+            # As QEMU: a breakpoint at the PC stops at once, before any instruction runs.
+            self.stopped.set()
+            return
         if self.esp_after_cont:
             self.esp = self.esp_after_cont.pop(0)
         if self.breakpoints:  # the target reaches the nearest breakpoint at once
@@ -345,6 +349,18 @@ class TemporaryBreakpoints(unittest.TestCase):
             ("Z0", 0xFFFFFFF5), "cont", ("z0", 0xFFFFFFF5), ("Z0", 0xFFFFFFF0), "cont", ("z0", 0xFFFFFFF0)])
         self.assertEqual(live.state["pc"], 0xFFFFFFF0)
 
+    def test_after_the_rep_row_the_note_is_plain(self):
+        live, _, gdbs = fake_live(repeats=server.STEP_OFF_LIMIT + 10)
+        live.control("start")
+        gdbs[0].cont = lambda: gdbs[0].stopped.clear() if gdbs[0].breakpoints == {0xFFFFFFF0} \
+            else FakeGdb.cont(gdbs[0])  # reaches the row after, never the target
+        live.control("run_to", 0xFFFFFFF0)
+        deadline = time.monotonic() + 2
+        while live.state["note"] != "running to 0xfffffff0" and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertEqual((live.state["status"], live.state["note"]), ("running", "running to 0xfffffff0"))
+        live.control("stop")
+
     def test_run_to_inside_an_instruction_is_refused(self):
         live, _, gdbs = fake_live()
         live.control("start")
@@ -425,6 +441,8 @@ class StepOut(unittest.TestCase):
         gdb.esp_after_cont = [0x0FF0, 0x1008]  # first a recursive call's return, ESP below the slot
         live.control("step_out")
         wait_for(live, "paused")
+        # Off the breakpoint at the PC with a step, then on (a bare `cont` would stop there again).
+        self.assertEqual(gdb.calls[1:5], [("Z0", 0xFFFFFFF5), "cont", "s", "cont"])
         self.assertEqual(gdb.calls.count("cont"), 2)
         self.assertEqual((live.state["pc"], live.state["registers"]["esp"]), (0xFFFFFFF5, 0x1008))
         self.assertIsNone(live.step_out_slot)
@@ -547,6 +565,19 @@ class Animate(unittest.TestCase):
         wait_for(live, "paused")
         self.assertIn("next row is hlt with interrupts off", live.state["note"])
         self.assertEqual(gdb.calls.count("s"), steps)
+
+    def test_hlt_with_interrupts_on_runs_instead_of_stepping(self):
+        live, gdb, _ = self.animating(rate=1, eflags=0x202)
+        live.control("pause")
+        gdb.eip = 0xFDFF
+        live.control("step")  # PC on h's hlt row
+        steps = gdb.calls.count("s")
+        live.control("animate", rate=50)
+        wait_for(live, "running")
+        self.assertIn("hlt waits for an interrupt", live.state["note"])
+        self.assertEqual(gdb.calls.count("s"), steps)
+        self.assertEqual(gdb.calls[-1], "cont")
+        live.control("stop")
 
     def test_halted_with_interrupts_on_goes_on(self):
         live, gdb, _ = self.animating(halt_at=0xFFF2, eflags=0x202)
