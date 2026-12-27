@@ -62,6 +62,7 @@ KEEPALIVE = 15        # seconds between SSE comments, so a dead page is noticed
 MAX_BODY = 1024
 VGA_BUFFER, VGA_CELLS = 0xB8000, 80 * 25
 STACK_WORDS = 8
+IF = 1 << 9           # EFLAGS: interrupts on; a `hlt` then waits for the next interrupt
 STEP_OFF_LIMIT = 256  # Run to the PC: steps to leave the row (a `rep` row repeats in place)
 RATE_MIN, RATE_MAX, RATE_DEFAULT = 1, 50, 10  # Animate: steps per second
 ACTIONS = ("start", "run", "pause", "step", "step_over", "step_out", "run_to", "animate", "reset",
@@ -86,6 +87,10 @@ def parse_info_registers(text: str) -> dict:
     if "cs" not in segments or "ss" not in segments or not hlt or not cr0:
         raise rsp.RspError("unexpected `info registers` output")
     return {"segments": segments, "halted": hlt.group(1) == "1", "cr0": int(cr0.group(1), 16)}
+
+
+def split_mnemonic(text: str) -> str:
+    return text.split(None, 1)[0] if text.strip() else ""
 
 
 def parse_xp(text: str, unit: int) -> dict[int, int]:
@@ -375,6 +380,13 @@ class Live:
                     return
                 last = time.monotonic()
                 try:
+                    instruction = self.code.instructions.get(self.state["pc"])
+                    if (instruction is not None and split_mnemonic(instruction["text"]) == "hlt"
+                            and not self.state["registers"]["eflags"] & IF):
+                        # That step would never end (and would hold the lock for STEP_TIMEOUT).
+                        self.publish({**self.state, "status": "paused", "note":
+                                      "animation stopped: the next row is hlt with interrupts off"})
+                        return
                     try:
                         stop = gdb.step(timeout=STEP_TIMEOUT)
                     except rsp.RspTimeout:
@@ -385,7 +397,7 @@ class Live:
                         self.publish({**self.state, "status": "paused",
                                       "note": f"animation stopped: {stop.name}"})
                         return
-                    if self.state["halted"]:
+                    if self.state["halted"] and not self.state["registers"]["eflags"] & IF:
                         self.publish({**self.state, "status": "paused",
                                       "note": "animation stopped: the CPU is halted"})
                         return
@@ -450,7 +462,8 @@ class Live:
 
     def _wait(self, generation: int, gdb: rsp.RspClient) -> None:
         """Waits for the stop reply of a running target, then publishes the paused state. Every
-        HALT_POLL seconds it pauses the target, and continues it unless the CPU is halted."""
+        HALT_POLL seconds it pauses the target, and continues it unless the CPU is halted with
+        interrupts off (with them on, `hlt` is idling: an interrupt wakes it)."""
         check_at = time.monotonic() + HALT_POLL
         while True:
             try:
@@ -479,16 +492,21 @@ class Live:
                     return
                 try:
                     note = None
-                    if self.polling and not self.pause_requested:
+                    # The check's own stop is SIGINT; any other stop at that moment (a breakpoint,
+                    # SIGQUIT after a triple fault) is a real one.
+                    if self.polling and not self.pause_requested and stop.signal == 2:
                         info = parse_info_registers(gdb.monitor("info registers"))
-                        pc = (info["segments"]["cs"]["base"] + gdb.registers()["eip"]) & 0xFFFFFFFF
-                        if not info["halted"] and pc not in self.temporary:
-                            # Not halted, no breakpoint reached meanwhile: invisible to the guest.
+                        registers = gdb.registers()
+                        pc = (info["segments"]["cs"]["base"] + registers["eip"]) & 0xFFFFFFFF
+                        stuck = info["halted"] and not registers["eflags"] & IF
+                        if not stuck and pc not in self.temporary:
+                            # Running, or idling until an interrupt, and no breakpoint reached
+                            # meanwhile: invisible to the guest.
                             self.polling = False
                             gdb.cont()
                             check_at = time.monotonic() + HALT_POLL
                             continue
-                        if info["halted"]:
+                        if stuck:
                             function = self.code.function_of.get(pc)
                             note = f"halted in {function['name']}" if function else f"halted at {pc:#x}"
                     if not self.pause_requested and not note and self.temporary:

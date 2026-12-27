@@ -49,10 +49,13 @@ class Parsing(unittest.TestCase):
 
 
 class FakeGdb:
-    def __init__(self, step_hangs=False, repeats=0, halt_at=None, step_signal=5):
+    def __init__(self, step_hangs=False, repeats=0, halt_at=None, step_signal=5, eflags=0x2,
+                 wait_signal=2):
         self.step_hangs = step_hangs
         self.halt_at = halt_at  # from this EIP on, `info registers` says HLT=1
         self.step_signal = step_signal
+        self.eflags = eflags            # 0x202: interrupts on
+        self.wait_signal = wait_signal  # the signal in the stop reply after `cont`
         self.repeats = repeats  # steps that stay on the PC, as on a `rep` row
         self.stopped = threading.Event()
         self.closed = False
@@ -67,7 +70,8 @@ class FakeGdb:
         return rsp.StopReply("T", 5)
 
     def registers(self):
-        return {name: 0 for name in rsp.REGISTERS} | {"eip": self.eip, "esp": self.esp}
+        return {name: 0 for name in rsp.REGISTERS} | {"eip": self.eip, "esp": self.esp,
+                                                      "eflags": self.eflags}
 
     def monitor(self, command):
         if command == "info registers":
@@ -100,7 +104,7 @@ class FakeGdb:
             raise rsp.RspError("closed")
         if not self.stopped.wait(timeout):
             raise rsp.RspTimeout("still running")
-        return rsp.StopReply("T", 2)
+        return rsp.StopReply("T", self.wait_signal)
 
     def interrupt(self):
         self.calls.append("interrupt")
@@ -148,6 +152,8 @@ FACTS = {"functions": [{"name": "f", "address": 0xFFFFFFF0, "instructions": [
     {"address": 0xFFFFFF01, "text": "nop", "kind": "other", "length": 1},
     {"address": 0xFFFFFF02, "text": "mov    esp,0x1000", "kind": "other", "length": 1},
     {"address": 0xFFFFFF03, "text": "ret", "kind": "ret", "length": 1},
+]}, {"name": "h", "address": 0xFFFFFE00, "instructions": [
+    {"address": 0xFFFFFE00, "text": "hlt", "kind": "other", "length": 1},
 ]}], "kernel_range": {"start": 0xFFFFFFF0, "end": 0xFFFFFFF8}}
 
 
@@ -530,6 +536,23 @@ class Animate(unittest.TestCase):
         wait_for(live, "running")
         self.assertIn("did not end", live.state["note"])
 
+    def test_hlt_with_interrupts_off_is_not_stepped(self):
+        live, gdb, _ = self.animating(rate=1)
+        live.control("pause")
+        gdb.eip = 0xFDFF
+        live.control("step")  # PC on h's hlt row
+        self.assertEqual(live.state["pc"], 0xFFFFFE00)
+        steps = gdb.calls.count("s")
+        live.control("animate", rate=50)
+        wait_for(live, "paused")
+        self.assertIn("next row is hlt with interrupts off", live.state["note"])
+        self.assertEqual(gdb.calls.count("s"), steps)
+
+    def test_halted_with_interrupts_on_goes_on(self):
+        live, gdb, _ = self.animating(halt_at=0xFFF2, eflags=0x202)
+        self.wait_steps(gdb, 5)
+        self.assertEqual(live.state["status"], "animating")
+
     def test_halt_and_other_signals_pause_it(self):
         live, _, _ = self.animating(halt_at=0xFFF2)
         wait_for(live, "paused")
@@ -569,6 +592,22 @@ class HaltDetection(unittest.TestCase):
         wait_for(live, "paused")
         self.assertEqual(live.state["note"], "halted in f")
         self.assertTrue(live.state["halted"])
+
+    def test_halted_with_interrupts_on_continues(self):
+        live, gdb = self.running(halt_at=0xFFF0, eflags=0x202)  # `sti; hlt`: idling
+        time.sleep(0.3)
+        self.assertEqual(live.state["status"], "running")
+        self.assertGreaterEqual(gdb.calls.count("cont"), 3)
+
+    def test_another_stop_during_a_check_is_real(self):
+        server.HALT_POLL = 60
+        live, gdb = self.running(wait_signal=3)  # SIGQUIT, as after a triple fault
+        with live.control_lock:  # the check's 0x03 and QEMU's own stop cross
+            gdb.interrupt()
+            live.polling = True
+        wait_for(live, "paused")
+        self.assertEqual(live.state["stop"], "SIGQUIT")
+        self.assertEqual(gdb.calls.count("cont"), 1)
 
     def test_halted_outside_a_function(self):
         live, _ = self.running(steps=1, halt_at=0xFFF0)  # 0xFFFFFFF1: inside the call's bytes
