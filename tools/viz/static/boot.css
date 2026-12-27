@@ -127,6 +127,9 @@ button { font: inherit; font-size: 13px; padding: 3px 10px; border: 1px solid va
 .controls { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 8px 0; }
 .controls select { font: inherit; font-size: 13px; padding: 2px; border: 1px solid var(--line); border-radius: 4px; background: var(--panel); color: var(--fg); }
 .controls input[type=range] { flex: 1 1 200px; }
+.controls .rate { display: inline-flex; align-items: center; gap: 4px; }
+.controls .rate input[type=range] { flex: none; width: 110px; }
+.disasm .run-to-fn { margin: 0 0 8px; }
 .state { font-size: 13px; }
 .stack { list-style: decimal; margin: 6px 0; padding-left: 28px; font-size: 12px; }
 .stack li { cursor: pointer; word-break: break-all; }

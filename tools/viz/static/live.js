@@ -1,6 +1,7 @@
 // Live control of a real QEMU, when the page is served by tools/viz/server.py (LIVE is true).
 // Buttons POST to /api/control; the state after every change arrives over /api/events (SSE).
-// Uses helpers from boot.js (el, hex, followPc, renderVga, functionsByAddress, ...).
+// Uses helpers from boot.js (el, hex, followPc, renderVga, functionsByAddress, ...). Sets
+// liveRunTo and liveCanRunTo for the "Run to this function" button in the disassembly panel.
 "use strict";
 
 function initLive() {
@@ -9,16 +10,35 @@ function initLive() {
   section.hidden = false;
 
   const buttons = {};
-  for (const action of ["start", "run", "pause", "step", "reset", "stop"]) {
-    buttons[action] = document.getElementById("live-" + action);
-    buttons[action].addEventListener("click", () => control(action));
+  const rate = document.getElementById("live-rate");
+  const rateValue = document.getElementById("live-rate-value");
+  const animateHint = document.getElementById("live-animate-hint");
+  // Button -> what it sends. Run to `_start` is run_to at the kernel's entry point.
+  const requests = {
+    start: () => ({action: "start"}), run: () => ({action: "run"}), pause: () => ({action: "pause"}),
+    step: () => ({action: "step"}), step_over: () => ({action: "step_over"}),
+    step_out: () => ({action: "step_out"}),
+    run_to_start: () => ({action: "run_to", address: FACTS.kernel.entry}),
+    animate: () => ({action: "animate", rate: Number(rate.value)}),
+    reset: () => ({action: "reset"}), stop: () => ({action: "stop"}),
+  };
+  for (const name of Object.keys(requests)) {
+    buttons[name] = document.getElementById("live-" + name);
+    buttons[name].addEventListener("click", () => control(requests[name]()));
   }
-  // Which actions fit each state; the server checks again.
+  // Which buttons fit each state; the server checks again.
   const allowed = {
     stopped: ["start"], exited: ["start"],
-    paused: ["run", "step", "reset", "stop"],
+    paused: ["run", "step", "step_over", "step_out", "run_to_start", "animate", "reset", "stop"],
     running: ["pause", "reset", "stop"],
+    animating: ["pause", "reset", "stop"],
   };
+  rate.addEventListener("input", () => { rateValue.textContent = rate.value + "/s"; });
+  // While animating, a new rate applies at once.
+  rate.addEventListener("change", () => {
+    if (last.status === "animating") control({action: "animate", rate: Number(rate.value)});
+  });
+  let rateFromServer = false;  // the slider takes the server's rate once, then it is the user's
   const status = document.getElementById("live-status");
   const error = document.getElementById("live-error");
   const marker = el("div", {class: "pc-marker live"});
@@ -28,13 +48,13 @@ function initLive() {
   let busy = false;
   let last = {status: "stopped"};
 
-  async function control(action) {
+  async function control(request) {
     busy = true;
     render(last);
     error.textContent = "";
     try {
       const response = await fetch("/api/control", {
-        method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({action}),
+        method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(request),
       });
       const reply = await response.json();
       if (!response.ok) error.textContent = reply.error || response.statusText;
@@ -52,13 +72,27 @@ function initLive() {
     return r ? r.name : "";
   }
 
+  liveRunTo = (address) => control({action: "run_to", address});
+  liveCanRunTo = () => !busy && last.status === "paused";
+
   function render(state) {
     last = state;
-    for (const [action, button] of Object.entries(buttons)) {
-      button.disabled = busy || !(allowed[state.status] || []).includes(action);
+    for (const [name, button] of Object.entries(buttons)) {
+      button.disabled = busy || !(allowed[state.status] || []).includes(name);
     }
+    rate.disabled = busy || !["paused", "animating"].includes(state.status);
+    if (state.rate && !rateFromServer) {
+      rate.value = state.rate;
+      rateValue.textContent = state.rate + "/s";
+      rateFromServer = true;
+    }
+    // From the firmware, Animate would take hours to reach the kernel (review finding 4).
+    const outside = state.pc === undefined || state.pc < kStart || state.pc >= kEnd;
+    animateHint.hidden = !(state.status === "paused" && outside);
+    document.querySelectorAll(".run-to-fn").forEach((b) => { b.disabled = !liveCanRunTo(); });
     const parts = [state.status];
     if (state.status === "paused" && state.stop) parts.push(`(${state.stop})`);
+    if (state.status === "animating") parts.push(`at ${state.rate}/s`);
     if (state.halted) parts.push("· CPU halted (hlt)");
     // The running QEMU loaded the kernel as it was at Start; the page follows the file on disk.
     if (state.kernel_sha256 && state.kernel_sha256 !== FACTS.kernel.sha256) {

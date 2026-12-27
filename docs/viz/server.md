@@ -1,7 +1,7 @@
 # Live QEMU in the browser (`tools/viz/server.py`)
 
-Serves the start page with a "Live QEMU" section whose buttons drive a real QEMU: Start, Run,
-Pause, Step, Reset, Stop. After every stop the page shows the registers, the linear PC and where
+Serves the start page with a "Live QEMU" section whose buttons drive a real QEMU (see
+[The page](#the-page) below). After every stop the page shows the registers, the linear PC and where
 it is (a kernel function, or a memory region such as the BIOS), the top of the stack, the VGA
 screen and COM1. The disassembly, the call tree and the kernel map follow the PC, as in the replay.
 While paused, an instruction details box open on the PC row shows the values of the registers the
@@ -105,10 +105,25 @@ The server listens on 127.0.0.1 only, but any web page in the browser can send r
 | No CORS headers | Other origins cannot read the answers |
 | gdb stub on a Unix socket in a mode-700 directory | Other local users cannot reach the stub directly |
 
-## Not yet (step 7)
+## The page
 
-The buttons for Step over, Step out, Run to and Animate (the
-actions exist in the API).
+`static/live.js` draws the buttons and sends each as a `POST /api/control`; the state comes back
+over `/api/events`. Buttons that do not fit the state are disabled (the server checks again).
+
+| Button | Sends | Enabled when |
+|--------|-------|--------------|
+| Start | `start` | stopped, exited |
+| Run, Step, Step over, Step out | `run`, `step`, `step_over`, `step_out` | paused |
+| Run to `_start` | `run_to` with the kernel's entry point: skips the firmware | paused |
+| Animate + slider (1–50/s) | `animate` with the slider's rate; moving the slider while animating sends the new rate | paused (slider also while animating) |
+| Pause | `pause` | running, animating |
+| Reset, Stop | `reset`, `stop` | paused, running, animating |
+| "Run to this function" (disassembly panel header, live page only) | `run_to` with the shown function's entry | paused |
+
+The status line shows the state ("animating at 20/s", the stop reason, the note). While paused
+outside the kernel, a hint next to Animate says to Run to `_start` first: from the reset vector the
+firmware is millions of instructions, hours at 50 steps a second. A refused action (409) shows its
+reason next to the status, for example why Step out cannot work here.
 
 ## Tests
 
@@ -135,3 +150,11 @@ after a call). Animate from `_start`: 20 steps in 2 s at 10/s, then 100 in 2 s a
 rate change; Pause keeps the PC. Run from `_start` pauses by itself after 1.1 s at 0x101633,
 HLT=1, "halted in kernel::halt_forever", VGA "Hello from kmain"; a Step there turns into running
 and is paused again the same way.
+
+Page (step 7e), headless Chrome on a page copy with `fetch` and `EventSource` stubbed: the buttons
+enabled per state as in the table, the slider label follows it, the Animate hint shows only while
+paused outside the kernel, each button sends its request (Run to `_start` with the entry point, a
+slider change while animating sends the new rate), "Run to this function" is enabled only while
+paused. Through the server with a real QEMU: Run to `_start` stops at the entry point; five steps
+through `_start` change ESP (the stack set-up); Animate at 20/s for 1 s, then Pause; Run ends
+"halted in kernel::halt_forever" with the RTC time on screen row 2.

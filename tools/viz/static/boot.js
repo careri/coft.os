@@ -371,6 +371,8 @@ let currentPc = null;           // the last PC given to followPc (replay cursor 
 // Live values belong to the live CPU's PC (liveState.pc), never to the replay cursor.
 let details = null;             // {address, follow, row}
 let liveState = null;           // set by live.js: the state while QEMU is paused, else null
+let liveRunTo = null;           // set by live.js: run the live QEMU to an address
+let liveCanRunTo = () => false; // set by live.js: true while QEMU is paused
 
 const symbolsByAddress = [...FACTS.symbols].sort((a, b) => a.address - b.address);
 
@@ -481,6 +483,12 @@ function showFunction(address, {reveal: doReveal = false, highlight = null} = {}
   const bytes = last ? last.address + last.length - fn.address : 0;
   panel.append(el("h3", {}, fn.name),
                el("p", {class: "muted"}, `${hex(fn.address)} · ${fn.instructions.length} instructions · ${bytes} bytes`));
+  if (LIVE) {
+    const button = el("button", {class: "run-to-fn", title: "Live QEMU: run until this function is entered (when paused)",
+                                 onclick: () => liveRunTo && liveRunTo(fn.address)}, "Run to this function");
+    button.disabled = !liveCanRunTo();
+    panel.append(button);
+  }
   const from = [...(callers.get(fn.address) || [])].map((a) => functionsByAddress.get(a))
     .sort((a, b) => a.name.localeCompare(b.name));
   if (from.length) {

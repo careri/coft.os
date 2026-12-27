@@ -19,7 +19,7 @@ xdg-open target/viz/boot.html
 | [`tools/viz/static/boot.js`](../../tools/viz/static/boot.js) | Draws the page from `FACTS` |
 | [`tools/viz/static/isa.json`](../../tools/viz/static/isa.json), [`isa.js`](../../tools/viz/static/isa.js) | The instruction details box: tables and the code that reads an instruction with them; see [isa.md](isa.md) |
 | [`tools/viz/static/replay.js`](../../tools/viz/static/replay.js) | The recorded boot from `TRACE`, if there is one: see [replay.md](replay.md) |
-| [`tools/viz/static/live.js`](../../tools/viz/static/live.js) | The live QEMU section, only when `LIVE`: see [server.md](server.md) |
+| [`tools/viz/static/live.js`](../../tools/viz/static/live.js) | The live QEMU section, only when `LIVE`: buttons, rate slider, state; also the "Run to this function" button in the disassembly panel. See [server.md](server.md#the-page) |
 | [`tools/viz/test_build_page.py`](../../tools/viz/test_build_page.py) | Unit tests: slots filled, facts and trace round-trip, `</script>` in a name is harmless, a recording of another kernel is refused, the instruction tables are embedded |
 
 | Option | Default | Meaning |
