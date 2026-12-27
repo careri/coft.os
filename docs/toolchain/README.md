@@ -23,6 +23,7 @@ Everything needed to compile the kernel and boot it in an emulator (step 0 in
 | [`Cargo.toml`](../../Cargo.toml), [`Cargo.lock`](../../Cargo.lock) | The workspace | [workspace.md](workspace.md) |
 | [`run.py`](../../run.py) | Checks a kernel ELF, then boots it in QEMU | [run-py.md](run-py.md) |
 | [`tools/check_elf.py`](../../tools/check_elf.py) | Checks the kernel ELF: 32-bit, loaded at 1 MiB, entry `_start`, Multiboot header, 486 instructions only | [check-elf.md](check-elf.md) |
+| [`tools/test_run.py`](../../tools/test_run.py) | Unit tests for `run.py`: QEMU options, test mode | [run-py.md](run-py.md#unit-tests) |
 | [`tools/test_check_elf.py`](../../tools/test_check_elf.py) | Unit tests for `check_elf.py` | [check-elf.md](check-elf.md#unit-tests) |
 | [`tools/qemu_session.py`](../../tools/qemu_session.py) | Shared by the boot tests: start QEMU paused, run gdb, read COM1, always stop QEMU | [qemu-session.md](qemu-session.md) |
 | [`tools/test_qemu_session.py`](../../tools/test_qemu_session.py) | Unit tests for the gdb stop-reason detection | [qemu-session.md](qemu-session.md#unit-tests) |

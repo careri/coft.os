@@ -5,6 +5,10 @@
 
 #![no_std]
 #![no_main]
+// `cargo test`: our own test harness, run inside QEMU (step 4, `testing`).
+#![cfg_attr(test, feature(custom_test_frameworks))]
+#![cfg_attr(test, test_runner(crate::testing::run))]
+#![cfg_attr(test, reexport_test_harness_main = "test_main")]
 
 mod boot;
 mod console;
@@ -12,6 +16,8 @@ mod port;
 mod rtc;
 mod serial;
 mod sync;
+#[cfg(test)]
+mod testing;
 mod vga;
 
 use core::arch::asm;
@@ -24,6 +30,9 @@ use core::panic::PanicInfo;
 pub extern "C" fn kmain(magic: u32, multiboot_info: u32) -> ! {
     serial::init();
     vga::init();
+
+    #[cfg(test)]
+    test_main(); // runs every #[test_case], then exits QEMU
 
     if magic != boot::BOOTLOADER_MAGIC {
         panic!("not started by a Multiboot loader: EAX = {magic:#010x}, expected {:#010x}", boot::BOOTLOADER_MAGIC);
@@ -42,12 +51,20 @@ pub extern "C" fn kmain(magic: u32, multiboot_info: u32) -> ! {
 
 /// Called on `panic!`: report where and why on screen and COM1, then stop the CPU with interrupts
 /// off so no handler runs after the panic. There is no unwinding (`panic = abort`).
+#[cfg(not(test))]
 #[panic_handler]
 fn panic(info: &PanicInfo) -> ! {
     // SAFETY: `cli` only clears the interrupt flag; we never return to code that expects it set.
     unsafe { asm!("cli", options(nomem, nostack)) };
     console::panic_print(format_args!("\nKERNEL PANIC: {info}\n"));
     halt_forever()
+}
+
+/// The panic handler of a test build: report the failed test and exit QEMU.
+#[cfg(test)]
+#[panic_handler]
+fn panic(info: &PanicInfo) -> ! {
+    testing::panic(info)
 }
 
 /// Stop the CPU. `hlt` waits for the next interrupt; the loop goes back to sleep if one arrives.

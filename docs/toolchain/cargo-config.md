@@ -18,6 +18,7 @@
 | | `alloc` | `Box`, `Vec`, `String`. Builds now, usable once the kernel has a heap (step 10) |
 | `build-std-features` | `compiler-builtins-mem` | Adds `memcpy`, `memmove`, `memset` and `memcmp`. Normally the C library provides them; we have none, and the compiler emits calls to them for copies and zeroing |
 | `json-target-spec` | `true` | Allows a `.json` file as the target. Without it nightly stops with "`.json` target specs require -Zjson-target-spec" |
+| `panic-abort-tests` | `true` | Test builds use `panic = abort` too. Otherwise cargo builds a second `core` for `cargo test` and the build fails with "duplicate lang item in crate `core`" |
 
 Why this needs nightly: `rustup` only ships prebuilt `core` for built-in targets. A custom target
 needs `core` compiled from source, and `build-std` is still unstable.
@@ -26,12 +27,13 @@ needs `core` compiled from source, and `build-std` is still unstable.
 
 | Key | Value | Meaning |
 |-----|-------|---------|
-| `runner` | `./run.py` | `cargo run` calls `run.py <path to kernel ELF> [args after --]` instead of executing the ELF on the host. The path is relative to the repo root (the folder holding `.cargo/`), so it works from any subfolder |
+| `runner` | `./run.py` | `cargo run` and `cargo test` call `run.py <path to kernel ELF> [args after --]` instead of executing the ELF on the host. The path is relative to the repo root (the folder holding `.cargo/`), so it works from any subfolder |
 
 | Command | Effect |
 |---------|--------|
 | `cargo run` | Build, check the ELF, then boot in a QEMU window |
 | `cargo run -- --headless --gdb` | Build, check, then boot paused and wait for gdb (see [run-py.md](run-py.md)) |
+| `cargo test` | Build the test kernel, check it, boot it headless; pass or fail from QEMU's exit code (see [testing.md](../kernel/testing.md)) |
 
 `cfg(target_os = "none")` matches our target (`"os": "none"`), so the runner never applies to host
-builds. From step 4, `cargo test` uses the same runner.
+builds.

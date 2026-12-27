@@ -1,0 +1,96 @@
+# Kernel tests in QEMU: `testing.rs`
+
+`cargo test` runs the kernel's own tests *inside the kernel*, booted in QEMU (step 4). There is
+no OS underneath to run a normal test binary on, and Rust's normal test harness needs `std`.
+
+```sh
+~/.cargo/bin/cargo test
+```
+
+```text
+running 11 tests
+kernel::rtc::tests::bcd_12_hour ... ok
+...
+kernel::vga::tests::writes_character_and_colour ... ok
+test result: ok. 11 passed
+run.py: all kernel tests passed
+```
+
+## How it works
+
+```mermaid
+flowchart LR
+    ct["cargo test"] --> build["the kernel built with cfg(test)<br/>file name kernel-HASH"]
+    build --> run["run.py (cargo runner)<br/>test mode: headless, timeout"]
+    run --> k["_start → kmain → test_main()<br/>each #[test_case]: name ... ok"]
+    k -->|"all passed: out 0xF4, 0x10"| e33["QEMU exits 33 → run.py exits 0"]
+    k -->|"a panic: out 0xF4, 0x11"| e35["QEMU exits 35 → run.py exits 1"]
+    run -->|"timeout, or status 0 (triple fault)"| fail["run.py exits 1"]
+```
+
+| Part | Where | What it does |
+|------|-------|--------------|
+| `test = true` | [`kernel/Cargo.toml`](../../kernel/Cargo.toml) | `cargo test` builds the kernel binary a second time, with `cfg(test)` |
+| `custom_test_frameworks` | [`main.rs`](../../kernel/src/main.rs), only with `cfg(test)` | A nightly feature: the compiler collects every `#[test_case]` function and passes them to `testing::run`, through a generated `test_main()`. `reexport_test_harness_main` gives that function its name |
+| `test_main()` call | `kmain`, after `serial::init()` and `vga::init()` | Tests run with a working console. `test_main()` never returns, so the rest of `kmain` does not run in a test build |
+| `run` | [`testing.rs`](../../kernel/src/testing.rs) | Prints `running N tests`, then each test's full path (`core::any::type_name`) and `ok`, all to COM1. Then exits QEMU with *Success* |
+| Panic handler | `testing::panic`, used instead of the normal one in a test build | A failed `assert!` panics: it prints `[failed]` and the message, then exits QEMU with *Failed* |
+| `exit_qemu` | `testing.rs` | Writes the code to I/O port 0xF4, QEMU's `isa-debug-exit` device. QEMU then exits with status (code << 1) \| 1 |
+| Test mode | [`run.py`](../toolchain/run-py.md#test-mode) | Recognises the test build by its name, runs QEMU headless with a timeout, and turns its status into pass or fail |
+| Linker script | [`build.rs`](../../kernel/build.rs) | `rustc-link-arg-bins` reaches the test build of the binary too, so it has the same layout, Multiboot header and `_start`. `check_elf.py` checks it as well |
+| `panic-abort-tests` | [`.cargo/config.toml`](../toolchain/cargo-config.md) | The test build also uses `panic = abort`. Without it cargo builds a second `core` for the test profile, and the build fails with "duplicate lang item" |
+
+### Exit codes
+
+| Kernel writes | QEMU status | `run.py` |
+|---------------|-------------|----------|
+| 0x10 (`ExitCode::Success`) | 33 | exits 0: pass |
+| 0x11 (`ExitCode::Failed`) | 35 | exits 1: "a kernel test failed" |
+| nothing, QEMU exits normally or after a triple fault (`-no-reboot`) | 0 | exits 1: "triple fault or shutdown" |
+| nothing, the kernel hangs | (killed after `--timeout`, default 60 s) | exits 1: "timeout" |
+
+Neither code gives status 0 or 1, so a normal QEMU exit or a QEMU error can never look like a pass.
+
+## Writing a test
+
+Put the tests next to the code, in a `#[cfg(test)] mod tests`, and mark each with `#[test_case]`
+(not `#[test]`):
+
+```rust
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test_case]
+    fn from_bcd_reads_both_digits() {
+        assert_eq!([0x00, 0x09, 0x10, 0x59, 0x99].map(from_bcd), [0, 9, 10, 59, 99]);
+    }
+}
+```
+
+| Rule | Why |
+|------|-----|
+| No heap: no `String`, `Vec` or `format!` | The kernel has no allocator yet (step 10). `rtc.rs`'s tests format into a fixed `[u8; 32]` |
+| Test hardware code on a stand-in when you can | `vga.rs`'s tests give a `Writer` an ordinary array instead of the screen at 0xB8000 |
+| Keep stack use small | All tests share the 16 KiB boot stack; a `[u16; 2000]` array (one screen) is fine |
+| A type in `assert_eq!` needs `Debug` | The panic message prints both sides |
+
+## Limits
+
+| Limit | Effect |
+|-------|--------|
+| One boot for all tests | The first failure ends the run: there is no unwinding, so later tests do not run. A test that breaks the machine (a bad GDT) stops the rest |
+| No filters | `cargo test rtc` does not pick tests: the kernel gets no command line from cargo |
+| No `should_panic` | A panic always ends the run as a failure |
+| Unit tests in the binary only | Integration tests (`kernel/tests/*.rs`, each its own kernel and QEMU) need the crate split into a library. That comes when a test needs a kernel of its own, such as a forced double fault at step 6 |
+
+## Tests so far
+
+| Module | Tests |
+|--------|-------|
+| `testing` | The harness runs (`1 + 1 == 2`) |
+| `rtc` | `from_bcd`; `convert` in all four modes, BCD or binary × 24-hour or 12-hour (12 AM is 0, 12 PM is 12, 1 PM is 13); `Display` pads every field |
+| `vga` | Character and colour in a cell; wrapping at the end of a row; scrolling past the last row; a block for bytes outside printable ASCII |
+
+Checked: a deliberately failing `assert_eq!` makes `cargo test` fail with the panic message and
+"QEMU exited 35"; a test that halts forever fails after the timeout, and no QEMU is left.

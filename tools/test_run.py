@@ -61,5 +61,43 @@ class ExecLog(unittest.TestCase):
             run.qemu_args("k", gdb=False, trace=True, headless=True, exec_log="t.log")
 
 
+class TestMode(unittest.TestCase):
+    def test_cargo_test_binary_is_a_test_kernel(self):
+        self.assertTrue(run.is_test_kernel("target/i486-os/debug/build/kernel/59654ee2930c4cb2/out/kernel-59654ee2930c4cb2"))
+        self.assertTrue(run.is_test_kernel("target/i486-os/debug/deps/kernel-0123456789abcdef"))
+
+    def test_cargo_run_binary_is_not(self):
+        for path in ("target/i486-os/debug/kernel", "kernel-0123", "kernel-0123456789ABCDEF",
+                     "kernel-0123456789abcdef.d", "-0123456789abcdef"):
+            self.assertFalse(run.is_test_kernel(path), path)
+
+    def test_qemu_arguments(self):
+        built = run.qemu_args("k", gdb=False, trace=False, headless=False, test=True)
+        self.assertEqual(built[built.index("-serial") + 1], "stdio")  # no monitor mixed in
+        self.assertIn("none", built)  # no window
+        self.assertIn("-no-reboot", built)  # a triple fault exits with status 0
+
+    def test_debug_options_refused(self):
+        for options in ({"gdb": True}, {"trace": True}, {"serial_file": "s.txt"}, {"gdb_socket": "/t/g"}):
+            with self.assertRaises(ValueError):
+                run.qemu_args("k", **{"gdb": False, "trace": False, "headless": True, **options}, test=True)
+
+    def test_verdicts(self):
+        cases = {33: 0, 35: 1, 0: 1, 1: 1, None: 1}
+        for status, expected in cases.items():
+            self.assertEqual(run.test_verdict(status, 60)[0], expected, status)
+        self.assertIn("timeout after 60 s", run.test_verdict(None, 60)[1])
+        self.assertIn("triple fault", run.test_verdict(0, 60)[1])
+
+    def test_run_test_maps_the_status(self):
+        python = sys.executable
+        self.assertEqual(run.run_test([python, "-c", "raise SystemExit(33)"], 10), 0)
+        self.assertEqual(run.run_test([python, "-c", "raise SystemExit(35)"], 10), 1)
+
+    def test_run_test_times_out(self):
+        python = sys.executable
+        self.assertEqual(run.run_test([python, "-c", "import time; time.sleep(10)"], 0.2), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

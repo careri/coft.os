@@ -11,6 +11,14 @@ Also the cargo runner: cargo passes the built ELF path as the first argument.
     ./run.py path/to/kernel --serial-file out.txt   # COM1 to a file instead of the terminal
     ./run.py path/to/kernel --exec-log t.log --one-insn --dfilter 0x100000+0x1b000
                                        # log every executed instruction in that range
+    ./run.py path/to/kernel-0123456789abcdef   # a test kernel (cargo test): pass or fail
+    ./run.py path/to/kernel --test --timeout 30 # force test mode
+
+Test mode (step 4): cargo test gives the runner the kernel's test build, whose file name ends in
+a 16-digit hex hash (`cargo run` gives plain `kernel`). Then QEMU runs headless with COM1 in this
+terminal, at most --timeout seconds, and the kernel reports through isa-debug-exit: status 33
+means every test passed and run.py exits 0. Anything else (35: a test failed, 0: a triple fault
+under -no-reboot, a timeout) makes run.py exit 1.
 
 Before booting, tools/check_elf.py must pass: QEMU's -cpu 486 does not trap every instruction a
 486 lacks, so the static check is the only reliable one.
@@ -20,6 +28,7 @@ The QEMU monitor is on Ctrl-A C when headless; in the window, use Ctrl+Alt+2.
 
 import argparse
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -30,11 +39,32 @@ QEMU = "qemu-system-i386"
 DEBUG_EXIT_PORT = "0xf4"
 GDB_ADDRESS = "tcp:127.0.0.1:1234"  # not -s, which listens on every network interface
 SOCKET_PATH_MAX = 107               # bytes in a Unix socket path (sun_path is 108 with the NUL)
+TEST_PASSED = 33                    # QEMU's status after the kernel writes 0x10 to DEBUG_EXIT_PORT
+TEST_FAILED = 35                    # ... after 0x11 (a test panicked)
+TEST_TIMEOUT = 60                   # seconds
+
+
+def is_test_kernel(path: str) -> bool:
+    """cargo test names its binaries NAME-HASH (16 hex digits); cargo run's is plain NAME."""
+    return re.fullmatch(r".+-[0-9a-f]{16}", os.path.basename(path)) is not None
+
+
+def test_verdict(status: int | None, timeout: float) -> tuple[int, str]:
+    """run.py's exit status and a line for the terminal, from QEMU's status (None: timed out)."""
+    if status == TEST_PASSED:
+        return 0, "run.py: all kernel tests passed"
+    if status is None:
+        return 1, f"run.py: timeout after {timeout:g} s: a test hangs, or the kernel never exits QEMU"
+    if status == TEST_FAILED:
+        return 1, "run.py: a kernel test failed (QEMU exited 35)"
+    if status == 0:
+        return 1, "run.py: QEMU exited 0 without a test result: triple fault or shutdown"
+    return 1, f"run.py: QEMU exited {status}: no test result"
 
 
 def qemu_args(kernel: str, gdb: bool, trace: bool, headless: bool, serial_file: str | None = None,
               exec_log: str | None = None, one_insn: bool = False, dfilter: str | None = None,
-              gdb_socket: str | None = None) -> list[str]:
+              gdb_socket: str | None = None, test: bool = False) -> list[str]:
     args = [
         QEMU,
         "-cpu", "486",
@@ -44,9 +74,13 @@ def qemu_args(kernel: str, gdb: bool, trace: bool, headless: bool, serial_file: 
         "-no-reboot",
         "-device", f"isa-debug-exit,iobase={DEBUG_EXIT_PORT},iosize=0x04",
     ]
-    if headless:
+    if headless or test:
         args += ["-display", "none"]
-    if serial_file:
+    if test and (gdb or gdb_socket or trace or exec_log or serial_file):
+        raise ValueError("test mode takes none of --gdb, --gdb-socket, --trace, --exec-log, --serial-file")
+    if test:
+        args += ["-serial", "stdio"]  # no monitor on it: the output is only the kernel's
+    elif serial_file:
         args += ["-serial", f"file:{serial_file}"]
     elif headless:
         args += ["-serial", "mon:stdio"]
@@ -97,6 +131,10 @@ def main() -> int:
     parser.add_argument("--exec-log", metavar="PATH", help="log each executed block to this file")
     parser.add_argument("--one-insn", action="store_true", help="one instruction per block (slow)")
     parser.add_argument("--dfilter", metavar="RANGE", help="log only this address range, e.g. 0x100000+0x1b000")
+    parser.add_argument("--test", action="store_true",
+                        help="test mode even if the file name has no cargo test hash")
+    parser.add_argument("--timeout", type=float, default=TEST_TIMEOUT, metavar="SECONDS",
+                        help=f"test mode: fail after this long (default {TEST_TIMEOUT})")
     opts = parser.parse_args()
 
     if not shutil.which(QEMU):
@@ -122,13 +160,31 @@ def main() -> int:
         parser.error(f"the gdb socket path is longer than {SOCKET_PATH_MAX} bytes")
     if (opts.one_insn or opts.dfilter) and not opts.exec_log:
         parser.error("--one-insn and --dfilter only change the exec log; add --exec-log")
-    args = qemu_args(opts.kernel, opts.gdb, opts.trace, opts.headless, opts.serial_file,
-                     opts.exec_log, opts.one_insn, opts.dfilter, opts.gdb_socket)
+    test = opts.test or is_test_kernel(opts.kernel)
+    try:
+        args = qemu_args(opts.kernel, opts.gdb, opts.trace, opts.headless, opts.serial_file,
+                         opts.exec_log, opts.one_insn, opts.dfilter, opts.gdb_socket, test)
+    except ValueError as error:
+        parser.error(str(error))
     print(" ".join(args), file=sys.stderr)
     sys.stderr.flush()
+    if test:
+        return run_test(args, opts.timeout)
     # Replace this process with QEMU, so whoever started run.py (cargo, a test) owns QEMU directly
     # and stopping run.py stops QEMU.
     os.execvp(args[0], args)
+
+
+def run_test(args: list[str], timeout: float) -> int:
+    """Run QEMU as a child (not exec: its status must be turned into pass or fail)."""
+    try:
+        # stdin closed: QEMU must not take over the terminal (cargo test may run under one).
+        status = subprocess.run(args, stdin=subprocess.DEVNULL, timeout=timeout).returncode
+    except subprocess.TimeoutExpired:  # subprocess.run has killed QEMU
+        status = None
+    code, line = test_verdict(status, timeout)
+    print(line, file=sys.stderr)
+    return code
 
 
 if __name__ == "__main__":

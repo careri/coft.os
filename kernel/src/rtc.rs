@@ -37,7 +37,7 @@ const READY_POLLS: u32 = 1_000_000;
 const READ_TRIES: u32 = 10;
 
 /// A date and time as the RTC gives it (UTC under QEMU).
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DateTime {
     pub year: u16,
     pub month: u8,
@@ -119,4 +119,83 @@ pub fn read() -> Option<DateTime> {
         last = next;
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 2026-12-27, 13:05:09 (1:05:09 PM), with the hours register given separately.
+    fn raw(hours: u8, bcd: bool) -> Raw {
+        let value = |n: u8| if bcd { (n / 10) << 4 | n % 10 } else { n };
+        Raw([value(9), value(5), hours, value(27), value(12), value(26)])
+    }
+
+    fn at(hour: u8) -> DateTime {
+        DateTime { year: 2026, month: 12, day: 27, hour, minute: 5, second: 9 }
+    }
+
+    #[test_case]
+    fn from_bcd_reads_both_digits() {
+        assert_eq!([0x00, 0x09, 0x10, 0x59, 0x99].map(from_bcd), [0, 9, 10, 59, 99]);
+    }
+
+    #[test_case]
+    fn bcd_24_hour() {
+        // The mode QEMU uses.
+        assert_eq!(convert(raw(0x13, true), HOURS_24), at(13));
+    }
+
+    #[test_case]
+    fn binary_24_hour() {
+        assert_eq!(convert(raw(13, false), BINARY | HOURS_24), at(13));
+    }
+
+    #[test_case]
+    fn bcd_12_hour() {
+        assert_eq!(convert(raw(PM | 0x01, true), 0), at(13)); // 1 PM
+        assert_eq!(convert(raw(0x12, true), 0), at(0)); // 12 AM is midnight
+        assert_eq!(convert(raw(PM | 0x12, true), 0), at(12)); // 12 PM is noon
+        assert_eq!(convert(raw(0x11, true), 0), at(11)); // 11 AM
+    }
+
+    #[test_case]
+    fn binary_12_hour() {
+        assert_eq!(convert(raw(PM | 1, false), BINARY), at(13));
+        assert_eq!(convert(raw(12, false), BINARY), at(0));
+        assert_eq!(convert(raw(PM | 12, false), BINARY), at(12));
+    }
+
+    #[test_case]
+    fn display_pads_every_field() {
+        let time = DateTime { year: 2027, month: 1, day: 2, hour: 3, minute: 4, second: 5 };
+        let mut text = Text::new();
+        core::fmt::write(&mut text, format_args!("{time}")).unwrap();
+        assert_eq!(text.as_str(), "2027-01-02 03:04:05");
+    }
+
+    /// A fixed-size text buffer for formatting without a heap.
+    struct Text {
+        bytes: [u8; 32],
+        length: usize,
+    }
+
+    impl Text {
+        fn new() -> Self {
+            Self { bytes: [0; 32], length: 0 }
+        }
+
+        fn as_str(&self) -> &str {
+            core::str::from_utf8(&self.bytes[..self.length]).unwrap()
+        }
+    }
+
+    impl core::fmt::Write for Text {
+        fn write_str(&mut self, text: &str) -> core::fmt::Result {
+            let end = self.length + text.len();
+            self.bytes.get_mut(self.length..end).ok_or(core::fmt::Error)?.copy_from_slice(text.as_bytes());
+            self.length = end;
+            Ok(())
+        }
+    }
 }

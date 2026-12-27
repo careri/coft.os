@@ -54,3 +54,6 @@ flowchart TD
 
 [`tools/test_output.py`](../toolchain/test-output.md) checks the line on COM1 and on screen row 2,
 and that the time is within 10 seconds of the host's UTC clock. Measured: equal to the second.
+
+QEMU gives BCD and 24-hour mode only, so the other branches of `convert` are covered by kernel
+tests (`cargo test`, see [testing.md](testing.md)): all four modes, including 12 AM and 12 PM.

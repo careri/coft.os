@@ -7,7 +7,7 @@ loaded.
 |-------|--------------|
 | 0. Tools | Exits with status 2 and one line if `qemu-system-i386` is missing |
 | 1. Check | Runs [`tools/check_elf.py`](check-elf.md). If it fails, prints the result and exits with its status without booting. QEMU can't be relied on to catch instructions a 486 lacks (see below), so the static check always runs first |
-| 2. Boot | Prints the full QEMU command line to stderr, then *replaces itself* with QEMU (`os.execvp`). Whoever started `run.py` (cargo, a test script) then owns QEMU directly: stopping that process stops QEMU, and QEMU's exit status is the status |
+| 2. Boot | Prints the full QEMU command line to stderr, then *replaces itself* with QEMU (`os.execvp`). Whoever started `run.py` (cargo, a test script) then owns QEMU directly: stopping that process stops QEMU, and QEMU's exit status is the status. In [test mode](#test-mode) it runs QEMU as a child instead |
 
 ## Usage
 
@@ -19,10 +19,29 @@ loaded.
 | `./run.py <kernel> --gdb-socket <path>` | The same, on a Unix socket; the visualiser's [rsp.py](../viz/rsp.md) uses this |
 | `./run.py <kernel> --trace` | Log every interrupt and CPU reset to stderr |
 | `./run.py <kernel> --serial-file <path>` | COM1 to a file instead of the terminal (the tests use this) |
+| `./run.py <kernel-HASH>`, `./run.py <kernel> --test [--timeout S]` | [Test mode](#test-mode): pass or fail |
 | `./run.py <kernel> --exec-log <path> [--one-insn] [--dfilter <range>]` | Log every executed block (or instruction) to a file or named pipe; the visualiser's [record.py](../viz/record-and-trace.md) uses this |
 
 The flags combine, e.g. `--headless --gdb`. Cargo uses it as the runner, so `cargo run -- <flags>`
-calls it with the built ELF; `cargo test` will too from step 4 (see [cargo-config.md](cargo-config.md)).
+calls it with the built ELF; `cargo test` calls it with the test build (see [cargo-config.md](cargo-config.md)).
+
+## Test mode
+
+`cargo test` passes the kernel's test build, whose file name ends in a 16-digit hex hash
+(`kernel-59654ee2930c4cb2`; `cargo run` passes plain `kernel`). `--test` forces test mode for any
+name. The kernel runs its tests and reports through `isa-debug-exit` (see
+[testing.md](../kernel/testing.md)).
+
+| Step | What happens |
+|------|--------------|
+| QEMU options | `-display none -serial stdio`: no window, COM1 in this terminal with no monitor mixed in. `--gdb`, `--gdb-socket`, `--trace`, `--exec-log` and `--serial-file` are refused |
+| Run | QEMU as a child process (not `exec`), stdin closed, at most `--timeout` seconds (default 60) |
+| Status 33 | Every test passed: exit 0 |
+| Status 35 | A test failed: exit 1 |
+| Status 0 | No test result (a triple fault under `-no-reboot`, or a shutdown): exit 1 |
+| Timeout | QEMU is killed: exit 1 |
+
+Each case prints one `run.py:` line to stderr saying which it was.
 
 ## QEMU options it uses
 
@@ -32,7 +51,7 @@ calls it with the built ELF; `cargo test` will too from step 4 (see [cargo-confi
 | `-m 32M` | 32 MiB of RAM, plenty for this OS and small enough to keep memory maps readable |
 | `-kernel <elf>` | QEMU's built-in Multiboot 1 loader: reads the Multiboot header, loads the 32-bit ELF at its physical address, and jumps to it in protected mode (see [boot.md](../kernel/boot.md)) |
 | `-nic none` | No network card. QEMU adds an e1000 by default, whose boot ROM runs before the kernel; the OS has no network driver |
-| `-no-reboot` | On a triple fault, exit instead of rebooting in a loop. QEMU exits with status 0, so a status of 0 alone never means success (the step 4 test runner checks the `isa-debug-exit` value instead) |
+| `-no-reboot` | On a triple fault, exit instead of rebooting in a loop. QEMU exits with status 0, so a status of 0 alone never means success (test mode checks the `isa-debug-exit` value instead) |
 | `-no-shutdown` | (`--gdb`, `--gdb-socket`, `--trace`) Together with `-no-reboot`: on a triple fault, stop the CPU but keep QEMU running, so gdb and the monitor can still inspect the machine |
 | `-device isa-debug-exit,iobase=0xf4,iosize=0x04` | Writing value `v` to I/O port `0xf4` exits QEMU with status `(v << 1) \| 1`. Kernel tests use it to report pass or fail (step 4) |
 | `-serial stdio` | COM1 goes to this terminal |
@@ -63,3 +82,10 @@ gdb target/i486-os/debug/kernel -ex 'target remote 127.0.0.1:1234'   # terminal 
 ```
 
 In gdb: `break kernel::kmain`, `continue`, `stepi`, `info registers`, `x/8i $eip`.
+
+## Unit tests
+
+[`tools/test_run.py`](../../tools/test_run.py) (15 tests, no QEMU): the gdb stub options and their
+refusals, the exec log options, and test mode: which file names count as a test build, the QEMU
+options, the refused debug options, the status → pass/fail mapping, and `run_test` on a stand-in
+command that exits 33 or 35 or sleeps past the timeout.

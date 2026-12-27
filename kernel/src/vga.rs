@@ -172,3 +172,59 @@ pub static WRITER: SpinLock<Writer> =
 pub fn init() {
     WRITER.lock().clear();
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A writer on an ordinary array instead of the screen.
+    fn writer(cells: &mut [u16; WIDTH * HEIGHT]) -> Writer {
+        // SAFETY: the array has WIDTH * HEIGHT cells and outlives the writer in each test.
+        unsafe { Writer::new(cells.as_mut_ptr(), DEFAULT_ATTRIBUTE) }
+    }
+
+    fn char_at(cells: &[u16; WIDTH * HEIGHT], row: usize, column: usize) -> u8 {
+        cells[row * WIDTH + column] as u8
+    }
+
+    #[test_case]
+    fn writes_character_and_colour() {
+        let mut cells = [0; WIDTH * HEIGHT];
+        let mut screen = writer(&mut cells);
+        screen.write_byte(b'A');
+        assert_eq!(cells[0], 0x0741); // light grey on black, 'A'
+    }
+
+    #[test_case]
+    fn wraps_at_the_end_of_a_row() {
+        let mut cells = [0; WIDTH * HEIGHT];
+        let mut screen = writer(&mut cells);
+        for _ in 0..WIDTH {
+            screen.write_byte(b'x');
+        }
+        screen.write_byte(b'y');
+        assert_eq!((char_at(&cells, 0, WIDTH - 1), char_at(&cells, 1, 0)), (b'x', b'y'));
+    }
+
+    #[test_case]
+    fn scrolls_past_the_last_row() {
+        let mut cells = [0; WIDTH * HEIGHT];
+        let mut screen = writer(&mut cells);
+        for row in 0..HEIGHT {
+            screen.write_byte(b'a' + row as u8);
+            screen.write_byte(b'\n');
+        }
+        // 25 lines and a newline after the last: the first line has scrolled off.
+        assert_eq!(char_at(&cells, 0, 0), b'b');
+        assert_eq!(char_at(&cells, HEIGHT - 2, 0), b'a' + HEIGHT as u8 - 1);
+        assert_eq!(char_at(&cells, HEIGHT - 1, 0), b' ');
+    }
+
+    #[test_case]
+    fn shows_a_block_outside_printable_ascii() {
+        let mut cells = [0; WIDTH * HEIGHT];
+        let mut screen = writer(&mut cells);
+        screen.write_byte(0x07);
+        assert_eq!(char_at(&cells, 0, 0), 0xFE);
+    }
+}

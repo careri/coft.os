@@ -6,5 +6,5 @@ edition = "2024"
 [[bin]]
 name = "kernel"
 path = "src/main.rs"
-test = false
+test = true   # `cargo test` boots the kernel's own tests in QEMU (src/testing.rs)
 bench = false
