@@ -1,7 +1,7 @@
 # Boot visualiser
 
 Tools that show how the OS boots: which code runs, in which order, at which address. They live in
-[`tools/viz/`](../../tools/viz).
+[`tools/viz/`](../../tools/viz). How to use them: [visualiser.md](../toolchain/visualiser.md).
 
 | Part | State | Doc |
 |------|-------|-----|
