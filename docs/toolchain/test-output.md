@@ -23,9 +23,12 @@ cargo build && tools/test_output.py
 | COM1: greeting | A line `Hello from kmain` |
 | COM1: Multiboot info line | A line `Multiboot info at 0x` + 8 hex digits |
 | COM1: COM1-only line | A line `(this line goes to COM1 only)` |
+| COM1: RTC time line | A line `Time (RTC, UTC): YYYY-MM-DD HH:MM:SS` |
+| COM1: RTC time within 10 s of the host (UTC) | That time is within 10 seconds of the host's UTC clock, read right after the run (QEMU's RTC follows the host) |
 | Screen: 3 rows read | The dump had all 240 cells |
 | Screen row 0: greeting | Row 0 reads `Hello from kmain` |
 | Screen row 1: Multiboot info line | Row 1 matches the info line |
+| Screen row 2: RTC time line | Row 2 matches the time line |
 | Screen: no COM1-only line | `serial_println!` text is not on screen |
 | Screen: attribute 0x07 | Every non-blank cell is light grey on black |
 

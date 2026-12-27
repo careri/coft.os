@@ -167,7 +167,11 @@ class RealKernel(unittest.TestCase):
 
     def test_kmain(self):
         kmain = next(fn for fn in self.facts["functions"] if fn["name"] == "kernel::kmain")
-        self.assertEqual(stack_delta(kmain, kmain["instructions"][1]["address"], self.functions), 0x48)
+        # kmain starts with `sub esp,N` (its frame); after it, the return address is at ESP + N.
+        first = kmain["instructions"][0]["text"].split()
+        self.assertEqual(first[0], "sub")
+        frame = int(first[1].split(",")[1], 16)
+        self.assertEqual(stack_delta(kmain, kmain["instructions"][1]["address"], self.functions), frame)
 
 
 if __name__ == "__main__":

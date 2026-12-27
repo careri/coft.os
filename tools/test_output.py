@@ -7,7 +7,8 @@ Boots the kernel in QEMU, paused, with COM1 written to a file. gdb runs it to `h
 (reached after `kmain` has printed) and dumps the first rows of VGA text memory at 0xB8000. Checks:
   * the breakpoint is reached; otherwise the stop reason is shown (e.g. "triple fault at 0x...")
   * COM1 shows "Hello from kmain", the Multiboot info line, and the COM1-only line
-  * screen row 0 shows "Hello from kmain", row 1 the Multiboot info line
+  * screen row 0 shows "Hello from kmain", row 1 the Multiboot info line, row 2 the RTC time
+  * the RTC time on COM1 is within 10 seconds of the host's UTC clock (QEMU's RTC follows it)
   * the COM1-only line is not on screen
   * screen text uses the default attribute (light grey on black, 0x07)
 
@@ -16,6 +17,7 @@ Exits 0 if all checks pass, 1 if a check fails, 2 if the kernel or a tool is mis
 
 import re
 import sys
+from datetime import datetime, timezone
 
 from qemu_session import QemuSession, kernel_path, main_wrapper
 
@@ -27,6 +29,8 @@ DEFAULT_ATTRIBUTE = 0x07
 GREETING = "Hello from kmain"
 INFO_LINE = re.compile(r"Multiboot info at 0x[0-9a-f]{8}")
 SERIAL_ONLY = "(this line goes to COM1 only)"
+TIME_LINE = re.compile(r"Time \(RTC, UTC\): (\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)")
+TIME_SLACK = 10  # seconds between the kernel's read and the host's clock after the run
 
 # One line of gdb's `x/Nhx 0xb8000` dump: "0xb8000:\t0x0748\t0x0765 ..." (address, then cells).
 DUMP_LINE = re.compile(r"^0xb8[0-9a-f]{3}(?: <[^>]*>)?:\s+(.*)$")
@@ -61,6 +65,7 @@ def test() -> int:
             f"x/{VGA_WIDTH * ROWS_TO_READ}hx {VGA_BUFFER:#x}",
         ])
         serial = session.serial_output()
+    host_now = datetime.now(timezone.utc)
     result.require_breakpoint()
     print("ok    halt_forever reached")
 
@@ -69,6 +74,10 @@ def test() -> int:
     texts = [text for text, _ in rows]
     attributes = set().union(*(attrs for _, attrs in rows)) if rows else set()
 
+    times = [m for m in map(TIME_LINE.fullmatch, serial_lines) if m]
+    kernel_now = (datetime.strptime(times[0].group(1), "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
+                  if times else None)
+
     checks = {
         "COM1: greeting": GREETING in serial_lines,
         "COM1: Multiboot info line": any(INFO_LINE.fullmatch(line) for line in serial_lines),
@@ -76,6 +85,10 @@ def test() -> int:
         f"screen: {ROWS_TO_READ} rows read": len(rows) == ROWS_TO_READ,
         "screen row 0: greeting": len(texts) > 0 and texts[0] == GREETING,
         "screen row 1: Multiboot info line": len(texts) > 1 and bool(INFO_LINE.fullmatch(texts[1])),
+        "COM1: RTC time line": kernel_now is not None,
+        f"COM1: RTC time within {TIME_SLACK} s of the host (UTC)":
+            kernel_now is not None and abs((host_now - kernel_now).total_seconds()) <= TIME_SLACK,
+        "screen row 2: RTC time line": len(texts) > 2 and bool(TIME_LINE.fullmatch(texts[2])),
         "screen: no COM1-only line": not any(SERIAL_ONLY in text for text in texts),
         f"screen: attribute {DEFAULT_ATTRIBUTE:#04x}": attributes == {DEFAULT_ATTRIBUTE},
     }
@@ -88,6 +101,7 @@ def test() -> int:
         for text, attrs in rows:
             print(f"{text!r} {sorted(hex(a) for a in attrs)}")
         return 1
+    print(f"      RTC {kernel_now:%F %T}, host {host_now:%F %T} UTC")
     return 0
 
 

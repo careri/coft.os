@@ -50,6 +50,7 @@ not started by a Multiboot loader: EAX = 0x00000000, expected 0x2badb002
 |------|-------|
 | `Hello from kmain` | screen row 0 and COM1 |
 | `Multiboot info at 0x00009500` | screen row 1 and COM1 |
+| `Time (RTC, UTC): 2026-12-27 11:54:43` (from [rtc.md](rtc.md); `Time: RTC not ready` if the clock does not answer) | screen row 2 and COM1 |
 | `(this line goes to COM1 only)` | COM1 |
 
 [`tools/test_output.py`](../toolchain/test-output.md) checks exactly this.

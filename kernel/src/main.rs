@@ -9,6 +9,7 @@
 mod boot;
 mod console;
 mod port;
+mod rtc;
 mod serial;
 mod sync;
 mod vga;
@@ -30,6 +31,10 @@ pub extern "C" fn kmain(magic: u32, multiboot_info: u32) -> ! {
 
     println!("Hello from kmain");
     println!("Multiboot info at {multiboot_info:#010x}");
+    match rtc::read() {
+        Some(now) => println!("Time (RTC, UTC): {now}"),
+        None => println!("Time: RTC not ready"),
+    }
     serial_println!("(this line goes to COM1 only)");
 
     halt_forever()

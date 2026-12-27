@@ -52,7 +52,7 @@ else Step out is refused. That catches `_start` (called by the bootloader) and a
 `tools/viz/test_stackdelta.py` (21 tests): push/pop/sub/add, a negative constant, 16-bit push, flags and `pushad`,
 frame pointer with `leave` and `mov esp, ebp`, other writes to ESP, reads of ESP, a balanced call
 and a `ret 4` callee, a callee that does not return, an indirect call, branches that agree and disagree, a conflict after the PC, a loop, a tail jump, a jump table,
-unreached code; with a kernel build, every `ret` at 0 and `kmain` at 0x48.
+unreached code; with a kernel build, every `ret` at 0 and `kmain` at its frame size (the N of its first `sub esp,N`).
 
 ## Limits
 
