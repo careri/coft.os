@@ -13,6 +13,7 @@ code comments refer to these numbers.
 | 5 | GDT: our own segment descriptors, ring 0 and ring 3 | |
 | 6 | TSS, IDT and CPU exceptions (divide error, page fault, double fault, ...) | |
 | 7 | Hardware interrupts: PIC, timer (PIT), keyboard | |
+| 7b | Optional: kernel command line (`help`, `time`, `uptime`, `clear`, `reboot`), typed on the keyboard or over COM1 | |
 | 8 | Physical memory: Multiboot memory map, frame allocator, reserved ranges | |
 | 9 | Paging, and moving the kernel to the higher half (0xC0000000) | |
 | 10 | Kernel heap: `Box`, `Vec`, `String` | |
