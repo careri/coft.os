@@ -53,14 +53,17 @@ it. One box at a time.
 | This instruction | The sentence with this row's operands put in: "Copies EAX into the 4 bytes at ESP + 0x8" |
 | Address | Function + offset and section; what the address is (the linear address of the first byte); the physical address, computed as address − VMA + LMA of the section; the length and the next address in memory (marked "not the next one that runs" after `jmp`, `ret`, `hlt`) |
 | Machine code | The instruction's bytes, sliced from the section's `bytes` ([elfinfo](elfinfo.md)) |
-| Operands | Each operand: register (role, size), memory (size, segment, address formula, "a slot on the stack"), constant (in decimal), target. Then the ones the text does not show: ESP and the stack slot for `push`/`call`/`ret`, EDX:EAX for `mul`/`div`, ECX/EDI/ES for `rep stos` |
-| Flags | The condition of a `jcc`/`setcc` in words, marked signed or unsigned; flags read and set |
+| Operands | Each operand: register (role, size), memory (size, segment, address formula, "a slot on the stack"; for `lea` only the formula, no segment), constant (in decimal, and as a signed number when the top bit is set: 0xFFFFFF80 = −128), target. Then the ones the text does not show: ESP and the stack slot for `push`/`call`/`ret`, EDX:EAX for `mul`/`div`, ECX/EDI/ES for `rep stos` |
+| Flags | The condition of a `jcc`/`setcc` in words, marked signed or unsigned; flags read; flags changed, with the value when it is fixed ("IF = 0"); flags left undefined |
 | Control flow | For `call`, `ret`, `jmp`, branches, `hlt`: where it goes; the return address a `call` pushes |
-| Before this instruction runs | Live view only, while QEMU is paused and the row is the PC: the registers it uses, the computed memory address (with the segment base), whether a conditional jump is taken, where a `ret` returns |
+| Before this instruction runs | Live view only, while QEMU is paused and the row is the live CPU's PC (not the replay cursor): the registers it uses, the computed memory address (with the segment base), whether a conditional jump is taken, where a `ret` returns |
 
 Follow mode: a box opened on the PC row (the replay cursor, or the live CPU) moves with the PC,
-also into other functions. A box opened on another row stays until the panel shows another
-function.
+also into other functions, and is scrolled into view with its row (the row wins when the box is
+higher than the panel). While the PC is outside the kernel (firmware) the box is hidden; it comes
+back when the PC returns. A box opened on another row stays until the panel shows another
+function. A click that ends a text selection (to copy an address) does not open or close a box.
+The box keeps to the panel's width, also after a resize (a CSS container query).
 
 ## Choices
 

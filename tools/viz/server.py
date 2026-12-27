@@ -437,7 +437,8 @@ def make_handler(live: Live, pages: PageCache, closing: threading.Event, token: 
                 cookie = SimpleCookie(self.headers.get("Cookie", "")).get(self.cookie_name())
             except CookieError:
                 cookie = None
-            if cookie is not None and hmac.compare_digest(cookie.value, token):
+            # Bytes: compare_digest refuses str with non-ASCII characters.
+            if cookie is not None and hmac.compare_digest(cookie.value.encode(), token.encode()):
                 return True
             self.send_json(HTTPStatus.FORBIDDEN, {"error": "no token: open the URL server.py printed"})
             return False
@@ -450,7 +451,7 @@ def make_handler(live: Live, pages: PageCache, closing: threading.Event, token: 
             given = parse_qs(url.query).get("token", [""])[0]
             if url.path != "/" or not given:
                 return False
-            if not hmac.compare_digest(given, token):
+            if not hmac.compare_digest(given.encode(), token.encode()):
                 self.send_json(HTTPStatus.FORBIDDEN, {"error": "wrong token"})
                 return True
             self.send_response(HTTPStatus.SEE_OTHER)

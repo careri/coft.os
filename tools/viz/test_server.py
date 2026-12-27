@@ -451,6 +451,10 @@ class Http(unittest.TestCase):
         self.assertEqual(self.request("GET", "/api/state", cookie=False)[0], 200)
         self.assertEqual(self.request("GET", "/", headers={"Host": "evil.example"}, cookie=False)[0], 403)
 
+    def test_non_ascii_token_is_refused(self):
+        self.assertEqual(self.request("GET", "/?token=%C3%A9", cookie=False)[0], 403)
+        self.assertEqual(self.request("GET", "/", headers={"Cookie": f"os-viz-{self.port}=é"}, cookie=False)[0], 403)
+
     def test_token_url_sets_the_cookie(self):
         connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
         connection.request("GET", f"/?token={TOKEN}")

@@ -1,6 +1,6 @@
 // Instruction details: reads one objdump -M intel line with the tables in ISA (static/isa.json,
 // put into the page by build_page.py) and explains it in words. Logic only: the tables, and the
-// patterns that tests/test_isa.py checks against every kernel instruction, are in isa.json.
+// patterns that tools/viz/test_isa.py checks against every kernel instruction, are in isa.json.
 // isaExplain() returns plain data; boot.js turns it into the box, with text nodes only.
 "use strict";
 
@@ -67,6 +67,24 @@ function isaOperand(text) {
   return {text, kind: null};
 }
 
+// An operand's size in bits: a register's size, or the PTR size of a memory operand; else null.
+function isaOperandBits(op) {
+  if (op.kind === "register") return ISA.registers[op.register].size;
+  if ((op.kind === "memory" || op.kind === "absolute") && op.size) return 8 * ISA.sizes[op.size];
+  return null;
+}
+
+// As test_isa.py: by the first operand's kind; else, for one operand, by its size ("1/8-bit");
+// else by the operand count.
+function isaChooseForm(forms, operands) {
+  if (operands.length && forms[operands[0].kind]) return forms[operands[0].kind];
+  if (operands.length === 1 && operands[0].kind !== null) {
+    const bySize = forms[`1/${isaOperandBits(operands[0])}-bit`];
+    if (bySize) return bySize;
+  }
+  return forms[String(operands.length)] || {};
+}
+
 // What the box needs from the line: prefix, mnemonic, entry with its form applied, operands.
 function isaParse(text) {
   const m = text.trim().match(ISA_PATTERNS.instruction);
@@ -79,8 +97,7 @@ function isaParse(text) {
   const t = rest.match(ISA_PATTERNS.target);
   if (t) operands = [{text: rest, kind: "target", address: parseInt(t[1], 16), symbol: t[2]}];
   else if (rest) operands = rest.split(",").map(isaOperand);
-  const forms = found.entry.forms || {};
-  const form = (operands.length && forms[operands[0].kind]) || forms[String(operands.length)] || {};
+  const form = isaChooseForm(found.entry.forms || {}, operands);
   const entry = {...found.entry, ...form};
   const parsed = {prefix, mnemonic, entry, condition: found.condition, operands};
   if (operands.some((op) => op.kind === null)) parsed.problem = "an operand form that is not parsed yet";
@@ -110,9 +127,16 @@ function isaFormula(op) {
   return text;
 }
 
+// A 32-bit constant with the top bit set is also a negative number: 0xFFFFFF80 = −128.
+function isaSigned(value) {
+  return value >= 0x80000000 && value <= 0xFFFFFFFF ? value - 0x100000000 : null;
+}
+
 function isaImmediateWords(value) {
   if (value >= -9 && value <= 9) return String(value);
-  return `${value < 0 ? "−" + isaHex(-value) : isaHex(value)} (${value})`;
+  const signed = isaSigned(value);
+  const decimal = signed === null ? String(value) : `${value}, or ${String(signed).replace("-", "−")} as a signed number`;
+  return `${value < 0 ? "−" + isaHex(-value) : isaHex(value)} (${decimal})`;
 }
 
 // The operand in a sentence ("EAX", "the 4 bytes at ESP + 0x8", "kernel::kmain").
@@ -143,7 +167,11 @@ function isaOperandLine(op, access, context) {
       const r = ISA.registers[op.register];
       return `${op.register.toUpperCase()}: ${r.role} (${r.size}-bit) — ${role}`;
     }
-    case "immediate": return `${op.text}: a constant in the instruction, ${op.value} in decimal`;
+    case "immediate": {
+      const signed = isaSigned(op.value);
+      const also = signed === null ? "" : ` (${String(signed).replace("-", "−")} as a signed number)`;
+      return `${op.text}: a constant in the instruction, ${op.value} in decimal${also}`;
+    }
     case "target": {
       return `${op.text.split(" ")[0]}: the target address, ${op.symbol}`;
     }
@@ -151,10 +179,14 @@ function isaOperandLine(op, access, context) {
     case "memory":
     case "absolute": {
       const size = ISA.sizes[op.size];
-      const seg = isaSegment(op).toUpperCase();
-      const what = access === "a" ? "an address" : (size ? `${size} bytes of memory` : "memory");
-      const stack = op.base && ISA_STACK_REGISTERS.has(op.base) ? " (a slot on the stack)" : "";
       const name = op.kind === "absolute" && context.symbolAt ? context.symbolAt(op.disp) : null;
+      if (access === "a") {
+        // lea: only the offset is computed; no segment is added and no memory is read.
+        return `${op.text}: the address ${isaFormula(op)}${name ? `, in ${name}` : ""}, computed without a segment — ${role}`;
+      }
+      const seg = isaSegment(op).toUpperCase();
+      const what = size ? `${size} byte${size === 1 ? "" : "s"} of memory` : "memory";
+      const stack = op.base && ISA_STACK_REGISTERS.has(op.base) ? " (a slot on the stack)" : "";
       return `${op.text}: ${what} at ${seg}:${isaFormula(op)}${stack}${name ? `, in ${name}` : ""} — ${role}`;
     }
   }
@@ -165,10 +197,13 @@ function isaOperandLine(op, access, context) {
 function isaRegistersUsed(parsed) {
   const used = new Set();
   const add = (name) => { if (ISA.registers[name]) used.add(name); };
-  for (const op of parsed.operands) {
+  parsed.operands.forEach((op, i) => {
     if (op.kind === "register") add(op.register);
-    if (op.kind === "memory" || op.kind === "absolute") { add(op.base); add(op.index); add(isaSegment(op)); }
-  }
+    if (op.kind === "memory" || op.kind === "absolute") {
+      add(op.base); add(op.index);
+      if (parsed.entry.operands[i] !== "a") add(isaSegment(op));  // lea uses no segment
+    }
+  });
   for (const name of [...parsed.entry.reads, ...parsed.entry.writes]) add(name);
   if (parsed.prefix) for (const name of ISA.prefix_reads[parsed.prefix]) add(name);
   if ([...parsed.entry.reads, ...parsed.entry.writes].includes("stack")) { add("esp"); add("ss"); }
@@ -212,16 +247,21 @@ function isaLive(parsed, ins, live) {
     const seg = live.segments && live.segments[name];
     lines.push(`${name.toUpperCase()} = ${isaHex(value, r.size / 4)}${seg ? ` (base ${isaHex(seg.base, 8)})` : ""}`);
   }
-  for (const op of parsed.operands) {
-    if (op.kind !== "memory" && op.kind !== "absolute") continue;
+  parsed.operands.forEach((op, i) => {
+    if (op.kind !== "memory" && op.kind !== "absolute") return;
     const base = op.base ? isaRegisterValue(op.base, live) : 0;
     const index = op.index ? isaRegisterValue(op.index, live) : 0;
-    const seg = (live.segments || {})[isaSegment(op)];
-    if (base === null || index === null || !seg) continue;
+    if (base === null || index === null) return;
     const offset = (base + index * op.scale + op.disp) >>> 0;
+    if (parsed.entry.operands[i] === "a") {
+      lines.push(`${op.text} → ${isaFormula(op)} = ${isaHex(offset, 8)} (no segment added)`);
+      return;
+    }
+    const seg = (live.segments || {})[isaSegment(op)];
+    if (!seg) return;
     const linear = (seg.base + offset) >>> 0;
     lines.push(`${op.text} → ${isaSegment(op).toUpperCase()} base ${isaHex(seg.base)} + ${isaHex(offset, 8)} = address ${isaHex(linear, 8)}`);
-  }
+  });
   const eflags = live.registers && live.registers.eflags;
   if (parsed.condition && eflags !== undefined) {
     const holds = isaConditionHolds(parsed.condition, eflags);
@@ -288,10 +328,12 @@ function isaExplain(ins, fn, context = {}) {
     parts.instance = isaCapital(isaFill(entry.this, words));
   }
   parts.operands = parsed.operands.map((op, i) => isaOperandLine(op, entry.operands[i], context));
-  const implicit = [...entry.reads, ...entry.writes, ...(parsed.prefix ? ISA.prefix_reads[parsed.prefix] : [])];
-  for (const name of [...new Set(implicit)]) {
+  const prefixReads = parsed.prefix ? ISA.prefix_reads[parsed.prefix] : [];
+  const prefixWrites = parsed.prefix ? ISA.prefix_writes[parsed.prefix] : [];
+  const reads = [...entry.reads, ...prefixReads], writes = [...entry.writes, ...prefixWrites];
+  for (const name of [...new Set([...reads, ...writes])]) {
     if (ISA.registers[name]) {
-      const how = entry.writes.includes(name) ? (entry.reads.includes(name) ? "read and written" : "written") : "read";
+      const how = writes.includes(name) ? (reads.includes(name) ? "read and written" : "written") : "read";
       parts.operands.push(`${name.toUpperCase()} (not written in the text): ${ISA.registers[name].role} — ${how}`);
     } else if (ISA.implicit_operands[name]) {
       parts.operands.push(`${isaCapital(ISA.implicit_operands[name])} (not written in the text)`);
@@ -306,7 +348,13 @@ function isaExplain(ins, fn, context = {}) {
     flags.push(`Condition "${condition.cc}": ${condition.words} — true when ${condition.test}${kind}`);
   }
   if (flagsRead.length) flags.push(`Reads ${flagsRead.join(", ")}`);
-  flags.push(flagsWritten.length ? `Sets ${flagsWritten.join(", ")}` : "Changes no condition flags");
+  // "Changes", not "Sets": a written flag can become 0 or 1. A fixed value is shown: "IF = 0".
+  const values = entry.values || {};
+  const written = flagsWritten.map((f) => (f in values ? `${f} = ${values[f]}` : f));
+  const undefinedFlags = entry.undefined || [];
+  if (written.length) flags.push(`Changes ${written.join(", ")}`);
+  if (undefinedFlags.length) flags.push(`Leaves ${undefinedFlags.join(", ")} undefined: do not rely on them after this`);
+  if (!written.length && !undefinedFlags.length) flags.push("Changes no condition flags");
   parts.flags = flags;
 
   const target = parsed.operands[0];

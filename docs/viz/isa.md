@@ -11,6 +11,7 @@ flowchart LR
     S["testdata/instructions.txt"] --> T
     K["the built kernel (elfinfo)"] --> T
     J --> B["build_page.py: const ISA"] --> X["isa.js: isaExplain()"] --> D["boot.js: the box"]
+    X --> TJ["test_isa_js.py: isa.js in node or Chrome"]
 ```
 
 ## Files
@@ -21,6 +22,7 @@ flowchart LR
 | [`tools/viz/static/isa.js`](../../tools/viz/static/isa.js) | `isaParse(text)`: prefix, mnemonic, table entry, operands. `isaExplain(ins, fn, context)`: the box's parts as plain data. `boot.js` builds the box from them with text nodes only |
 | [`tools/viz/testdata/instructions.txt`](../../tools/viz/testdata/instructions.txt) | One example of each instruction form: a hand-written top (forms the next OS steps bring), then one line per form of the debug kernel |
 | [`tools/viz/test_isa.py`](../../tools/viz/test_isa.py) | Tests (below); `--write-sample` rewrites the kernel part of the sample |
+| [`tools/viz/test_isa_js.py`](../../tools/viz/test_isa_js.py) | Runs `isa.js` itself (below) |
 
 ## `isa.json`
 
@@ -49,8 +51,10 @@ An instruction entry:
 | `this` | The sentence for this row; `{1}`, `{2}`, `{3}` are the operands in words, `{cond}` and `{test}` the condition of a family |
 | `operands` | Access per operand, in Intel order (destination first): `r`, `w`, `rw`, or `a` (only the address is used: `lea`) |
 | `reads`, `writes` | Registers, flags and implicit operands it uses without naming them in the text (ESP for `push`, EDX for `div`, the flags `add` sets) |
+| `values` | Optional: flags it sets to a fixed value, `{"IF": 0}` for `cli`, CF = OF = 0 for `and`. The box shows "Changes IF = 0"; other written flags only by name, as they can become 0 or 1 |
+| `undefined` | Optional: flags left undefined ("do not rely on them"): all six after `div`, SF/ZF/AF/PF after `mul`, AF after `and` and the shifts |
 | `note` | Optional: a common trick, or a 486 difference |
-| `forms` | Optional: changes for another operand count (`imul` with 1 or 3 operands, `ret 0x4`) or kind (`far` for `jmp 0x8:…`) |
+| `forms` | Optional: changes for another operand kind (`far` for `jmp 0x8:…`), for one operand of a size (`1/8-bit`, `1/16-bit`: `mul bl` is AX = AL × BL and leaves EDX alone), or another operand count (`imul` with 1 or 3 operands, `ret 0x4`); chosen in that order |
 
 A condition's `when` is a list of alternatives, each a list of terms `[flag, "==" or "!=", 0, 1 or
 another flag]`: `be` is `[[["CF","==",1]], [["ZF","==",1]]]` (CF = 1 or ZF = 1), `g` is
@@ -73,14 +77,17 @@ parsed yet" instead of a wrong sentence.
 
 ## Tests
 
-`tools/viz/test_isa.py` (10 tests):
+`tools/viz/test_isa.py` (11 tests):
 
 | Test | Checks |
 |------|--------|
 | Sample | Every line of `instructions.txt` parses: a table entry, each operand matches one pattern, the operand count fits the entry. The forms from the plan review are in the sample. Parts of a few lines; unknown text is reported |
 | Real kernel | The same for every instruction of the built debug kernel (skipped without a build) |
-| Tables | Every entry has its fields; placeholders fit the operand count; every name in `reads`/`writes` is a register, flag or implicit operand; condition terms use known flags; register parents and size suffixes resolve |
+| Tables | Every entry has its fields; placeholders fit the operand count; every name in `reads`/`writes` is a register, flag or implicit operand; `values` are written flags, 0 or 1; `undefined` flags are not also written; condition terms use known flags; register parents and size suffixes resolve; forms by operand size |
 
-The JavaScript side was checked in headless Chrome: `isaExplain()` on all 17,170 kernel
-instructions and the sample, with live values, without an exception and with nothing left
-unparsed.
+`tools/viz/test_isa_js.py` (2 tests) runs `isa.js` in node, or in headless Chrome when node is not
+installed (skipped without either; about 0.3 s): `isaExplain()` on every sample line without a
+problem or an exception, and 16 fixed cases: a memory address from live registers, a jump taken and
+not taken, `sete`, AL from EAX for `mul bl`, DX for `in`, `lea` without a segment, the `ret` target,
+ECX read and written by `rep stos`, "Changes IF = 0", undefined flags after `div`, −128 for
+`0xffffff80`, "1 byte".

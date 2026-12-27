@@ -31,6 +31,14 @@ sar    eax,cl
 ret    0x4
 cld
 nop
+cli
+clc
+mul    bl
+imul   cx
+div    BYTE PTR [eax]
+idiv   ecx
+add    eax,0xffffff80
+lea    eax,[esp+0x8]
 
 # --- from the kernel (test_isa.py --write-sample) ---
 push   esi

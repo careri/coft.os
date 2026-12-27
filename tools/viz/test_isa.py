@@ -57,6 +57,29 @@ def operand_kind(text: str) -> str:
     return kinds[0]
 
 
+def operand_bits(text: str, kind: str) -> int | None:
+    """The size of an operand in bits: a register's size, or the PTR size of a memory operand."""
+    if kind == "register":
+        return ISA["registers"][text]["size"]
+    if kind in ("memory", "absolute"):
+        pattern = next(p["pattern"] for p in ISA["operand_patterns"] if p["kind"] == kind)
+        size = re.search(pattern, text).group(1)
+        return 8 * ISA["sizes"][size] if size else None
+    return None
+
+
+def choose_form(forms: dict, operands: list[tuple[str, str]]) -> dict:
+    """As isa.js: by the first operand's kind; else, for one operand, by its size ("1/8-bit");
+    else by the operand count."""
+    if operands and operands[0][1] in forms:
+        return forms[operands[0][1]]
+    if len(operands) == 1:
+        bits = operand_bits(*operands[0])
+        if f"1/{bits}-bit" in forms:
+            return forms[f"1/{bits}-bit"]
+    return forms.get(str(len(operands)), {})
+
+
 def parse(text: str) -> dict:
     """What isa.js reads from one objdump line: prefix, mnemonic, entry, form, operands."""
     match = re.search(ISA["instruction_pattern"], text)
@@ -71,12 +94,7 @@ def parse(text: str) -> dict:
         operands = [(rest, "target")]
     else:
         operands = [(op, operand_kind(op)) for op in rest.split(",")]
-    forms = entry.get("forms", {})
-    form = {}
-    if operands and operands[0][1] in forms:
-        form = forms[operands[0][1]]
-    elif str(len(operands)) in forms:
-        form = forms[str(len(operands))]
+    form = choose_form(entry.get("forms", {}), operands)
     access = form.get("operands", entry["operands"])
     if len(access) != len(operands):
         raise ParseError(f"{text!r}: {len(operands)} operands, the entry expects {len(access)}")
@@ -180,6 +198,20 @@ class Tables(unittest.TestCase):
                 self.assertLessEqual(int(used), len(entry["operands"]), f"{name}: {{{used}}}")
             for register in entry["reads"] + entry["writes"]:
                 self.assertIn(register, self.names(), name)
+            # values: flags the instruction sets to a fixed value; undefined: flags left undefined.
+            for flag, value in entry.get("values", {}).items():
+                self.assertIn(flag, entry["writes"], name)
+                self.assertIn(value, (0, 1), name)
+            for flag in entry.get("undefined", []):
+                self.assertIn(flag, ISA["flags"], name)
+                self.assertNotIn(flag, entry["writes"], name)
+
+    def test_forms_by_operand_size(self):
+        self.assertEqual(parse("mul    bl")["form"]["this"], "AX = AL × {1}, unsigned")
+        self.assertEqual(parse("div    WORD PTR [eax]")["form"]["this"], "AX = DX:AX ÷ {1}, DX = the remainder, unsigned")
+        self.assertEqual(parse("mul    ecx")["form"], {})
+        self.assertEqual(parse("imul   eax,ecx")["form"], {})            # two operands: no size form
+        self.assertEqual(parse("imul   cx")["form"]["this"], "DX:AX = AX × {1}, signed")
 
     def test_conditions(self):
         for name, condition in ISA["conditions"].items():

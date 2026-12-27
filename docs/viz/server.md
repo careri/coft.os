@@ -95,13 +95,13 @@ actions exist in the API).
 
 ## Tests
 
-`tools/viz/test_server.py` (38 tests, no QEMU): `info registers` and `xp` parsing; the `Live`
+`tools/viz/test_server.py` (39 tests, no QEMU): `info registers` and `xp` parsing; the `Live`
 state machine with a fake session and gdb stub (start at the reset vector, refused actions, step,
 run + pause, a step that does not end, reset and stop, a lost connection, any failure in Start,
 the kernel hash, listeners); temporary breakpoints (Step over a call and anything else, no
 instruction map and its warning, Run to, Run to the PC, a `rep` row, inside an instruction, a bad
 address, Pause and Stop remove them); the facts cache; the page cache rebuilding on a new trace; the HTTP checks on a real
-server on a free port (token, token URL, no-token mode, other Host, form POST, refused POST closes the
+server on a free port (token, token URL, a non-ASCII token, no-token mode, other Host, form POST, refused POST closes the
 connection, bad JSON, other Origin, 409, 503, SSE, `run_to` with its address).
 
 Checked with QEMU 10.2.1 and the debug kernel: Start gives PC 0xFFFFFFF0; two steps give 0xFE05B

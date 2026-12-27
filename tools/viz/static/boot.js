@@ -344,10 +344,19 @@ for (const fn of FACTS.functions) for (const ins of fn.instructions) functionOfI
 function followPc(pc) {
   currentPc = pc;
   const fnAddress = functionOfInstruction.get(pc);
-  if (fnAddress === undefined) return undefined;
+  if (fnAddress === undefined) {
+    // Outside the kernel (firmware): a following box would show the old row with old values.
+    if (details && details.follow) { removeDetailsRow(); details = {...details, row: null}; }
+    return undefined;
+  }
   if (shownFunction !== fnAddress) showFunction(fnAddress, {highlight: pc});
   else markInstruction(pc);
-  if (details && details.follow) openDetails(pc, {follow: true, scroll: false});
+  if (details && details.follow) {
+    openDetails(pc, {follow: true, scroll: false});
+    // The box under the row: its bottom into view, then the row's top (the row wins when the box
+    // is higher than the panel).
+    if (details.row) { scrollPanelTo(details.row); scrollPanelTo(shownRows.get(pc)); }
+  }
   document.querySelectorAll(".tree .fn.current").forEach((n) => n.classList.remove("current"));
   document.querySelectorAll(`.tree .fn[data-address="${fnAddress}"]`).forEach((n) => n.classList.add("current"));
   return functionsByAddress.get(fnAddress);
@@ -359,6 +368,7 @@ function followPc(pc) {
 // follow: opened on the PC row; it then moves with the PC (replay steps, live steps). Else it
 // stays on its row until the panel shows another function.
 let currentPc = null;           // the last PC given to followPc (replay cursor or live CPU)
+// Live values belong to the live CPU's PC (liveState.pc), never to the replay cursor.
 let details = null;             // {address, follow, row}
 let liveState = null;           // set by live.js: the state while QEMU is paused, else null
 
@@ -398,7 +408,7 @@ function openDetails(address, {follow = false, scroll = true} = {}) {
   const ins = fn && fn.instructions.find((i) => i.address === address);
   if (!row || !ins) { details = follow ? {address, follow, row: null} : null; return; }
   const parts = isaExplain(ins, fn, {sections: FACTS.sections, symbolAt,
-                                     live: address === currentPc ? liveState : null});
+                                     live: liveState && address === liveState.pc ? liveState : null});
   const box = el("div", {class: "ins-details"});
   const section = (title, ...content) => box.append(el("h4", {}, title), ...content);
   const list = (lines) => el("ul", {}, ...lines.map((line) => el("li", {}, ...richText(line))));
@@ -417,13 +427,11 @@ function openDetails(address, {follow = false, scroll = true} = {}) {
   if (parts.flags) section("Flags", list(parts.flags));
   if (parts.flow) section("Control flow", el("p", {}, parts.flow));
   if (parts.live) section("Before this instruction runs", list(parts.live.length ? parts.live : ["This instruction uses no registers."]));
-  else if (follow && address === currentPc && LIVE) {
+  else if (follow && LIVE && !liveState) {
     box.append(el("p", {class: "muted"}, "Live values show here while QEMU is paused."));
   }
-  // Long symbol rows make the table wider than the panel: keep the box to the panel's width,
-  // stuck to its left edge.
-  const panel = document.getElementById("disasm");
-  box.style.maxWidth = `${panel.clientWidth - 26}px`;
+  // Long symbol rows make the table wider than the panel: the CSS keeps the box to the panel's
+  // width (a container query, so it follows a resize), stuck to its left edge.
   const detailsRow = el("tr", {class: "details"}, el("td", {colspan: "2"}, box));
   row.after(detailsRow);
   row.classList.add("open");
@@ -499,6 +507,7 @@ function showFunction(address, {reveal: doReveal = false, highlight = null} = {}
     const row = el("tr", {class: "k-" + ins.kind}, addressCell, el("td", {class: "text"}, text));
     row.addEventListener("click", (event) => {
       if (event.target.closest("a")) return;  // links go to their target
+      if (getSelection().toString()) return;  // the end of a drag that selected text
       toggleDetails(ins.address);
     });
     shownRows.set(ins.address, row);
