@@ -58,6 +58,7 @@ KEEPALIVE = 15        # seconds between SSE comments, so a dead page is noticed
 MAX_BODY = 1024
 VGA_BUFFER, VGA_CELLS = 0xB8000, 80 * 25
 STACK_WORDS = 8
+STEP_OFF_LIMIT = 256  # Run to the PC: steps to leave the row (a `rep` row repeats in place)
 ACTIONS = ("start", "run", "pause", "step", "step_over", "run_to", "reset", "stop")
 
 # `info registers`: "CS =f000 ffff0000 0000ffff 00009b00" (selector, base, limit, flags).
@@ -91,14 +92,33 @@ def parse_xp(text: str, unit: int) -> dict[int, int]:
     return memory
 
 
+class FactsCache:
+    """`elfinfo.analyse` of the kernel, redone only when the kernel file changes. Shared by the page
+    and by Live (instruction map), so Start does not run objdump again."""
+
+    def __init__(self, kernel: Path):
+        self.kernel = kernel
+        self.key, self.facts = None, None
+        self.lock = threading.Lock()
+
+    def get(self) -> dict:
+        with self.lock:
+            stat = self.kernel.stat()
+            key = (stat.st_mtime_ns, stat.st_size)
+            if key != self.key:
+                self.facts = elfinfo.analyse(self.kernel)
+                self.key = key
+            return self.facts
+
+
 class Live:
     """At most one QEMU, driven through one RSP connection. Every change of state is published
     to the subscribed queues (one per open event stream)."""
 
     def __init__(self, kernel: Path, session_factory=None, connect=rsp.RspClient.connect_unix,
-                 analyse=elfinfo.analyse):
+                 facts=None):
         self.kernel = kernel
-        self.analyse = analyse
+        self.facts = facts or FactsCache(kernel).get
         self.session_factory = session_factory or (
             lambda: QemuSession(kernel, gdb_socket=True, handle_sigterm=False))
         self.connect = connect
@@ -111,6 +131,8 @@ class Live:
         self.state = {"status": "stopped"}
         self.kernel_sha256 = None           # of the kernel the running QEMU loaded
         self.code: dict[int, dict] = {}     # its instructions by address (elfinfo), for Step over
+        self.kernel_range = None            # (start, end) of the kernel image, for Run to
+        self.code_problem = None            # why there is no instruction map, shown on the page
         self.temporary: set[int] = set()    # breakpoints that Step over and Run to set
 
     # -------------------------------------------------------------------------------- listeners
@@ -163,7 +185,7 @@ class Live:
             sha256 = hashlib.sha256(self.kernel.read_bytes()).hexdigest()
         except OSError:
             sha256 = None  # QEMU then fails to load it too and says why
-        code = self._load_code()
+        code, kernel_range, code_problem = self._load_code()
         session = self.session_factory()
         session.__enter__()
         try:
@@ -173,7 +195,8 @@ class Live:
             if isinstance(error, OSError):
                 raise SessionError(f"cannot connect to the gdb stub: {error}") from error
             raise
-        self.session, self.gdb, self.kernel_sha256, self.code = session, gdb, sha256, code
+        self.session, self.gdb, self.kernel_sha256 = session, gdb, sha256
+        self.code, self.kernel_range, self.code_problem = code, kernel_range, code_problem
         self.temporary = set()
         self.generation += 1
         try:
@@ -203,16 +226,29 @@ class Live:
         self._require("paused")
         if isinstance(address, bool) or not isinstance(address, int) or not 0 <= address <= 0xFFFFFFFF:
             raise ControlError("run_to needs an address: a number from 0 to 0xFFFFFFFF")
+        if (self.code and self.kernel_range and self.kernel_range[0] <= address < self.kernel_range[1]
+                and address not in self.code):
+            # A breakpoint inside an instruction (or on data) is never hit.
+            raise ControlError(f"{address:#x} is not the start of an instruction")
         if address == self.state["pc"]:
             # Already there: go on to the next time it runs (a breakpoint under the PC would stop
-            # at once).
-            try:
-                stop = self.gdb.step(timeout=STEP_TIMEOUT)
-            except rsp.RspTimeout:
-                self._running("the step did not end (hlt?): Pause to stop it")
-                return
+            # at once). A `rep` row stays on the PC for each repeat, so step until it moves.
+            stop = None
+            for _ in range(STEP_OFF_LIMIT):
+                try:
+                    stop = self.gdb.step(timeout=STEP_TIMEOUT)
+                except rsp.RspTimeout:
+                    self._running("the step did not end (hlt?): Pause to stop it")
+                    return
+                if self._linear_pc() != address:
+                    break
             self._snapshot("paused", stop.name)
         self._continue_to(address, f"running to {address:#x}")
+
+    def _linear_pc(self) -> int:
+        """CS base + EIP; the CS base is taken from the last snapshot (a step does not change it
+        unless it loads CS, which then shows in the next snapshot)."""
+        return (self.state["segments"]["cs"]["base"] + self.gdb.registers()["eip"]) & 0xFFFFFFFF
 
     def _continue_to(self, address: int, note: str) -> None:
         self.gdb.insert_breakpoint(address)
@@ -302,15 +338,19 @@ class Live:
             self.session = None
         self.publish({"status": "exited", "note": f"QEMU went away: {why}"})
 
-    def _load_code(self) -> dict[int, dict]:
-        """The kernel's instructions by address; empty if it cannot be read (Step over then steps)."""
+    def _load_code(self) -> tuple[dict[int, dict], tuple[int, int] | None, str | None]:
+        """The kernel's instructions by address and its range; if it cannot be read, an empty map
+        and why (Step over then steps, Run to takes any address)."""
         try:
-            facts = self.analyse(self.kernel)
+            facts = self.facts()
         except Exception as error:  # noqa: BLE001 - objdump missing, a half-written kernel, ...
-            print(f"server.py: no instruction map, Step over will step: {error}", file=sys.stderr)
-            return {}
-        return {instruction["address"]: instruction
+            problem = f"no instruction map, Step over steps: {error}"
+            print(f"server.py: {problem}", file=sys.stderr)
+            return {}, None, problem
+        code = {instruction["address"]: instruction
                 for function in facts["functions"] for instruction in function["instructions"]}
+        kernel_range = facts.get("kernel_range")
+        return code, (kernel_range["start"], kernel_range["end"]) if kernel_range else None, None
 
     def _snapshot(self, status: str, stop: str) -> None:
         gdb = self.gdb
@@ -331,14 +371,16 @@ class Live:
             "vga": [memory.get(VGA_BUFFER + 2 * i, 0) for i in range(VGA_CELLS)],
             "com1": self.session.serial_output(),
             "kernel_sha256": self.kernel_sha256,
+            "warning": self.code_problem,
         })
 
 
 class PageCache:
     """The page for the current kernel, rebuilt when the kernel file or the trace file changes."""
 
-    def __init__(self, kernel: Path, trace: Path):
+    def __init__(self, kernel: Path, trace: Path, facts: FactsCache | None = None):
         self.kernel, self.trace = kernel, trace
+        self.facts = facts or FactsCache(kernel)
         self.key, self.page = None, None
         self.lock = threading.Lock()
 
@@ -352,7 +394,7 @@ class PageCache:
                 trace_key = None  # no recording (yet)
             key = (stat.st_mtime_ns, stat.st_size, trace_key)
             if key != self.key:
-                facts = elfinfo.analyse(self.kernel)
+                facts = self.facts.get()
                 try:
                     trace, problem = build_page.load_trace(self.trace, facts)
                 except (OSError, ValueError) as error:
@@ -533,12 +575,13 @@ def main() -> int:
     if not kernel.is_file():
         print(f"server.py: no kernel at {kernel} (run cargo build)", file=sys.stderr)
         return 2
-    live = Live(kernel)
+    facts = FactsCache(kernel)
+    live = Live(kernel, facts=facts.get)
     closing = threading.Event()
     token = secrets.token_urlsafe(16) if args.token else None
     try:
         server = ThreadingHTTPServer(("127.0.0.1", args.port),
-                                     make_handler(live, PageCache(kernel, Path(args.trace)), closing, token))
+                                     make_handler(live, PageCache(kernel, Path(args.trace), facts), closing, token))
     except OSError as error:
         print(f"server.py: cannot listen on 127.0.0.1:{args.port}: {error}", file=sys.stderr)
         return 2

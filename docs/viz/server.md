@@ -48,6 +48,7 @@ connection, so an unread body is never read as the next request.
 | `segments`, `cr0`, `halted` | Selector and base of each segment register, CR0 and the HLT flag, from the monitor's `info registers` |
 | `pc` | Linear PC = CS base + EIP. At reset this is 0xFFFFFFF0: CS is 0xF000 but its base is 0xFFFF0000, so the base comes from QEMU, not from CS × 16 |
 | `stack` | 8 words from SS base + ESP (monitor `xp`, physical) |
+| `warning` | Set when Start could not build the instruction map ("no instruction map, Step over steps: …"); the page shows it in the status line |
 | `kernel_sha256` | SHA-256 of the kernel file at Start. The page compares it with its own kernel and shows "kernel changed since Start: Reset to load it" after a rebuild |
 | `vga`, `com1` | The 2000 VGA cells (monitor `xp` at 0xB8000, physical, so it keeps working once paging maps the kernel high) and COM1 so far |
 
@@ -59,8 +60,8 @@ connection, so an unread body is never read as the next request.
 | Run | paused | `c`; a waiter thread waits for the stop reply and then reads the state |
 | Pause | running | the byte `0x03`; the waiter publishes the paused state |
 | Step | paused | `s`. If no stop reply comes within 2 s (a `hlt` with interrupts off never ends), the state becomes running and Pause stops it |
-| Step over | paused | On a `call` (from the instruction map that Start reads with `elfinfo.py`): a temporary breakpoint at the next instruction, then as Run. Anything else, outside the kernel, or no map: Step. A call that never returns (`halt_forever`) stays running; Pause stops it. In a recursive function the breakpoint can be hit by a deeper call first |
-| Run to | paused | A temporary breakpoint at `address`, then as Run. If the PC is already there, one step first, so it runs to the next time that address runs. Not a number from 0 to 0xFFFFFFFF: 409 |
+| Step over | paused | On a `call` (from the instruction map: the `elfinfo.py` facts, shared with the page and redone only when the kernel file changes): a temporary breakpoint at the next instruction, then as Run. Anything else, outside the kernel, or no map: Step. A call that never returns (`halt_forever`) stays running; Pause stops it. In a recursive function the breakpoint can be hit by a deeper call first |
+| Run to | paused | A temporary breakpoint at `address`, then as Run. If the PC is already there, it steps until the PC moves (at most 256 steps, for a `rep` row), so it runs to the next time that address runs. 409 if it is not a number from 0 to 0xFFFFFFFF, or if it is inside the kernel but not the start of an instruction (that breakpoint would never be hit) |
 | Reset | paused, running | Stop, then Start: `system_reset` would make QEMU exit under `-no-reboot` |
 | Stop | always | Close the connection, terminate QEMU |
 
@@ -94,11 +95,12 @@ actions exist in the API).
 
 ## Tests
 
-`tools/viz/test_server.py` (35 tests, no QEMU): `info registers` and `xp` parsing; the `Live`
+`tools/viz/test_server.py` (38 tests, no QEMU): `info registers` and `xp` parsing; the `Live`
 state machine with a fake session and gdb stub (start at the reset vector, refused actions, step,
 run + pause, a step that does not end, reset and stop, a lost connection, any failure in Start,
 the kernel hash, listeners); temporary breakpoints (Step over a call and anything else, no
-instruction map, Run to, Run to the PC, a bad address, Pause and Stop remove them); the page cache rebuilding on a new trace; the HTTP checks on a real
+instruction map and its warning, Run to, Run to the PC, a `rep` row, inside an instruction, a bad
+address, Pause and Stop remove them); the facts cache; the page cache rebuilding on a new trace; the HTTP checks on a real
 server on a free port (token, token URL, no-token mode, other Host, form POST, refused POST closes the
 connection, bad JSON, other Origin, 409, 503, SSE, `run_to` with its address).
 
@@ -107,4 +109,5 @@ and 0xFE062 (BIOS, real mode); Run then Pause stops in `halt_forever` with HLT=1
 "Hello from kmain"; a step there turns into running, Pause stops it; Reset and Stop leave no QEMU. Run to 0x1019BD
 stops at `_start`; Run to `kmain`, three steps, then Step over `call kernel::serial::init` stops at
 0x101650, the next row; Run to `kmain` again never gets there, Pause stops in `halt_forever` and a
-following Run does not stop at the old breakpoint.
+following Run does not stop at the old breakpoint. Run to 0x101641 (inside `kmain`'s first
+instruction): 409.

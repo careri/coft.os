@@ -49,8 +49,9 @@ class Parsing(unittest.TestCase):
 
 
 class FakeGdb:
-    def __init__(self, step_hangs=False):
+    def __init__(self, step_hangs=False, repeats=0):
         self.step_hangs = step_hangs
+        self.repeats = repeats  # steps that stay on the PC, as on a `rep` row
         self.stopped = threading.Event()
         self.closed = False
         self.eip = 0xFFF0
@@ -71,6 +72,10 @@ class FakeGdb:
     def step(self, timeout=None):
         if self.step_hangs:
             raise rsp.RspTimeout("no answer")
+        self.calls.append("s")
+        if self.repeats:
+            self.repeats -= 1
+            return rsp.StopReply("T", 5)
         self.eip += 1
         return rsp.StopReply("T", 5)
 
@@ -124,7 +129,7 @@ class FakeSession:
 FACTS = {"functions": [{"name": "f", "address": 0xFFFFFFF0, "instructions": [
     {"address": 0xFFFFFFF0, "text": "call   ffffff00 <g>", "kind": "call", "length": 5},
     {"address": 0xFFFFFFF5, "text": "nop", "kind": "other", "length": 1},
-]}]}
+]}], "kernel_range": {"start": 0xFFFFFFF0, "end": 0xFFFFFFF8}}
 
 
 def fake_live(**gdb_options):
@@ -138,7 +143,7 @@ def fake_live(**gdb_options):
         gdbs.append(FakeGdb(**gdb_options))
         return gdbs[-1]
 
-    live = server.Live(Path("/kernel"), session_factory=session, connect=connect, analyse=lambda kernel: FACTS)
+    live = server.Live(Path("/kernel"), session_factory=session, connect=connect, facts=lambda: FACTS)
     return live, sessions, gdbs
 
 
@@ -276,13 +281,14 @@ class TemporaryBreakpoints(unittest.TestCase):
         gdbs[0].eip = 0xFFF5  # the nop
         live.control("step")  # now on 0xFFFFFFF6: not in the map either
         self.assertEqual(live.control("step_over")["pc"], 0xFFFFFFF7)
-        self.assertEqual(gdbs[0].calls, [])
+        self.assertEqual(gdbs[0].calls, ["s", "s"])
 
     def test_no_instruction_map_means_step(self):
         live, _, gdbs = fake_live()
-        live.analyse = lambda kernel: (_ for _ in ()).throw(OSError("no objdump"))
-        live.control("start")
+        live.facts = lambda: (_ for _ in ()).throw(OSError("no objdump"))
+        self.assertIn("no instruction map", live.control("start")["warning"])
         self.assertEqual(live.control("step_over")["pc"], 0xFFFFFFF1)
+        live.control("run_to", 0xFFFFFFF3)  # no map: any address is taken
 
     def test_run_to(self):
         live, _, gdbs = fake_live()
@@ -296,7 +302,21 @@ class TemporaryBreakpoints(unittest.TestCase):
         live, _, gdbs = fake_live()
         live.control("start")
         live.control("run_to", 0xFFFFFFF0)
-        self.assertEqual(gdbs[0].calls[0], ("Z0", 0xFFFFFFF0))  # after one step, not before
+        self.assertEqual(gdbs[0].calls[:2], ["s", ("Z0", 0xFFFFFFF0)])  # after one step, not before
+
+    def test_run_to_the_pc_on_a_rep_row_steps_until_it_moves(self):
+        live, _, gdbs = fake_live(repeats=3)
+        live.control("start")
+        live.control("run_to", 0xFFFFFFF0)
+        self.assertEqual(gdbs[0].calls[:5], ["s", "s", "s", "s", ("Z0", 0xFFFFFFF0)])
+
+    def test_run_to_inside_an_instruction_is_refused(self):
+        live, _, gdbs = fake_live()
+        live.control("start")
+        with self.assertRaises(server.ControlError):
+            live.control("run_to", 0xFFFFFFF1)  # inside the call
+        self.assertEqual(gdbs[0].calls, [])
+        self.assertIsNone(live.state["warning"])
 
     def test_run_to_needs_an_address(self):
         live, _, _ = fake_live()
@@ -324,6 +344,23 @@ class TemporaryBreakpoints(unittest.TestCase):
         live.control("run_to", 0x100000)
         live.control("stop")
         self.assertEqual(live.temporary, set())
+
+
+class FactsCacheTests(unittest.TestCase):
+    def test_analysed_once_per_kernel_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            kernel = Path(tmp) / "kernel"
+            kernel.write_bytes(b"k")
+            runs = []
+            original = server.elfinfo.analyse
+            server.elfinfo.analyse = lambda path: runs.append(1) or {"run": len(runs)}
+            try:
+                facts = server.FactsCache(kernel)
+                self.assertEqual([facts.get(), facts.get()], [{"run": 1}, {"run": 1}])
+                kernel.write_bytes(b"kernel v2")
+                self.assertEqual(facts.get(), {"run": 2})
+            finally:
+                server.elfinfo.analyse = original
 
 
 class PageCacheTests(unittest.TestCase):

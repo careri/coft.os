@@ -64,6 +64,7 @@ function initLive() {
     if (state.kernel_sha256 && state.kernel_sha256 !== FACTS.kernel.sha256) {
       parts.push("· kernel changed since Start: Reset to load it");
     }
+    if (state.warning) parts.push("· " + state.warning);
     status.textContent = "QEMU: " + parts.join(" ") + (state.note ? " · " + state.note : "");
 
     // The details box shows register values only while paused: they are the values before the
