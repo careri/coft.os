@@ -35,7 +35,7 @@ flowchart LR
 | `GET /` | The page, built like `build_page.py` does (kernel facts, `target/viz/boot.json` if it matches the kernel) with `LIVE = true`. Rebuilt when the kernel file or the trace file changes; 503 if the kernel cannot be read (cargo still writing it) |
 | `GET /api/state` | The current state (below) |
 | `GET /api/events` | Server-Sent Events: the current state at once, then the state after every change; a comment line every 15 s. The browser's `EventSource` reconnects by itself |
-| `POST /api/control` | `{"action": "start" \| "run" \| "pause" \| "step" \| "step_over" \| "step_out" \| "reset" \| "stop"}`, or `{"action": "run_to", "address": N}` (N a number, the linear address) → `{"ok": true, "state": …}`; 409 with `{"error"}` if the action does not fit the state; 500 if QEMU or the gdb stub fails |
+| `POST /api/control` | `{"action": "start" \| "run" \| "pause" \| "step" \| "step_over" \| "step_out" \| "reset" \| "stop"}`, `{"action": "run_to", "address": N}` (N a number, the linear address), or `{"action": "animate", "rate": R}` (R steps per second, 1–50; optional, default 10 or the last rate) → `{"ok": true, "state": …}`; 409 with `{"error"}` if the action does not fit the state; 500 if QEMU or the gdb stub fails |
 
 With `--token`, every request except the token URL needs the cookie (else 403). A refused request closes the
 connection, so an unread body is never read as the next request.
@@ -49,6 +49,7 @@ connection, so an unread body is never read as the next request.
 | `pc` | Linear PC = CS base + EIP. At reset this is 0xFFFFFFF0: CS is 0xF000 but its base is 0xFFFF0000, so the base comes from QEMU, not from CS × 16 |
 | `stack` | 8 words from SS base + ESP (monitor `xp`, physical) |
 | `warning` | Set when Start could not build the instruction map ("no instruction map, Step over steps: …"); the page shows it in the status line |
+| `rate` | Animate's steps per second (also kept while paused, for the slider) |
 | `kernel_sha256` | SHA-256 of the kernel file at Start. The page compares it with its own kernel and shows "kernel changed since Start: Reset to load it" after a rebuild |
 | `vga`, `com1` | The 2000 VGA cells (monitor `xp` at 0xB8000, physical, so it keeps working once paging maps the kernel high) and COM1 so far |
 
@@ -58,18 +59,19 @@ connection, so an unread body is never read as the next request.
 |--------|--------------|------|
 | Start | stopped, exited | QEMU paused at the reset vector (`QemuSession(gdb_socket=True)`); connect; read the state |
 | Run | paused | `c`; a waiter thread waits for the stop reply and then reads the state |
-| Pause | running | the byte `0x03`; the waiter publishes the paused state |
+| Pause | running, animating | Running: the byte `0x03`; the waiter publishes the paused state. Animating: the thread stops; the state is the last step's |
 | Step | paused | `s`. If no stop reply comes within 2 s (a `hlt` with interrupts off never ends), the state becomes running and Pause stops it |
 | Step over | paused | On a `call` (from the instruction map: the `elfinfo.py` facts, shared with the page and redone only when the kernel file changes): a temporary breakpoint at the next instruction, then as Run. Anything else, outside the kernel, or no map: Step. A call that never returns (`halt_forever`) stays running; Pause stops it. In a recursive function the breakpoint can be hit by a deeper call first |
 | Step out | paused | Reads the return address at SS:ESP + *delta*, where *delta* is how far ESP has moved since the function's entry, from its code ([stackdelta.md](stackdelta.md)); it must be right after a `call` in the kernel. Then a temporary breakpoint there, and as Run. 409 with the reason outside a kernel function, when *delta* is unknown, or when the value is not a return address (`_start`, called by the bootloader). In a recursive function a deeper call can hit the breakpoint first |
 | Run to | paused | A temporary breakpoint at `address`, then as Run. If the PC is already there, it steps until the PC moves (at most 256 steps, for a `rep` row), so it runs to the next time that address runs. 409 if it is not a number from 0 to 0xFFFFFFFF, or if it is inside the kernel but not the start of an instruction (that breakpoint would never be hit) |
-| Reset | paused, running | Stop, then Start: `system_reset` would make QEMU exit under `-no-reboot` |
+| Animate | paused, animating | Status `animating`; a thread does Step + read the state `rate` times a second, publishing each step, until Pause, Reset or Stop. While animating, a new `rate` applies at once. It pauses by itself with a note when a step stops for another signal or the CPU is halted; a step that does not end turns into running, as Step. 409 if `rate` is not a number from 1 to 50 |
+| Reset | paused, running, animating | Stop, then Start: `system_reset` would make QEMU exit under `-no-reboot` |
 | Stop | always | Close the connection, terminate QEMU |
 
 Temporary breakpoints are removed at the next stop (also after Pause) and forgotten on Stop and
 Reset, so a later Run never stops at an old target.
 
-One action runs at a time (a lock). Any failure inside Start closes that QEMU again and sets
+One action runs at a time (a lock); the animate thread takes the same lock for each step, so an action waits at most one step. Any failure inside Start closes that QEMU again and sets
 `exited`, so a later Start never makes a second QEMU. While the state is not `paused` the page greys
 the registers, stack and screen: they are from the last stop. A waiter from before a Stop or Reset sees a newer generation
 number and quits without publishing. If the connection breaks, the state becomes `exited` and
@@ -91,20 +93,20 @@ The server listens on 127.0.0.1 only, but any web page in the browser can send r
 
 ## Not yet (step 7)
 
-Animate, polling `HLT` while running, and the buttons for Step over, Step out and Run to (the
+Polling `HLT` while running, and the buttons for Step over, Step out, Run to and Animate (the
 actions exist in the API).
 
 ## Tests
 
-`tools/viz/test_server.py` (43 tests, no QEMU): `info registers` and `xp` parsing; the `Live`
+`tools/viz/test_server.py` (52 tests, no QEMU): `info registers` and `xp` parsing; the `Live`
 state machine with a fake session and gdb stub (start at the reset vector, refused actions, step,
 run + pause, a step that does not end, reset and stop, a lost connection, any failure in Start,
 the kernel hash, listeners); temporary breakpoints (Step over a call and anything else, no
 instruction map and its warning, Run to, Run to the PC, a `rep` row, inside an instruction, a bad
 address, Pause and Stop remove them); Step out (to the return address, a value not after a call,
-an unknown depth, outside the kernel); the facts cache; the page cache rebuilding on a new trace; the HTTP checks on a real
+an unknown depth, outside the kernel); Animate (steps until Pause, the rate and a rate change, bad rates, other actions refused, one thread after Pause + Animate, Reset and Stop end it, a step that does not end, halt and another signal pause it); the facts cache; the page cache rebuilding on a new trace; the HTTP checks on a real
 server on a free port (token, token URL, a non-ASCII token, no-token mode, other Host, form POST, refused POST closes the
-connection, bad JSON, other Origin, 409, 503, SSE, `run_to` with its address).
+connection, bad JSON, other Origin, 409, 503, SSE, `run_to` with its address, `animate` with its rate).
 
 Checked with QEMU 10.2.1 and the debug kernel: Start gives PC 0xFFFFFFF0; two steps give 0xFE05B
 and 0xFE062 (BIOS, real mode); Run then Pause stops in `halt_forever` with HLT=1, the VGA reads
@@ -115,4 +117,5 @@ following Run does not stop at the old breakpoint. Run to 0x101641 (inside `kmai
 instruction): 409. Step out at the entry of `kernel::vga::init` stops at 0x101655 in `kmain`, ESP
 4 higher; six steps into `vga::init` (inside `SpinLock::lock`), Step out stops at 0x102E91 in
 `vga::init`, another at 0x101655; Step out in `_start` is refused (the value at ESP, 0x8151, is not
-after a call).
+after a call). Animate from `_start`: 20 steps in 2 s at 10/s, then 100 in 2 s at 50/s after a
+rate change; Pause keeps the PC.

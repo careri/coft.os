@@ -38,6 +38,7 @@ import secrets
 import signal
 import sys
 import threading
+import time
 from http import HTTPStatus
 from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -61,7 +62,9 @@ MAX_BODY = 1024
 VGA_BUFFER, VGA_CELLS = 0xB8000, 80 * 25
 STACK_WORDS = 8
 STEP_OFF_LIMIT = 256  # Run to the PC: steps to leave the row (a `rep` row repeats in place)
-ACTIONS = ("start", "run", "pause", "step", "step_over", "step_out", "run_to", "reset", "stop")
+RATE_MIN, RATE_MAX, RATE_DEFAULT = 1, 50, 10  # Animate: steps per second
+ACTIONS = ("start", "run", "pause", "step", "step_over", "step_out", "run_to", "animate", "reset",
+           "stop")
 
 # `info registers`: "CS =f000 ffff0000 0000ffff 00009b00" (selector, base, limit, flags).
 SEGMENT_LINE = re.compile(r"^(ES|CS|SS|DS|FS|GS) =([0-9a-f]{4}) ([0-9a-f]{8})", re.M)
@@ -153,6 +156,9 @@ class Live:
         self.code = CodeMap()               # its instructions (elfinfo), for Step over/out, Run to
         self.code_problem = None            # why there is no instruction map, shown on the page
         self.temporary: set[int] = set()    # breakpoints that Step over and Run to set
+        self.rate = RATE_DEFAULT            # Animate: steps per second
+        self.wake = threading.Event()       # wakes the animate thread early (rate, Pause, Stop)
+        self.animation = 0                  # +1 on each Animate and Pause; old threads then quit
 
     # -------------------------------------------------------------------------------- listeners
 
@@ -177,13 +183,15 @@ class Live:
 
     # ---------------------------------------------------------------------------------- actions
 
-    def control(self, action: str, address=None) -> dict:
+    def control(self, action: str, address=None, rate=None) -> dict:
         if action not in ACTIONS:
             raise ControlError(f"unknown action {action!r}")
         with self.control_lock:
             try:
                 if action == "run_to":
                     self._run_to(address)
+                elif action == "animate":
+                    self._animate(rate)
                 else:
                     getattr(self, "_" + action)()
             except rsp.RspError as error:
@@ -304,8 +312,68 @@ class Live:
             self.gdb.remove_breakpoint(address)
         self.temporary = set()
 
+    def _animate(self, rate) -> None:
+        """Step `rate` times a second in a thread, publishing each step. While animating, a new
+        rate applies at once."""
+        self._require("paused", "animating")
+        if rate is not None:
+            if isinstance(rate, bool) or not isinstance(rate, (int, float)) \
+                    or not RATE_MIN <= rate <= RATE_MAX:
+                raise ControlError(f"rate must be a number from {RATE_MIN} to {RATE_MAX} steps/s")
+            self.rate = rate
+        if self.state["status"] == "animating":
+            self.publish({**self.state, "rate": self.rate})
+            self.wake.set()
+            return
+        self.animation += 1
+        self.publish({**self.state, "status": "animating", "rate": self.rate, "note": None})
+        threading.Thread(target=self._animate_loop, args=(self.generation, self.animation, self.gdb),
+                         daemon=True).start()
+
+    def _animate_loop(self, generation: int, animation: int, gdb: rsp.RspClient) -> None:
+        def current() -> bool:
+            return (generation == self.generation and animation == self.animation
+                    and self.state["status"] == "animating")
+
+        last = time.monotonic()
+        while True:
+            # Sleep until the next step; a rate change, Pause or Stop wakes it early.
+            while (remaining := last + 1 / self.rate - time.monotonic()) > 0:
+                if self.wake.wait(remaining):
+                    self.wake.clear()
+                    if not current():
+                        return
+            with self.control_lock:
+                if not current():
+                    return
+                last = time.monotonic()
+                try:
+                    try:
+                        stop = gdb.step(timeout=STEP_TIMEOUT)
+                    except rsp.RspTimeout:
+                        self._running("the step did not end (hlt?): Pause to stop it")
+                        return
+                    self._snapshot("animating", stop.name)
+                    if stop.signal != 5:
+                        self.publish({**self.state, "status": "paused",
+                                      "note": f"animation stopped: {stop.name}"})
+                        return
+                    if self.state["halted"]:
+                        self.publish({**self.state, "status": "paused",
+                                      "note": "animation stopped: the CPU is halted"})
+                        return
+                except rsp.RspError as error:
+                    self._lost(str(error))
+                    return
+
     def _pause(self) -> None:
-        self._require("running")
+        self._require("running", "animating")
+        if self.state["status"] == "animating":
+            # The animate thread sees this under the lock and quits; the last step stays.
+            self.animation += 1
+            self.publish({**self.state, "status": "paused", "note": None})
+            self.wake.set()
+            return
         self.gdb.interrupt()  # the waiter reads the stop reply and publishes the paused state
 
     def _step(self) -> None:
@@ -319,13 +387,14 @@ class Live:
 
     def _reset(self) -> None:
         # system_reset would make QEMU exit under -no-reboot: start a new QEMU instead.
-        self._require("paused", "running")
+        self._require("paused", "running", "animating")
         self._stop()
         self._start()
 
     def _stop(self) -> None:
         self.generation += 1
         self.temporary = set()  # they go with QEMU
+        self.wake.set()         # an animate thread sees the new generation and quits
         if self.gdb is not None:
             self.gdb.close()
             self.gdb = None
@@ -411,6 +480,7 @@ class Live:
             "com1": self.session.serial_output(),
             "kernel_sha256": self.kernel_sha256,
             "warning": self.code_problem,
+            "rate": self.rate,
         })
 
 
@@ -584,12 +654,12 @@ def make_handler(live: Live, pages: PageCache, closing: threading.Event, token: 
                 return
             try:
                 body = json.loads(self.rfile.read(length))
-                action, address = body["action"], body.get("address")
+                action, address, rate = body["action"], body.get("address"), body.get("rate")
             except (ValueError, KeyError, TypeError, AttributeError):
                 self.send_json(HTTPStatus.BAD_REQUEST, {"error": 'send {"action": ...}'})
                 return
             try:
-                state = live.control(action, address)
+                state = live.control(action, address, rate)
             except ControlError as error:
                 self.send_json(HTTPStatus.CONFLICT, {"error": str(error)})
             except (SessionError, SetupError, rsp.RspError, OSError) as error:

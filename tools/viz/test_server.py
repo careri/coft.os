@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Unit tests for server.py: monitor parsing, the Live state machine with a fake QEMU and gdb
-stub (temporary breakpoints for Step over, Step out and Run to), the page cache, and the HTTP checks (token, Host, Content-Type, Origin, SSE). No QEMU needed."""
+stub (temporary breakpoints for Step over, Step out and Run to; Animate), the page cache, and the HTTP checks (token, Host, Content-Type, Origin, SSE). No QEMU needed."""
 
 import hashlib
 import http.client
@@ -49,8 +49,10 @@ class Parsing(unittest.TestCase):
 
 
 class FakeGdb:
-    def __init__(self, step_hangs=False, repeats=0):
+    def __init__(self, step_hangs=False, repeats=0, halt_at=None, step_signal=5):
         self.step_hangs = step_hangs
+        self.halt_at = halt_at  # from this EIP on, `info registers` says HLT=1
+        self.step_signal = step_signal
         self.repeats = repeats  # steps that stay on the PC, as on a `rep` row
         self.stopped = threading.Event()
         self.closed = False
@@ -68,6 +70,8 @@ class FakeGdb:
 
     def monitor(self, command):
         if command == "info registers":
+            if self.halt_at is not None and self.eip >= self.halt_at:
+                return INFO_REGISTERS.replace("HLT=0", "HLT=1")
             return INFO_REGISTERS
         return XP
 
@@ -79,7 +83,7 @@ class FakeGdb:
             self.repeats -= 1
             return rsp.StopReply("T", 5)
         self.eip += 1
-        return rsp.StopReply("T", 5)
+        return rsp.StopReply("T", self.step_signal)
 
     def cont(self):
         self.calls.append("cont")
@@ -416,6 +420,89 @@ class StepOut(unittest.TestCase):
             live.control("step_out")
 
 
+class Animate(unittest.TestCase):
+    def animating(self, rate=server.RATE_MAX, **gdb_options):
+        live, _, gdbs = fake_live(**gdb_options)
+        live.control("start")
+        state = live.control("animate", rate=rate)
+        self.addCleanup(live.shutdown)
+        return live, gdbs[0], state
+
+    def wait_steps(self, gdb, count, timeout=3):
+        deadline = time.monotonic() + timeout
+        while gdb.calls.count("s") < count:
+            if time.monotonic() > deadline:
+                raise AssertionError(f"{gdb.calls.count('s')} steps, wanted {count}")
+            time.sleep(0.005)
+
+    def test_steps_until_pause(self):
+        live, gdb, state = self.animating()
+        self.assertEqual((state["status"], state["rate"]), ("animating", server.RATE_MAX))
+        self.wait_steps(gdb, 3)
+        self.assertEqual(live.state["status"], "animating")
+        self.assertGreater(live.state["pc"], 0xFFFFFFF2)
+        state = live.control("pause")
+        self.assertEqual(state["status"], "paused")
+        steps = gdb.calls.count("s")
+        time.sleep(0.1)  # five steps' time at 50/s
+        self.assertEqual(gdb.calls.count("s"), steps)
+        self.assertEqual(live.state["pc"], 0xFFFFFFF0 + steps)  # the state shows the last step
+
+    def test_rate(self):
+        live, gdb, _ = self.animating(rate=1)
+        time.sleep(0.15)
+        self.assertEqual(gdb.calls.count("s"), 0)  # the first step comes after 1 s
+        self.assertEqual(live.control("animate", rate=50)["rate"], 50)  # applies at once
+        self.wait_steps(gdb, 3, timeout=0.5)
+
+    def test_bad_rates_are_refused(self):
+        live, _, _ = fake_live()
+        live.control("start")
+        for rate in (0, 51, "10", True, [10]):
+            with self.assertRaisesRegex(server.ControlError, "rate must be"):
+                live.control("animate", rate=rate)
+        self.assertEqual(live.state["status"], "paused")
+
+    def test_other_actions_wait_for_pause(self):
+        live, _, _ = self.animating()
+        for action in ("step", "run", "step_over", "step_out", "start"):
+            with self.assertRaises(server.ControlError):
+                live.control(action)
+        with self.assertRaises(server.ControlError):
+            fake_live()[0].control("animate")  # not started
+
+    def test_pause_then_animate_again_has_one_thread(self):
+        live, gdb, _ = self.animating(rate=10)
+        live.control("pause")
+        live.control("animate")  # keeps rate 10
+        time.sleep(0.35)
+        self.assertLessEqual(gdb.calls.count("s"), 4)  # one thread: about 3, two would give 6
+
+    def test_stop_and_reset_end_it(self):
+        live, gdb, _ = self.animating()
+        live.control("reset")
+        self.assertEqual(live.state["status"], "paused")
+        live.control("stop")
+        steps = gdb.calls.count("s")
+        time.sleep(0.1)
+        self.assertEqual(gdb.calls.count("s"), steps)
+        self.assertEqual(live.state["status"], "stopped")
+
+    def test_a_step_that_does_not_end_turns_into_running(self):
+        live, _, _ = self.animating(step_hangs=True)
+        wait_for(live, "running")
+        self.assertIn("did not end", live.state["note"])
+
+    def test_halt_and_other_signals_pause_it(self):
+        live, _, _ = self.animating(halt_at=0xFFF2)
+        wait_for(live, "paused")
+        self.assertEqual(live.state["pc"], 0xFFFFFFF2)
+        self.assertIn("halted", live.state["note"])
+        live, _, _ = self.animating(step_signal=11)
+        wait_for(live, "paused")
+        self.assertIn("signal 11", live.state["note"])
+
+
 class PageCacheTests(unittest.TestCase):
     def test_rebuilt_when_the_trace_appears(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -575,6 +662,17 @@ class Http(unittest.TestCase):
         self.assertEqual(status, 409)
         status, _ = self.request("POST", "/api/control", json.dumps(["run_to"]), headers)
         self.assertEqual(status, 400)
+
+    def test_animate_takes_the_rate_from_the_body(self):
+        self.control("start")
+        headers = {"Content-Type": "application/json"}
+        status, body = self.request("POST", "/api/control",
+                                    json.dumps({"action": "animate", "rate": 25}), headers)
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body)["state"]["rate"], 25)
+        status, _ = self.request("POST", "/api/control",
+                                 json.dumps({"action": "animate", "rate": 500}), headers)
+        self.assertEqual(status, 409)
 
     def test_events_start_with_the_current_state(self):
         connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
