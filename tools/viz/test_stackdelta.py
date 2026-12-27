@@ -69,6 +69,11 @@ class StraightLine(unittest.TestCase):
         fn = function("f", 0x1000, "cmp esp,0x100", "mov eax,esp", "lea eax,[esp+0x8]", "nop")
         self.assertEqual(deltas(fn), [0, 0, 0, 0])
 
+    def test_negative_constant(self):
+        # objdump prints `add esp,-128` (a 128-byte frame in one byte) as 0xffffff80.
+        fn = function("f", 0x1000, "add esp,0xffffff80", "nop", "sub esp,0xffffff80", "ret")
+        self.assertEqual(deltas(fn), [0, 128, 128, 0])
+
     def test_not_an_instruction(self):
         with self.assertRaises(Unknown):
             stack_delta(function("f", 0x1000, "nop"), 0x1001, {})
@@ -86,6 +91,18 @@ class Calls(unittest.TestCase):
         self.assertEqual(deltas(fn, {0x2000: callee}), [0, 8, 12, 8])
 
 
+    def test_call_that_does_not_return_ends_the_path(self):
+        # The review's layout: the dead path after `call die` would reach 0x1008 with 16, not 12.
+        die = function("die", 0x2000, "hlt", "jmp 2000 <die>")
+        fn = function("f", 0x1000, "sub esp,0xc", "je 1008 <f+0x8>", "push eax", "call 2000 <die>",
+                      "nop", "add esp,0xc", "ret")
+        self.assertEqual(deltas(fn, {0x2000: die}), [0, 12, 12, 16, 12, 12, 0])
+
+    def test_unknown_callee_returns(self):
+        fn = function("f", 0x1000, "call eax", "nop")
+        self.assertEqual(deltas(fn), [0, 0])
+
+
 class Flow(unittest.TestCase):
     def test_branches_that_agree(self):
         fn = function("f", 0x1000, "push esi", "je 1008 <f+0x8>", "push eax", "pop eax", "pop esi", "ret")
@@ -96,6 +113,14 @@ class Flow(unittest.TestCase):
         fn = function("f", 0x1000, "je 1004 <f+0x4>", "push eax", "nop", "pop eax", "ret")
         with self.assertRaises(Unknown):
             stack_delta(fn, 0x1006, {})
+
+    def test_a_conflict_after_the_pc_does_not_matter(self):
+        # 0x100a is reached with 4 and 8; the rows before it cannot follow it.
+        fn = function("f", 0x1000, "push esi", "nop", "je 100a <f+0xa>", "push eax", "nop",
+                      "pop eax", "ret")
+        self.assertEqual(deltas(fn)[:5], [0, 4, 4, 4, 8])
+        with self.assertRaisesRegex(Unknown, "two paths"):
+            stack_delta(fn, 0x100c, {})
 
     def test_loop(self):
         fn = function("f", 0x1000, "push esi", "dec ecx", "jne 1002 <f+0x2>", "pop esi", "ret")

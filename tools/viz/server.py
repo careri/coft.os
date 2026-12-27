@@ -162,6 +162,8 @@ class Live:
         self.animation = 0                  # +1 on each Animate and Pause; old threads then quit
         self.polling = False                # the waiter paused the target to look for HLT=1
         self.pause_requested = False        # Pause was pressed while running
+        self.step_out_slot = None           # Step out: a stop there with ESP <= this is a deeper frame
+        self.then_run_to = None             # Run to from a long `rep` row: the target after the row
 
     # -------------------------------------------------------------------------------- listeners
 
@@ -274,6 +276,13 @@ class Live:
                 if self._linear_pc() != address:
                     break
             self._snapshot("paused", stop.name)
+            instruction = self.code.instructions.get(address)
+            if self.state["pc"] == address and instruction is not None:
+                # A long `rep` row: run to the row after it first, then on to the address.
+                after = instruction["address"] + instruction["length"]
+                self._continue_to(after, f"running to {address:#x} (first past the rep row)")
+                self.then_run_to = address
+                return
         self._continue_to(address, f"running to {address:#x}")
 
     def _step_out(self) -> None:
@@ -296,12 +305,27 @@ class Live:
             # Firmware or a bootloader called it (`_start`), or the static pass was wrong.
             raise ControlError(f"cannot step out of {function['name']}: the value at ESP + {delta}, "
                                f"{back:#x}, is not right after a call in the kernel")
-        self._continue_to(back, f"stepping out of {function['name']}: running to {back:#x}")
+        note = f"stepping out of {function['name']}: running to {back:#x}"
+        if back == pc:
+            # The row after a recursive call: a breakpoint here would stop at once. Step first.
+            try:
+                stop = self.gdb.step(timeout=STEP_TIMEOUT)
+            except rsp.RspTimeout:
+                self._running("the step did not end (hlt?): Pause to stop it")
+                return
+            self._snapshot("paused", stop.name)
+            if self._linear_esp() > slot:  # that step returned already
+                return
+        self._continue_to(back, note)
+        self.step_out_slot = slot
 
     def _linear_pc(self) -> int:
         """CS base + EIP; the CS base is taken from the last snapshot (a step does not change it
         unless it loads CS, which then shows in the next snapshot)."""
         return (self.state["segments"]["cs"]["base"] + self.gdb.registers()["eip"]) & 0xFFFFFFFF
+
+    def _linear_esp(self) -> int:
+        return (self.state["segments"]["ss"]["base"] + self.gdb.registers()["esp"]) & 0xFFFFFFFF
 
     def _continue_to(self, address: int, note: str) -> None:
         self.gdb.insert_breakpoint(address)
@@ -401,6 +425,7 @@ class Live:
     def _stop(self) -> None:
         self.generation += 1
         self.temporary = set()  # they go with QEMU
+        self.step_out_slot = self.then_run_to = None
         self.wake.set()         # an animate thread sees the new generation and quits
         if self.gdb is not None:
             self.gdb.close()
@@ -466,7 +491,30 @@ class Live:
                         if info["halted"]:
                             function = self.code.function_of.get(pc)
                             note = f"halted in {function['name']}" if function else f"halted at {pc:#x}"
+                    if not self.pause_requested and not note and self.temporary:
+                        registers = gdb.registers()
+                        segments = self.state["segments"]
+                        pc = (segments["cs"]["base"] + registers["eip"]) & 0xFFFFFFFF
+                        esp = (segments["ss"]["base"] + registers["esp"]) & 0xFFFFFFFF
+                        if pc in self.temporary and (
+                                self.step_out_slot is not None and esp <= self.step_out_slot):
+                            # Step out: a deeper call of a recursive function reached the
+                            # return address; the frame has returned only when ESP is above it.
+                            self.polling = False
+                            gdb.cont()
+                            check_at = time.monotonic() + HALT_POLL
+                            continue
+                        if pc in self.temporary and self.then_run_to is not None:
+                            target, self.then_run_to = self.then_run_to, None
+                            self._remove_temporary()
+                            gdb.insert_breakpoint(target)
+                            self.temporary.add(target)
+                            self.polling = False
+                            gdb.cont()
+                            check_at = time.monotonic() + HALT_POLL
+                            continue
                     self.polling = self.pause_requested = False
+                    self.step_out_slot = self.then_run_to = None
                     self._remove_temporary()
                     self._snapshot("paused", stop.name)
                     if note:
@@ -478,6 +526,7 @@ class Live:
     def _lost(self, why: str) -> None:
         self.generation += 1
         self.temporary = set()
+        self.step_out_slot = self.then_run_to = None
         if self.gdb is not None:
             self.gdb.close()
             self.gdb = None

@@ -62,8 +62,8 @@ connection, so an unread body is never read as the next request.
 | Pause | running, animating | Running: the byte `0x03`; the waiter publishes the paused state. Animating: the thread stops; the state is the last step's |
 | Step | paused | `s`. If no stop reply comes within 2 s (a `hlt` with interrupts off never ends), the state becomes running and Pause stops it |
 | Step over | paused | On a `call` (from the instruction map: the `elfinfo.py` facts, shared with the page and redone only when the kernel file changes): a temporary breakpoint at the next instruction, then as Run. Anything else, outside the kernel, or no map: Step. A call that never returns (`halt_forever`) stays running; Pause stops it. In a recursive function the breakpoint can be hit by a deeper call first |
-| Step out | paused | Reads the return address at SS:ESP + *delta*, where *delta* is how far ESP has moved since the function's entry, from its code ([stackdelta.md](stackdelta.md)); it must be right after a `call` in the kernel. Then a temporary breakpoint there, and as Run. 409 with the reason outside a kernel function, when *delta* is unknown, or when the value is not a return address (`_start`, called by the bootloader). In a recursive function a deeper call can hit the breakpoint first |
-| Run to | paused | A temporary breakpoint at `address`, then as Run. If the PC is already there, it steps until the PC moves (at most 256 steps, for a `rep` row), so it runs to the next time that address runs. 409 if it is not a number from 0 to 0xFFFFFFFF, or if it is inside the kernel but not the start of an instruction (that breakpoint would never be hit) |
+| Step out | paused | Reads the return address at SS:ESP + *delta*, where *delta* is how far ESP has moved since the function's entry, from its code ([stackdelta.md](stackdelta.md)); it must be right after a `call` in the kernel. Then a temporary breakpoint there, and as Run. In a recursive function a deeper call can reach the breakpoint first: a stop there with ESP at or below the slot continues, until the frame has returned (ESP above the slot). If the return address is the PC (the row after a recursive call), it steps once first. 409 with the reason outside a kernel function, when *delta* is unknown, or when the value is not a return address (`_start`, called by the bootloader) |
+| Run to | paused | A temporary breakpoint at `address`, then as Run. If the PC is already there, it steps until the PC moves (at most 256 steps, for a `rep` row), so it runs to the next time that address runs. A `rep` row still on the PC after that: a temporary breakpoint on the row after it, then on to `address`. 409 if it is not a number from 0 to 0xFFFFFFFF, or if it is inside the kernel but not the start of an instruction (that breakpoint would never be hit) |
 | Animate | paused, animating | Status `animating`; a thread does Step + read the state `rate` times a second, publishing each step, until Pause, Reset or Stop. While animating, a new `rate` applies at once. It pauses by itself with a note when a step stops for another signal or the CPU is halted; a step that does not end turns into running, as Step. 409 if `rate` is not a number from 1 to 50 |
 | Reset | paused, running, animating | Stop, then Start: `system_reset` would make QEMU exit under `-no-reboot` |
 | Stop | always | Close the connection, terminate QEMU |
@@ -106,12 +106,12 @@ actions exist in the API).
 
 ## Tests
 
-`tools/viz/test_server.py` (58 tests, no QEMU): `info registers` and `xp` parsing; the `Live`
+`tools/viz/test_server.py` (61 tests, no QEMU): `info registers` and `xp` parsing; the `Live`
 state machine with a fake session and gdb stub (start at the reset vector, refused actions, step,
 run + pause, a step that does not end, reset and stop, a lost connection, any failure in Start,
 the kernel hash, listeners); temporary breakpoints (Step over a call and anything else, no
 instruction map and its warning, Run to, Run to the PC, a `rep` row, inside an instruction, a bad
-address, Pause and Stop remove them); Step out (to the return address, a value not after a call,
+address, a long `rep` row, Pause and Stop remove them); Step out (to the return address, a deeper frame reaching it, the return address at the PC, a value not after a call,
 an unknown depth, outside the kernel); Animate (steps until Pause, the rate and a rate change, bad rates, other actions refused, one thread after Pause + Animate, Reset and Stop end it, a step that does not end, halt and another signal pause it); halt detection (continues when not halted, halted in a function and outside one, a step that does not end, Pause during a check, a breakpoint reached during a check); the facts cache; the page cache rebuilding on a new trace; the HTTP checks on a real
 server on a free port (token, token URL, a non-ASCII token, no-token mode, other Host, form POST, refused POST closes the
 connection, bad JSON, other Origin, 409, 503, SSE, `run_to` with its address, `animate` with its rate).

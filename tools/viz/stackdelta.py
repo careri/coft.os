@@ -11,14 +11,17 @@ its entry (fall-through and jumps within it), with these rules:
     pusha(d)     +32                              popa(d)      -32
     sub esp, N   +N                               add esp, N   -N
     mov ebp, esp remembers ESP in EBP             mov esp, ebp / leave: back to it (leave pops EBP)
-    call         0, or -N when the callee ends with `ret N` (it pops its own arguments)
+    sub esp, N with N >= 0x80000000 is read as negative (objdump prints `add esp,-128` as
+                 `add esp,0xffffff80`)
+    call         0, or -N when the callee ends with `ret N` (it pops its own arguments); a callee
+                 with no `ret` and no jmp out of itself does not return, so the path ends
     ret, jmp out of the function, ud2, int3: the path ends
     jmp REG / jmp [table]: a jump table. Code no path reaches gets the depth at that jmp (the
                  compiler's jump-table targets keep it), only if all such jmps agree
 
 Any other write to ESP (`mov esp, …`, `and esp, …`, `lea esp, …`, `enter`), two paths that reach
-an instruction with different deltas, or an instruction the pass does not reach: unknown, with
-the reason.
+an instruction with different deltas (only when the PC can be reached from that instruction), or
+an instruction the pass does not reach: unknown, with the reason.
 
     tools/viz/stackdelta.py FUNCTION [kernel]     the delta at each instruction of FUNCTION
 """
@@ -51,6 +54,24 @@ def split(text: str) -> tuple[str, list[str]]:
 
 def number(text: str) -> int:
     return int(text, 16) if text.startswith("0x") else int(text)
+
+
+def signed(value: int) -> int:
+    """A 32-bit constant as objdump prints it (0xffffff80) as the signed number it is (-128)."""
+    return value - (1 << 32) if value >= 0x80000000 else value
+
+
+def returns(function: dict | None) -> bool:
+    """False for a callee that cannot return to its caller: no `ret`/`iret` and no jmp out of it
+    (a tail call). Unknown callees (indirect calls) are taken to return."""
+    if not function:
+        return True
+    for instruction in function["instructions"]:
+        if instruction["kind"] in ENDS:
+            return True
+        if instruction["kind"] == "jmp" and instruction.get("target_function") != function["name"]:
+            return True  # a tail call, or an indirect jmp that may leave
+    return False
 
 
 def callee_pops(function: dict | None) -> int:
@@ -95,7 +116,7 @@ def effect(instruction: dict, delta: int, frame: int | None,
         raise Unknown("`enter` builds a frame the pass does not follow")
     if first in ("esp", "sp") and mnemonic not in ("cmp", "test"):
         if mnemonic in ("sub", "add") and len(ops) == 2 and re.fullmatch(r"0x[0-9a-f]+|\d+", ops[1]):
-            n = number(ops[1])
+            n = signed(number(ops[1]))
             return (delta + n if mnemonic == "sub" else delta - n), frame
         if mnemonic == "mov" and ops[1:] == ["ebp"] and frame is not None:
             return frame, frame
@@ -106,7 +127,7 @@ def effect(instruction: dict, delta: int, frame: int | None,
     return delta, frame
 
 
-def successors(instruction: dict, function: dict) -> list[int]:
+def successors(instruction: dict, function: dict, functions: dict[int, dict] | None = None) -> list[int]:
     """Addresses that can run next, inside the function."""
     mnemonic, _ = split(instruction["text"])
     kind = instruction["kind"]
@@ -114,6 +135,8 @@ def successors(instruction: dict, function: dict) -> list[int]:
     inside = instruction.get("target_function") == function["name"]
     if kind in ENDS or mnemonic in ("ud2", "int3"):
         return []
+    if kind == "call" and functions is not None and not returns(functions.get(instruction.get("target"))):
+        return []  # panic, halt_forever, ...
     if kind == "jmp":
         return [instruction["target"]] if inside else []  # a tail call or an indirect jump ends it
     if kind == "branch":
@@ -129,6 +152,7 @@ def stack_delta(function: dict, pc: int, functions: dict[int, dict]) -> int:
         raise Unknown(f"{pc:#x} is not an instruction of {function['name']}")
     deltas: dict[int, int] = {}
     tables: set[int] = set()  # stack depths at indirect jmps inside the function
+    conflicts: dict[int, str] = {}  # address -> why; matters only if the PC can follow it
 
     def walk(work: list) -> None:
         while work:
@@ -138,9 +162,9 @@ def stack_delta(function: dict, pc: int, functions: dict[int, dict]) -> int:
         if address not in by_address:
             return  # past the end (a call that does not return, padding)
         if address in deltas:
-            if deltas[address] != delta:
-                raise Unknown(f"two paths reach {address:#x} with different stack depths "
-                              f"({deltas[address]} and {delta} bytes)")
+            if deltas[address] != delta and address not in conflicts:
+                conflicts[address] = (f"two paths reach {address:#x} with different stack depths "
+                                      f"({deltas[address]} and {delta} bytes)")
             return
         deltas[address] = delta
         if address == pc:
@@ -149,8 +173,20 @@ def stack_delta(function: dict, pc: int, functions: dict[int, dict]) -> int:
         after, after_frame = effect(instruction, delta, frame, functions)
         if instruction["kind"] == "jmp" and "target" not in instruction:
             tables.add(after)
-        for following in successors(instruction, function):
+        for following in successors(instruction, function, functions):
             work.append((following, after, after_frame))
+
+    def leads_to_pc(start: int) -> bool:
+        seen, work = set(), [start]
+        while work:
+            address = work.pop()
+            if address == pc:
+                return True
+            if address in seen or address not in by_address:
+                continue
+            seen.add(address)
+            work.extend(successors(by_address[address], function, functions))
+        return False
 
     walk([(function["address"], 0, None)])
     if pc not in deltas and len(tables) == 1:
@@ -161,6 +197,9 @@ def stack_delta(function: dict, pc: int, functions: dict[int, dict]) -> int:
                 break
             if address not in deltas:
                 walk([(address, depth, None)])
+    for address in sorted(conflicts):
+        if leads_to_pc(address):
+            raise Unknown(conflicts[address])
     if pc not in deltas:
         raise Unknown(f"{pc:#x} is not reached from the entry of {function['name']} "
                       "by the jumps inside it")

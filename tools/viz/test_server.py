@@ -60,6 +60,7 @@ class FakeGdb:
         self.breakpoints = set()
         self.calls = []
         self.esp = 0
+        self.esp_after_cont = []  # ESP at each following stop after `cont` (a frame that returned)
         self.memory = {}  # address -> 4-byte value, for read_memory
 
     def stop_reason(self):
@@ -88,6 +89,8 @@ class FakeGdb:
     def cont(self):
         self.calls.append("cont")
         self.stopped.clear()
+        if self.esp_after_cont:
+            self.esp = self.esp_after_cont.pop(0)
         if self.breakpoints:  # the target reaches the nearest breakpoint at once
             self.eip = min(self.breakpoints) - CS_BASE
             self.stopped.set()
@@ -326,6 +329,16 @@ class TemporaryBreakpoints(unittest.TestCase):
         live.control("run_to", 0xFFFFFFF0)
         self.assertEqual(gdbs[0].calls[:5], ["s", "s", "s", "s", ("Z0", 0xFFFFFFF0)])
 
+    def test_run_to_the_pc_on_a_long_rep_row_runs_past_it_first(self):
+        live, _, gdbs = fake_live(repeats=server.STEP_OFF_LIMIT + 10)
+        live.control("start")
+        state = live.control("run_to", 0xFFFFFFF0)
+        self.assertIn("first past the rep row", state["note"])
+        wait_for(live, "paused")
+        self.assertEqual(gdbs[0].calls[server.STEP_OFF_LIMIT:], [
+            ("Z0", 0xFFFFFFF5), "cont", ("z0", 0xFFFFFFF5), ("Z0", 0xFFFFFFF0), "cont", ("z0", 0xFFFFFFF0)])
+        self.assertEqual(live.state["pc"], 0xFFFFFFF0)
+
     def test_run_to_inside_an_instruction_is_refused(self):
         live, _, gdbs = fake_live()
         live.control("start")
@@ -394,10 +407,33 @@ class StepOut(unittest.TestCase):
     def test_runs_to_the_return_address(self):
         live, gdb = self.paused_in_g()
         self.assertEqual(live.state["pc"], 0xFFFFFF01)  # after `push esi`: the slot is at ESP + 4
+        gdb.esp_after_cont = [0x1008]  # ret popped the slot
         state = live.control("step_out")
         self.assertIn("stepping out of g", state["note"])
         wait_for(live, "paused")
         self.assertEqual(gdb.calls, [("m", 0x1004), ("Z0", 0xFFFFFFF5), "cont", ("z0", 0xFFFFFFF5)])
+        self.assertEqual(live.state["pc"], 0xFFFFFFF5)
+
+    def test_a_deeper_frame_reaching_the_address_continues(self):
+        live, gdb = self.paused_in_g()
+        gdb.esp_after_cont = [0x0FF0, 0x1008]  # first a recursive call's return, ESP below the slot
+        live.control("step_out")
+        wait_for(live, "paused")
+        self.assertEqual(gdb.calls.count("cont"), 2)
+        self.assertEqual((live.state["pc"], live.state["registers"]["esp"]), (0xFFFFFFF5, 0x1008))
+        self.assertIsNone(live.step_out_slot)
+
+    def test_return_address_at_the_pc_steps_first(self):
+        live, _, gdbs = fake_live()
+        live.control("start")  # PC 0xFFFFFFF0 in f
+        gdb = gdbs[0]
+        gdb.eip, gdb.esp = 0xFFF4, 0x1000
+        gdb.memory[0x1000] = 0xFFFFFFF5
+        gdb.esp_after_cont = [0x1004]
+        live.control("step")  # PC 0xFFFFFFF5: f's nop, after `call g`, where a recursive frame returns
+        live.control("step_out")
+        wait_for(live, "paused")
+        self.assertEqual(gdb.calls[-5:], [("m", 0x1000), "s", ("Z0", 0xFFFFFFF5), "cont", ("z0", 0xFFFFFFF5)])
         self.assertEqual(live.state["pc"], 0xFFFFFFF5)
 
     def test_value_that_is_not_after_a_call_is_refused(self):
