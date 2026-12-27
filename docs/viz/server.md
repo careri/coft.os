@@ -33,7 +33,7 @@ flowchart LR
 | `GET /` | The page, built like `build_page.py` does (kernel facts, `target/viz/boot.json` if it matches the kernel) with `LIVE = true`. Rebuilt when the kernel file or the trace file changes; 503 if the kernel cannot be read (cargo still writing it) |
 | `GET /api/state` | The current state (below) |
 | `GET /api/events` | Server-Sent Events: the current state at once, then the state after every change; a comment line every 15 s. The browser's `EventSource` reconnects by itself |
-| `POST /api/control` | `{"action": "start" \| "run" \| "pause" \| "step" \| "reset" \| "stop"}` → `{"ok": true, "state": …}`; 409 with `{"error"}` if the action does not fit the state; 500 if QEMU or the gdb stub fails |
+| `POST /api/control` | `{"action": "start" \| "run" \| "pause" \| "step" \| "step_over" \| "reset" \| "stop"}`, or `{"action": "run_to", "address": N}` (N a number, the linear address) → `{"ok": true, "state": …}`; 409 with `{"error"}` if the action does not fit the state; 500 if QEMU or the gdb stub fails |
 
 Every request except the token URL needs the cookie (else 403). A refused request closes the
 connection, so an unread body is never read as the next request.
@@ -57,8 +57,13 @@ connection, so an unread body is never read as the next request.
 | Run | paused | `c`; a waiter thread waits for the stop reply and then reads the state |
 | Pause | running | the byte `0x03`; the waiter publishes the paused state |
 | Step | paused | `s`. If no stop reply comes within 2 s (a `hlt` with interrupts off never ends), the state becomes running and Pause stops it |
+| Step over | paused | On a `call` (from the instruction map that Start reads with `elfinfo.py`): a temporary breakpoint at the next instruction, then as Run. Anything else, outside the kernel, or no map: Step. A call that never returns (`halt_forever`) stays running; Pause stops it. In a recursive function the breakpoint can be hit by a deeper call first |
+| Run to | paused | A temporary breakpoint at `address`, then as Run. If the PC is already there, one step first, so it runs to the next time that address runs. Not a number from 0 to 0xFFFFFFFF: 409 |
 | Reset | paused, running | Stop, then Start: `system_reset` would make QEMU exit under `-no-reboot` |
 | Stop | always | Close the connection, terminate QEMU |
+
+Temporary breakpoints are removed at the next stop (also after Pause) and forgotten on Stop and
+Reset, so a later Run never stops at an old target.
 
 One action runs at a time (a lock). Any failure inside Start closes that QEMU again and sets
 `exited`, so a later Start never makes a second QEMU. While the state is not `paused` the page greys
@@ -82,17 +87,22 @@ The server listens on 127.0.0.1 only, but any web page in the browser can send r
 
 ## Not yet (step 7)
 
-Step over, Step out, Run to a function, Animate, and polling `HLT` while running.
+Step out, Animate, polling `HLT` while running, and the buttons for Step over and Run to (the
+actions exist in the API).
 
 ## Tests
 
-`tools/viz/test_server.py` (25 tests, no QEMU): `info registers` and `xp` parsing; the `Live`
+`tools/viz/test_server.py` (34 tests, no QEMU): `info registers` and `xp` parsing; the `Live`
 state machine with a fake session and gdb stub (start at the reset vector, refused actions, step,
 run + pause, a step that does not end, reset and stop, a lost connection, any failure in Start,
-the kernel hash, listeners); the page cache rebuilding on a new trace; the HTTP checks on a real
+the kernel hash, listeners); temporary breakpoints (Step over a call and anything else, no
+instruction map, Run to, Run to the PC, a bad address, Pause and Stop remove them); the page cache rebuilding on a new trace; the HTTP checks on a real
 server on a free port (token, token URL, other Host, form POST, refused POST closes the
-connection, bad JSON, other Origin, 409, 503, SSE).
+connection, bad JSON, other Origin, 409, 503, SSE, `run_to` with its address).
 
 Checked with QEMU 10.2.1 and the debug kernel: Start gives PC 0xFFFFFFF0; two steps give 0xFE05B
 and 0xFE062 (BIOS, real mode); Run then Pause stops in `halt_forever` with HLT=1, the VGA reads
-"Hello from kmain"; a step there turns into running, Pause stops it; Reset and Stop leave no QEMU.
+"Hello from kmain"; a step there turns into running, Pause stops it; Reset and Stop leave no QEMU. Run to 0x1019BD
+stops at `_start`; Run to `kmain`, three steps, then Step over `call kernel::serial::init` stops at
+0x101650, the next row; Run to `kmain` again never gets there, Pause stops in `halt_forever` and a
+following Run does not stop at the old breakpoint.

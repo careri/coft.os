@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Unit tests for server.py: monitor parsing, the Live state machine with a fake QEMU and gdb
-stub, the page cache, and the HTTP checks (token, Host, Content-Type, Origin, SSE). No QEMU needed."""
+stub (temporary breakpoints for Step over and Run to), the page cache, and the HTTP checks (token, Host, Content-Type, Origin, SSE). No QEMU needed."""
 
 import hashlib
 import http.client
@@ -27,6 +27,7 @@ FS =0000 00000000 0000ffff 00009300
 GS =0000 00000000 0000ffff 00009300
 CR0=60000010 CR2=00000000 CR3=00000000 CR4=00000000
 """
+CS_BASE = 0xFFFF0000
 XP = "00000000000b8000: 0x0748 0x0765 0x0000 0x0000\r\n00000000000b8008: 0x0f41\r\n"
 
 
@@ -53,6 +54,8 @@ class FakeGdb:
         self.stopped = threading.Event()
         self.closed = False
         self.eip = 0xFFF0
+        self.breakpoints = set()
+        self.calls = []
 
     def stop_reason(self):
         return rsp.StopReply("T", 5)
@@ -72,7 +75,11 @@ class FakeGdb:
         return rsp.StopReply("T", 5)
 
     def cont(self):
+        self.calls.append("cont")
         self.stopped.clear()
+        if self.breakpoints:  # the target reaches the nearest breakpoint at once
+            self.eip = min(self.breakpoints) - CS_BASE
+            self.stopped.set()
 
     def wait_stop(self, timeout=None):
         if self.closed:
@@ -83,6 +90,14 @@ class FakeGdb:
 
     def interrupt(self):
         self.stopped.set()
+
+    def insert_breakpoint(self, address):
+        self.calls.append(("Z0", address))
+        self.breakpoints.add(address)
+
+    def remove_breakpoint(self, address):
+        self.calls.append(("z0", address))
+        self.breakpoints.discard(address)
 
     def close(self):
         self.closed = True
@@ -105,6 +120,13 @@ class FakeSession:
         return "Hello\n"
 
 
+# Linear addresses as the fake gdb gives them: CS base + EIP, EIP starting at 0xFFF0.
+FACTS = {"functions": [{"name": "f", "address": 0xFFFFFFF0, "instructions": [
+    {"address": 0xFFFFFFF0, "text": "call   ffffff00 <g>", "kind": "call", "length": 5},
+    {"address": 0xFFFFFFF5, "text": "nop", "kind": "other", "length": 1},
+]}]}
+
+
 def fake_live(**gdb_options):
     sessions, gdbs = [], []
 
@@ -116,7 +138,8 @@ def fake_live(**gdb_options):
         gdbs.append(FakeGdb(**gdb_options))
         return gdbs[-1]
 
-    return server.Live(Path("/kernel"), session_factory=session, connect=connect), sessions, gdbs
+    live = server.Live(Path("/kernel"), session_factory=session, connect=connect, analyse=lambda kernel: FACTS)
+    return live, sessions, gdbs
 
 
 def wait_for(live, status, timeout=3):
@@ -233,6 +256,74 @@ class LiveStates(unittest.TestCase):
             self.assertEqual(state["kernel_sha256"], hashlib.sha256(b"kernel v1").hexdigest())
             kernel.write_bytes(b"kernel v2")  # rebuilt while QEMU runs the old one
             self.assertEqual(live.control("step")["kernel_sha256"], hashlib.sha256(b"kernel v1").hexdigest())
+
+
+class TemporaryBreakpoints(unittest.TestCase):
+    def test_step_over_a_call_runs_to_the_next_instruction(self):
+        live, _, gdbs = fake_live()
+        live.control("start")
+        state = live.control("step_over")
+        self.assertEqual(state["status"], "running")
+        self.assertIn("0xfffffff5", state["note"])
+        wait_for(live, "paused")
+        self.assertEqual(live.state["pc"], 0xFFFFFFF5)
+        self.assertEqual(gdbs[0].calls, [("Z0", 0xFFFFFFF5), "cont", ("z0", 0xFFFFFFF5)])
+        self.assertEqual(live.temporary, set())
+
+    def test_step_over_anything_else_steps(self):
+        live, _, gdbs = fake_live()
+        live.control("start")
+        gdbs[0].eip = 0xFFF5  # the nop
+        live.control("step")  # now on 0xFFFFFFF6: not in the map either
+        self.assertEqual(live.control("step_over")["pc"], 0xFFFFFFF7)
+        self.assertEqual(gdbs[0].calls, [])
+
+    def test_no_instruction_map_means_step(self):
+        live, _, gdbs = fake_live()
+        live.analyse = lambda kernel: (_ for _ in ()).throw(OSError("no objdump"))
+        live.control("start")
+        self.assertEqual(live.control("step_over")["pc"], 0xFFFFFFF1)
+
+    def test_run_to(self):
+        live, _, gdbs = fake_live()
+        live.control("start")
+        live.control("run_to", 0xFFFFFFF8)
+        wait_for(live, "paused")
+        self.assertEqual(live.state["pc"], 0xFFFFFFF8)
+        self.assertEqual(gdbs[0].breakpoints, set())
+
+    def test_run_to_the_pc_goes_on_to_the_next_time(self):
+        live, _, gdbs = fake_live()
+        live.control("start")
+        live.control("run_to", 0xFFFFFFF0)
+        self.assertEqual(gdbs[0].calls[0], ("Z0", 0xFFFFFFF0))  # after one step, not before
+
+    def test_run_to_needs_an_address(self):
+        live, _, _ = fake_live()
+        live.control("start")
+        for address in (None, "0x100000", True, -1, 2 ** 32):
+            with self.assertRaises(server.ControlError):
+                live.control("run_to", address)
+        self.assertEqual(live.state["status"], "paused")
+
+    def test_pause_removes_the_breakpoint(self):
+        live, _, gdbs = fake_live()
+        live.control("start")
+        gdbs[0].cont = lambda: gdbs[0].stopped.clear()  # never gets there
+        live.control("run_to", 0x100000)
+        self.assertEqual(live.temporary, {0x100000})
+        live.control("pause")
+        wait_for(live, "paused")
+        self.assertEqual(gdbs[0].breakpoints, set())
+        self.assertEqual(live.temporary, set())
+
+    def test_stop_forgets_them(self):
+        live, _, gdbs = fake_live()
+        live.control("start")
+        gdbs[0].cont = lambda: gdbs[0].stopped.clear()
+        live.control("run_to", 0x100000)
+        live.control("stop")
+        self.assertEqual(live.temporary, set())
 
 
 class PageCacheTests(unittest.TestCase):
@@ -371,6 +462,19 @@ class Http(unittest.TestCase):
         status, body = self.control("start")
         self.assertEqual(status, 409)
         self.assertIn("paused", json.loads(body)["error"])
+
+    def test_run_to_takes_the_address_from_the_body(self):
+        self.control("start")
+        headers = {"Content-Type": "application/json"}
+        status, body = self.request("POST", "/api/control",
+                                    json.dumps({"action": "run_to", "address": 0xFFFFFFF8}), headers)
+        self.assertEqual(status, 200)
+        wait_for(self.live, "paused")
+        self.assertEqual(self.live.state["pc"], 0xFFFFFFF8)
+        status, _ = self.request("POST", "/api/control", json.dumps({"action": "run_to"}), headers)
+        self.assertEqual(status, 409)
+        status, _ = self.request("POST", "/api/control", json.dumps(["run_to"]), headers)
+        self.assertEqual(status, 400)
 
     def test_events_start_with_the_current_state(self):
         connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)

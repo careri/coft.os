@@ -4,15 +4,17 @@
     tools/viz/server.py [kernel] [--port 8486]      then open the URL it prints
 
 Start launches QEMU paused at the reset vector (run.py --headless --gdb-socket, through
-qemu_session.py); Run, Pause, Step, Reset and Stop drive it through the gdb Remote Serial
-Protocol (rsp.py). On each stop the server reads the registers, the CS base and HLT flag
+qemu_session.py); Run, Pause, Step, Step over, Run to, Reset and Stop drive it through the gdb
+Remote Serial Protocol (rsp.py). Step over and Run to continue to a temporary breakpoint, which is
+removed at the next stop. On each stop the server reads the registers, the CS base and HLT flag
 (`info registers`), the VGA screen (`xp`, physical) and COM1, and pushes them to every open page
 over Server-Sent Events.
 
     GET  /             the page (built from the kernel and target/viz/boot.json, live controls on)
     GET  /api/state    the current state as JSON
     GET  /api/events   Server-Sent Events: the state after every change
-    POST /api/control  {"action": "start" | "run" | "pause" | "step" | "reset" | "stop"}
+    POST /api/control  {"action": "start" | "run" | "pause" | "step" | "step_over" | "reset" | "stop"}
+                       {"action": "run_to", "address": N}   N: linear address, a number
 
 Only 127.0.0.1. The printed URL holds a random token made at start: opening it sets a cookie,
 and every request without that cookie is refused (other local users can reach 127.0.0.1 too).
@@ -55,7 +57,7 @@ KEEPALIVE = 15        # seconds between SSE comments, so a dead page is noticed
 MAX_BODY = 1024
 VGA_BUFFER, VGA_CELLS = 0xB8000, 80 * 25
 STACK_WORDS = 8
-ACTIONS = ("start", "run", "pause", "step", "reset", "stop")
+ACTIONS = ("start", "run", "pause", "step", "step_over", "run_to", "reset", "stop")
 
 # `info registers`: "CS =f000 ffff0000 0000ffff 00009b00" (selector, base, limit, flags).
 SEGMENT_LINE = re.compile(r"^(ES|CS|SS|DS|FS|GS) =([0-9a-f]{4}) ([0-9a-f]{8})", re.M)
@@ -92,8 +94,10 @@ class Live:
     """At most one QEMU, driven through one RSP connection. Every change of state is published
     to the subscribed queues (one per open event stream)."""
 
-    def __init__(self, kernel: Path, session_factory=None, connect=rsp.RspClient.connect_unix):
+    def __init__(self, kernel: Path, session_factory=None, connect=rsp.RspClient.connect_unix,
+                 analyse=elfinfo.analyse):
         self.kernel = kernel
+        self.analyse = analyse
         self.session_factory = session_factory or (
             lambda: QemuSession(kernel, gdb_socket=True, handle_sigterm=False))
         self.connect = connect
@@ -105,6 +109,8 @@ class Live:
         self.listeners_lock = threading.Lock()
         self.state = {"status": "stopped"}
         self.kernel_sha256 = None           # of the kernel the running QEMU loaded
+        self.code: dict[int, dict] = {}     # its instructions by address (elfinfo), for Step over
+        self.temporary: set[int] = set()    # breakpoints that Step over and Run to set
 
     # -------------------------------------------------------------------------------- listeners
 
@@ -129,12 +135,15 @@ class Live:
 
     # ---------------------------------------------------------------------------------- actions
 
-    def control(self, action: str) -> dict:
+    def control(self, action: str, address=None) -> dict:
         if action not in ACTIONS:
             raise ControlError(f"unknown action {action!r}")
         with self.control_lock:
             try:
-                getattr(self, "_" + action)()
+                if action == "run_to":
+                    self._run_to(address)
+                else:
+                    getattr(self, "_" + action)()
             except rsp.RspError as error:
                 # The connection broke or QEMU answered nonsense: drop this QEMU, so the page
                 # shows it and Start works again.
@@ -153,6 +162,7 @@ class Live:
             sha256 = hashlib.sha256(self.kernel.read_bytes()).hexdigest()
         except OSError:
             sha256 = None  # QEMU then fails to load it too and says why
+        code = self._load_code()
         session = self.session_factory()
         session.__enter__()
         try:
@@ -162,7 +172,8 @@ class Live:
             if isinstance(error, OSError):
                 raise SessionError(f"cannot connect to the gdb stub: {error}") from error
             raise
-        self.session, self.gdb, self.kernel_sha256 = session, gdb, sha256
+        self.session, self.gdb, self.kernel_sha256, self.code = session, gdb, sha256, code
+        self.temporary = set()
         self.generation += 1
         try:
             self._snapshot("paused", gdb.stop_reason().name)
@@ -176,6 +187,43 @@ class Live:
         self._require("paused")
         self.gdb.cont()
         self._running()
+
+    def _step_over(self) -> None:
+        """A `call`: run to the instruction after it. Anything else, or outside the kernel: Step."""
+        self._require("paused")
+        instruction = self.code.get(self.state["pc"])
+        if instruction is None or instruction["kind"] != "call":
+            self._step()
+            return
+        after = instruction["address"] + instruction["length"]
+        self._continue_to(after, f"stepping over the call: running to {after:#x}")
+
+    def _run_to(self, address) -> None:
+        self._require("paused")
+        if isinstance(address, bool) or not isinstance(address, int) or not 0 <= address <= 0xFFFFFFFF:
+            raise ControlError("run_to needs an address: a number from 0 to 0xFFFFFFFF")
+        if address == self.state["pc"]:
+            # Already there: go on to the next time it runs (a breakpoint under the PC would stop
+            # at once).
+            try:
+                stop = self.gdb.step(timeout=STEP_TIMEOUT)
+            except rsp.RspTimeout:
+                self._running("the step did not end (hlt?): Pause to stop it")
+                return
+            self._snapshot("paused", stop.name)
+        self._continue_to(address, f"running to {address:#x}")
+
+    def _continue_to(self, address: int, note: str) -> None:
+        self.gdb.insert_breakpoint(address)
+        self.temporary.add(address)
+        self.gdb.cont()
+        self._running(note)
+
+    def _remove_temporary(self) -> None:
+        """After every stop, so a later Run does not stop at an old target."""
+        for address in sorted(self.temporary):
+            self.gdb.remove_breakpoint(address)
+        self.temporary = set()
 
     def _pause(self) -> None:
         self._require("running")
@@ -198,6 +246,7 @@ class Live:
 
     def _stop(self) -> None:
         self.generation += 1
+        self.temporary = set()  # they go with QEMU
         if self.gdb is not None:
             self.gdb.close()
             self.gdb = None
@@ -235,6 +284,7 @@ class Live:
             with self.control_lock:
                 if generation == self.generation:
                     try:
+                        self._remove_temporary()
                         self._snapshot("paused", stop.name)
                     except rsp.RspError as error:
                         self._lost(str(error))
@@ -242,6 +292,7 @@ class Live:
 
     def _lost(self, why: str) -> None:
         self.generation += 1
+        self.temporary = set()
         if self.gdb is not None:
             self.gdb.close()
             self.gdb = None
@@ -249,6 +300,16 @@ class Live:
             self.session.__exit__(None, None, None)
             self.session = None
         self.publish({"status": "exited", "note": f"QEMU went away: {why}"})
+
+    def _load_code(self) -> dict[int, dict]:
+        """The kernel's instructions by address; empty if it cannot be read (Step over then steps)."""
+        try:
+            facts = self.analyse(self.kernel)
+        except Exception as error:  # noqa: BLE001 - objdump missing, a half-written kernel, ...
+            print(f"server.py: no instruction map, Step over will step: {error}", file=sys.stderr)
+            return {}
+        return {instruction["address"]: instruction
+                for function in facts["functions"] for instruction in function["instructions"]}
 
     def _snapshot(self, status: str, stop: str) -> None:
         gdb = self.gdb
@@ -434,12 +495,13 @@ def make_handler(live: Live, pages: PageCache, closing: threading.Event, token: 
                 self.send_json(HTTPStatus.BAD_REQUEST, {"error": "bad Content-Length"})
                 return
             try:
-                action = json.loads(self.rfile.read(length))["action"]
-            except (ValueError, KeyError, TypeError):
+                body = json.loads(self.rfile.read(length))
+                action, address = body["action"], body.get("address")
+            except (ValueError, KeyError, TypeError, AttributeError):
                 self.send_json(HTTPStatus.BAD_REQUEST, {"error": 'send {"action": ...}'})
                 return
             try:
-                state = live.control(action)
+                state = live.control(action, address)
             except ControlError as error:
                 self.send_json(HTTPStatus.CONFLICT, {"error": str(error)})
             except (SessionError, SetupError, rsp.RspError, OSError) as error:
