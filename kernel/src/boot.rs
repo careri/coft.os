@@ -7,7 +7,7 @@
 //! State on entry (Multiboot 1 spec, section 3.2):
 //! - EAX = 0x2BADB002, proving a Multiboot loader started us
 //! - EBX = physical address of the Multiboot information structure (memory map, modules)
-//! - CS/DS/ES/SS = flat 4 GiB segments, but the GDT they came from may be gone: step 5 loads ours
+//! - CS/DS/ES/SS = flat 4 GiB segments, but the GDT they came from may be gone: `kmain` loads ours (`gdt`)
 //! - EFLAGS: only IF (off) and VM (off) are defined; `_start` clears all flags
 
 use core::arch::global_asm;

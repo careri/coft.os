@@ -60,7 +60,7 @@ ELF headers; the optional address fields (flag bit 16) are not needed.
 | Interrupts | Off (`IF` = 0) | Nothing interrupts us until we turn them on at step 7 |
 | `EAX` | `0x2BADB002` | Proves a Multiboot loader started us |
 | `EBX` | Physical address of the Multiboot info | Memory map and modules, parsed at step 8 |
-| Segments | Flat 4 GiB, but in the loader's GDT | Step 5 loads our own GDT |
+| Segments | Flat 4 GiB, but in the loader's GDT | `kmain` loads our own GDT first thing (step 5, [gdt.md](gdt.md)) |
 | `ESP` | Undefined | `_start` must set it before any `push` or `call` |
 | `EFLAGS` | Only `IF` = 0 and `VM` = 0 are defined | `_start` clears all flags |
 

@@ -12,6 +12,7 @@
 
 mod boot;
 mod console;
+mod gdt;
 mod port;
 mod rtc;
 mod serial;
@@ -30,6 +31,9 @@ use core::panic::PanicInfo;
 pub extern "C" fn kmain(magic: u32, multiboot_info: u32) -> ! {
     serial::init();
     vga::init();
+    gdt::init();
+    let segments = gdt::current();
+    serial_println!("GDT loaded: CS={:#04x} DS={:#04x}", segments.cs, segments.ds);
 
     #[cfg(test)]
     test_main(); // runs every #[test_case], then exits QEMU

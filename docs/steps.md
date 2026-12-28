@@ -10,7 +10,7 @@ code comments refer to these numbers.
 | 2 | Boot: Multiboot 1 header, asm `_start` sets a stack and calls `kmain` | done |
 | 3 | Output: serial port (COM1), VGA text screen, `println!`, panic messages | done |
 | 4 | Test harness: kernel tests run inside QEMU, pass or fail via the exit code | done |
-| 5 | GDT: our own segment descriptors, ring 0 and ring 3 | |
+| 5 | GDT: our own segment descriptors, ring 0 and ring 3 | done |
 | 6 | TSS, IDT and CPU exceptions (divide error, page fault, double fault, ...) | |
 | 7 | Hardware interrupts: PIC, timer (PIT), keyboard | |
 | 7b | Optional: kernel command line (`help`, `time`, `uptime`, `clear`, `reboot`), typed on the keyboard or over COM1 | |

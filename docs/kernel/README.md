@@ -11,6 +11,7 @@ The kernel binary itself, step by step (see [steps.md](../steps.md)).
 | [`kernel/linker.ld`](../../kernel/linker.ld) | Memory layout: sections at 1 MiB, 4 KiB aligned | [linker-script.md](linker-script.md) |
 | [`kernel/src/main.rs`](../../kernel/src/main.rs) | `no_std`/`no_main`, `kmain`, panic handler, test harness attributes | [freestanding.md](freestanding.md), [console.md](console.md) |
 | [`kernel/src/boot.rs`](../../kernel/src/boot.rs) | Multiboot 1 header, boot stack, asm `_start` that calls `kmain` | [boot.md](boot.md) |
+| [`kernel/src/gdt.rs`](../../kernel/src/gdt.rs) | Our GDT: flat kernel and user segments, TSS slots; loads every segment register | [gdt.md](gdt.md) |
 | [`kernel/src/port.rs`](../../kernel/src/port.rs) | `inb`/`outb`: I/O port access | [ports.md](ports.md) |
 | [`kernel/src/sync.rs`](../../kernel/src/sync.rs) | `SpinLock<T>` for global state | [spin-lock.md](spin-lock.md) |
 | [`kernel/src/serial.rs`](../../kernel/src/serial.rs) | COM1 (16550 UART), `serial_println!` | [serial.md](serial.md) |
@@ -34,4 +35,5 @@ The kernel binary itself, step by step (see [steps.md](../steps.md)).
 | [vga.md](vga.md) | The text buffer at 0xB8000, attributes, scrolling | 3 |
 | [console.md](console.md) | The print macros and how panics are reported without deadlocking | 3 |
 | [rtc.md](rtc.md) | Reading the date and time from the CMOS clock chip | 3 (extra) |
+| [gdt.md](gdt.md) | Segment selectors and descriptors, a flat model, loading the GDT and reloading CS | 5 |
 | [testing.md](testing.md) | `cargo test`: kernel tests inside QEMU, pass or fail through the exit code | 4 |

@@ -48,6 +48,7 @@ not started by a Multiboot loader: EAX = 0x00000000, expected 0x2badb002
 
 | Line | Where |
 |------|-------|
+| `GDT loaded: CS=0x08 DS=0x10` (from [gdt.md](gdt.md)) | COM1, before everything else |
 | `Hello from kmain` | screen row 0 and COM1 |
 | `Multiboot info at 0x00009500` | screen row 1 and COM1 |
 | `Time (RTC, UTC): 2026-12-27 11:54:43` (from [rtc.md](rtc.md); `Time: RTC not ready` if the clock does not answer) | screen row 2 and COM1 |
