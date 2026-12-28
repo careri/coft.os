@@ -57,19 +57,16 @@ not started by a Multiboot loader: EAX = 0x00000000, expected 0x2badb002
 | `interrupts on: PIT 100 Hz, keyboard` (after `boot_done`, [interrupts.md](interrupts.md#turning-interrupts-on-the-idle-loop)) | COM1 |
 | ` uptime 12 s ` (once a second, [pit.md](pit.md)) | screen row 24, the status row, right-aligned, black on light grey |
 
+| `> ` (the prompt, [command-line.md](command-line.md)) | screen row 3 and COM1 |
+
 [`tools/test_output.py`](../toolchain/test-output.md) checks the lines up to `boot_done`;
-[`tools/test_keyboard.py`](../toolchain/test-keyboard.md) the uptime and the echo.
+[`tools/test_keyboard.py`](../toolchain/test-keyboard.md) the uptime;
+[`tools/test_command_line.py`](../toolchain/test-command-line.md) the prompt and the commands.
 
-## Typed keys: `console::echo`
+## Other helpers
 
-The idle loop hands each decoded key ([keyboard.md](keyboard.md)) to `echo`, which writes it to
-both outputs:
-
-| Key | Screen | COM1 |
-|-----|--------|------|
-| A character | the character | the character |
-| Enter | new line | `\n` |
-| Backspace | 0x08: the cursor moves back one cell and blanks it (not past the start of the row) | `\x08 \x08`: back, overwrite with a space, back (what a terminal expects) |
-| Tab | a space (the screen has no tab stops) | a space |
-| Ctrl + letter | `^C`, `^D`, ... | the same |
-| Escape, arrows | nothing | nothing |
+| Item | Use |
+|------|-----|
+| `console::erase()` | The command line's Backspace on both outputs: on screen 0x08 (one cell back, blanked); on COM1 `\x08 \x08` (back, overwrite with a space, back: what a terminal expects) |
+| `console::Console` | `print!` as a `fmt::Write`: commands write their answer to a `&mut dyn Write`, which is `Console` on the real command line and a text buffer in the tests |
+| The hardware cursor | `_print` moves the blinking cursor once per `print!`, after the text ([vga.md](vga.md)) |

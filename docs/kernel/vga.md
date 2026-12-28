@@ -36,10 +36,17 @@ Bit 7 (B) means blink by default. The 16 colours are the `Color` enum.
 | Scrolling | Text uses rows 0–23 (`TEXT_ROWS` = 24). A new line on row 23 copies rows 1–23 up by one and blanks row 23; row 24 stays |
 | Status row | Row 24 (`STATUS_ROW`). `vga::status(format_args!(...))` writes the text right-aligned, black on light grey (`STATUS_ATTRIBUTE`), and blanks the rest of the row. `write_at` writes there without moving the cursor. The idle loop shows the uptime ([pit.md](pit.md)) |
 | `clear()` | Blanks the screen (spaces in the current attribute) and moves the cursor home. `vga::init()` calls it, removing the BIOS messages |
+| `clear_text()` | Blanks rows 0–23 and moves the cursor home; the status row stays (the `clear` command) |
 | Volatile access | `read_volatile` / `write_volatile`. The compiler can't see that the video card reads this memory, and could otherwise drop "useless" writes |
 | `WRITER: SpinLock<Writer>` | The shared writer (see [spin-lock.md](spin-lock.md)) |
 
-The blinking hardware cursor is not moved; it stays where the BIOS left it.
+## The hardware cursor
+
+The blinking cursor is drawn by the card at the cell in CRTC registers 0x0E (high byte) and 0x0F
+(low byte) of row × 80 + column, written through the index port 0x3D4 and the data port 0x3D5.
+`update_cursor()` sets it to the writer's position: four port writes, so `console::_print` calls it
+once per `print!`, not per byte. `status()` does not move it, and a writer on a test buffer never
+touches it.
 
 From step 9 the buffer moves to virtual 0xC00B8000 (the higher half); only the `BUFFER` constant
 changes. `WRITER` and the panic fallback `Writer::for_panic()` both use it.

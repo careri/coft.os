@@ -29,7 +29,8 @@ Everything needed to compile the kernel and boot it in an emulator (step 0 in
 | [`tools/test_qemu_session.py`](../../tools/test_qemu_session.py) | Unit tests for the gdb stop-reason detection and the monitor's answers | [qemu-session.md](qemu-session.md#unit-tests) |
 | [`tools/test_boot.py`](../../tools/test_boot.py) | Boots in QEMU, checks in gdb that `kmain` runs with the Multiboot magic | [test-boot.md](test-boot.md) |
 | [`tools/test_output.py`](../../tools/test_output.py) | Boots in QEMU, checks `kmain`'s lines on COM1 and in VGA memory | [test-output.md](test-output.md) |
-| [`tools/test_keyboard.py`](../../tools/test_keyboard.py) | Boots in QEMU, types keys through the monitor, checks the echo and the uptime | [test-keyboard.md](test-keyboard.md) |
+| [`tools/test_keyboard.py`](../../tools/test_keyboard.py) | Boots in QEMU, types keys through the monitor, checks the answer and the uptime | [test-keyboard.md](test-keyboard.md) |
+| [`tools/test_command_line.py`](../../tools/test_command_line.py) | Boots in QEMU, types commands over COM1 and the keyboard, checks the answers, `reboot` and `halt` | [test-command-line.md](test-command-line.md) |
 | [`tools/viz/`](../../tools/viz) | The boot visualiser: start page, recorded replay, live control of QEMU | [visualiser.md](visualiser.md) |
 | [`.gitignore`](../../.gitignore) | Keeps `target/` (build output), `tmp/` (local notes) and `__pycache__/` out of git | — |
 

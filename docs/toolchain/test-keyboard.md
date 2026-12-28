@@ -1,7 +1,7 @@
 # `tools/test_keyboard.py`: keyboard and timer test
 
 [`tools/test_keyboard.py`](../../tools/test_keyboard.py) checks step 7 on a running kernel: keys
-typed on the keyboard are echoed, and the uptime on the status row grows. It types and reads the
+typed on the keyboard reach the command line, and the uptime on the status row grows. It types and reads the
 screen through the QEMU monitor (`run.py --monitor-socket`), using the shared
 [`qemu_session.py`](qemu-session.md).
 
@@ -20,8 +20,8 @@ sequenceDiagram
     T->>G: break kernel::boot_done, continue, delete, detach
     G-->>T: Breakpoint 1 (the kernel runs on)
     K-->>T: COM1 "interrupts on: PIT 100 Hz, keyboard"
-    T->>M: sendkey h, sendkey i, sendkey shift-1, sendkey ret
-    K-->>T: COM1 "hi!"
+    T->>M: sendkey e, c, h, o, spc, h, i, shift-1, ret
+    K-->>T: COM1 "> echo hi!", then "hi!"
     T->>M: xp /80hx 0xb8f00 (row 24)
     Note over T: 3 s
     T->>M: xp /80hx 0xb8f00
@@ -38,7 +38,7 @@ sequenceDiagram
 | Check | Passes when |
 |-------|-------------|
 | `boot_done` reached | gdb printed `Breakpoint 1,` |
-| COM1: `hi!` echoed | A line `hi!` within 10 s: `h`, `i`, Shift + 1, Enter went through IRQ1, the ring buffer, the decoder and `console::echo` |
+| COM1: `hi!` echoed | A line `hi!` within 10 s: `echo hi!` and Enter (Shift + 1 for `!`) went through IRQ1, the ring buffer, the decoder and the [command line](../kernel/command-line.md) |
 | Status row: uptime shown | Both reads contain `uptime N s` |
 | Status row: uptime grew | By 2 to 4 over 3 s of host time (QEMU's virtual clock follows the host's) |
 

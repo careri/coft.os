@@ -10,7 +10,7 @@ flowchart LR
     ctl --> irq["IRQ1 → irq::handle<br/>keyboard::interrupt():<br/>read 0x60, push"]
     irq --> ring["SCANCODES<br/>RingBuffer&lt;64&gt;"]
     ring --> idle["idle loop: pop<br/>Decoder::feed"]
-    idle --> echo["console::echo(Key)"]
+    idle --> echo["command line<br/>(command-line.md)"]
 ```
 
 ## The controller
@@ -44,7 +44,7 @@ QEMU's controller translates the keyboard's codes to set 1, the IBM PC/XT set:
 
 ## The ring buffer
 
-`RingBuffer<N>` is a queue with one writer (the interrupt handler) and one reader (the idle loop),
+`RingBuffer<N>` (in [`ring.rs`](../../kernel/src/ring.rs); COM1's input uses it too) is a queue with one writer (the interrupt handler) and one reader (the idle loop),
 without a lock: interrupt handlers never take one ([interrupts.md](interrupts.md#the-irq-handler-irqhandle)).
 
 | Item | Detail |
@@ -58,7 +58,8 @@ without a lock: interrupt handlers never take one ([interrupts.md](interrupts.md
 
 ## The decoder
 
-`Decoder::feed(code) -> Option<Key>` keeps the modifier state and returns a key on a press:
+`Decoder::feed(code) -> Option<Key>` keeps the modifier state (`Key` is in `input.rs`, shared with
+COM1's decoder) and returns a key on a press:
 
 | State | Changed by |
 |-------|------------|
@@ -77,7 +78,7 @@ without a lock: interrupt handlers never take one ([interrupts.md](interrupts.md
 Function keys, the keypad's other keys, Alt and the lock keys other than Caps Lock give nothing.
 The keyboard LEDs are not switched.
 
-What the idle loop does with a key: [console.md](console.md#typed-keys-consoleecho).
+What the idle loop does with a key: [command-line.md](command-line.md).
 
 ## Tests
 
@@ -90,4 +91,4 @@ What the idle loop does with a key: [console.md](console.md#typed-keys-consoleec
 | `extended_keys` | Arrows, keypad Enter, right Ctrl |
 | `ignored_sequences` | Fake shifts, Pause, unknown codes |
 | `ring_buffer_order_wrap_and_full` | FIFO order across the wrap; a full buffer drops and counts |
-| [`test_keyboard.py`](../toolchain/test-keyboard.md) | In QEMU: `sendkey h`, `i`, `shift-1`, `ret` are echoed as `hi!` on COM1 |
+| [`test_keyboard.py`](../toolchain/test-keyboard.md) | In QEMU: `echo hi!` typed with `sendkey` (Shift + 1 for `!`) answers `hi!` |

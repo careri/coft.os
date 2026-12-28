@@ -28,7 +28,8 @@ empty.
 | others | 1, 2, 4, 5, 7, 9, 15, 16, 18–31 | — | debug, NMI, overflow, FPU, reserved | panic with their name |
 | 32 | IRQ0, timer | — | the PIT, 100 times a second | `pit::tick` |
 | 33 | IRQ1, keyboard | — | a key pressed or released | `keyboard::interrupt` |
-| 34–47 | IRQ2–15 | — | masked (IRQ2 is the cascade) | counted and acknowledged; IRQ7 and 15 may be [spurious](#spurious-irqs) |
+| 36 | IRQ4, COM1 | — | a byte received ([serial.md](serial.md#receiving)) | `serial::interrupt` |
+| 34–47, not 36 | IRQ2, 3, 5–15 | — | masked (IRQ2 is the cascade) | counted and acknowledged; IRQ7 and 15 may be [spurious](#spurious-irqs) |
 
 The CPU pushes an error code only for 8, 10–14 and 17 on a 486 (later CPUs add 21, 29 and 30).
 
@@ -179,6 +180,7 @@ line.
 flowchart LR
     pit["PIT"] -->|IRQ0| master
     kbd["keyboard (8042)"] -->|IRQ1| master
+    com1["COM1 (16550)"] -->|IRQ4| master
     slave["slave PIC<br/>IRQ8–15, base 40"] -->|IRQ2| master["master PIC<br/>IRQ0–7, base 32"]
     master -->|"INTR + vector"| cpu["CPU (if IF = 1)"]
 ```
@@ -186,7 +188,7 @@ flowchart LR
 | Part | What `pic.rs` does | Why |
 |------|--------------------|-----|
 | Remap | `init` sends ICW1–4: bases 32 and 40, the slave on IRQ2, 8086 mode. An `out` to port 0x80 between writes gives old PICs time | The BIOS leaves the master at base 8: IRQ0–7 would arrive as vectors 8–15, the CPU's exceptions (the timer would look like a double fault) |
-| Mask | Only IRQ0 (timer), IRQ1 (keyboard) and IRQ2 (cascade) open: mask 0xFFF8 | No handler exists for the others |
+| Mask | Only IRQ0 (timer), IRQ1 (keyboard), IRQ2 (cascade) and IRQ4 (COM1, step 7b) open: mask 0xFFE8 | No handler exists for the others |
 | EOI | `eoi(irq)`: 0x20 to the slave for IRQ8–15, then to the master | Until the EOI the PIC delivers nothing of the same or lower priority |
 
 Ports: master 0x20 (command) and 0x21 (data, the mask), slave 0xA0 and 0xA1.
@@ -198,11 +200,11 @@ Ports: master 0x20 (command) and 0x21 (data, the mask), slave 0xA0 and 0xA1.
 | 1 | A spurious IRQ7 or IRQ15? Count it in `SPURIOUS` and return | [Below](#spurious-irqs) |
 | 2 | EOI | First, not last: from step 11 the timer handler may switch to another task and come back much later. IF stays 0 until `iret`, so no new interrupt comes in between |
 | 3 | `COUNTS[irq]` + 1 | Per-line counts, for tests and debugging |
-| 4 | IRQ0: `pit::tick()`; IRQ1: `keyboard::interrupt()` | The device's own work |
+| 4 | IRQ0: `pit::tick()`; IRQ1: `keyboard::interrupt()`; IRQ4: `serial::interrupt()` | The device's own work |
 
 **Interrupt handlers never take a lock.** On one CPU, a handler waiting for a lock that the
 interrupted code holds waits forever. So the handlers only touch atomics (the tick count, the
-counters) and the keyboard's lock-free ring buffer. All printing happens in the idle loop, never in
+counters) and the lock-free ring buffers of the keyboard and COM1. All printing happens in the idle loop, never in
 a handler.
 
 ### Spurious IRQs
@@ -224,7 +226,7 @@ loop:
     cli
     look: has the uptime second changed? is a scancode waiting?
     nothing: sti; hlt         (sleep until the next interrupt)
-    else:    sti; show the uptime on the status row, echo the key
+    else:    sti; show the uptime on the status row, hand the keys to the command line
 ```
 
 | Detail | Why |
@@ -239,9 +241,9 @@ loop:
 |------|--------|
 | `idt::hardware_interrupt_gates_lead_to_their_stubs` | Gates 32–47 are interrupt gates to `interrupt_stub_32..47` |
 | `idt::vectors_above_the_irqs_are_not_present` | 48 and 255 are empty |
-| `pic::only_timer_keyboard_and_cascade_are_open` | The mask reads 0xFFF8 |
+| `pic::only_timer_keyboard_cascade_and_com1_are_open` | The mask reads 0xFFE8 |
 | `pic::nothing_is_in_service_between_interrupts` | ISR = 0: every EOI was sent |
 | `irq::a_spurious_irq7_is_counted_without_eoi`, `..._irq15_...` | `int 0x27` / `int 0x2F` with nothing in service: `SPURIOUS` + 1, the line's count unchanged |
 | `irq::an_unexpected_irq_is_counted_and_acknowledged` | `int 0x25`: `COUNTS[5]` + 1, ISR still 0 |
 | `pit::ticks_arrive` | With `sti; hlt` the tick count grows ([pit.md](pit.md)) |
-| [`test_keyboard.py`](../toolchain/test-keyboard.md) | In a running QEMU: typed keys are echoed and the uptime grows |
+| [`test_keyboard.py`](../toolchain/test-keyboard.md) | In a running QEMU: typed keys reach the command line and the uptime grows |

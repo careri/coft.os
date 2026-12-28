@@ -19,9 +19,13 @@ The kernel binary itself, step by step (see [steps.md](../steps.md)).
 | [`kernel/src/irq.rs`](../../kernel/src/irq.rs) | IRQ dispatch: EOI, counts, the timer and keyboard handlers | [interrupts.md](interrupts.md#the-irq-handler-irqhandle) |
 | [`kernel/src/pit.rs`](../../kernel/src/pit.rs) | The timer: 100 Hz, the tick count, the uptime | [pit.md](pit.md) |
 | [`kernel/src/keyboard.rs`](../../kernel/src/keyboard.rs) | PS/2 keyboard: scancodes into a lock-free ring buffer, the decoder | [keyboard.md](keyboard.md) |
+| [`kernel/src/ring.rs`](../../kernel/src/ring.rs) | `RingBuffer<N>`: lock-free queue from an interrupt handler to the idle loop | [keyboard.md](keyboard.md#the-ring-buffer) |
+| [`kernel/src/input.rs`](../../kernel/src/input.rs) | `Key`; `SerialDecoder`: terminal bytes to keys | [command-line.md](command-line.md#keys-from-com1) |
+| [`kernel/src/command_line.rs`](../../kernel/src/command_line.rs) | The prompt, the line editor, the command table | [command-line.md](command-line.md) |
+| [`kernel/src/power.rs`](../../kernel/src/power.rs) | `reboot` (8042 reset line, triple-fault fallback), `halt` | [command-line.md](command-line.md#reboot-and-halt-powerrs) |
 | [`kernel/src/port.rs`](../../kernel/src/port.rs) | `inb`/`outb`: I/O port access | [ports.md](ports.md) |
 | [`kernel/src/sync.rs`](../../kernel/src/sync.rs) | `SpinLock<T>` for global state; `CpuShared<T>` for tables the CPU writes (GDT, IDT, TSS) | [spin-lock.md](spin-lock.md) |
-| [`kernel/src/serial.rs`](../../kernel/src/serial.rs) | COM1 (16550 UART), `serial_println!` | [serial.md](serial.md) |
+| [`kernel/src/serial.rs`](../../kernel/src/serial.rs) | COM1 (16550 UART): sending, `serial_println!`, receiving on IRQ4 | [serial.md](serial.md) |
 | [`kernel/src/vga.rs`](../../kernel/src/vga.rs) | VGA text screen: cursor, wrapping, scrolling, colours | [vga.md](vga.md) |
 | [`kernel/src/rtc.rs`](../../kernel/src/rtc.rs) | CMOS real-time clock: the date and time | [rtc.md](rtc.md) |
 | [`kernel/src/testing.rs`](../../kernel/src/testing.rs) | Test builds only: runs every `#[test_case]`, reports through QEMU's exit code | [testing.md](testing.md) |
@@ -38,7 +42,7 @@ The kernel binary itself, step by step (see [steps.md](../steps.md)).
 | [boot.md](boot.md) | How the bootloader finds and starts the kernel, and the machine state `kmain` inherits | 2 |
 | [ports.md](ports.md) | The x86 I/O address space, `in` and `out` | 3 |
 | [spin-lock.md](spin-lock.md) | Guarding globals with a lock built from one atomic instruction | 3 |
-| [serial.md](serial.md) | Programming the 16550 UART and sending bytes | 3 |
+| [serial.md](serial.md) | Programming the 16550 UART, sending, and (step 7b) receiving | 3, 7b |
 | [vga.md](vga.md) | The text buffer at 0xB8000, attributes, scrolling | 3 |
 | [console.md](console.md) | The print macros and how panics are reported without deadlocking | 3 |
 | [rtc.md](rtc.md) | Reading the date and time from the CMOS clock chip | 3 (extra) |
@@ -47,4 +51,5 @@ The kernel binary itself, step by step (see [steps.md](../steps.md)).
 | [interrupts.md](interrupts.md) | CPU exceptions and hardware interrupts: the IDT, gates, stubs, the frame, the double fault, the PICs, the idle loop | 6, 7 |
 | [pit.md](pit.md) | The 8253/8254 timer: divisor, mode 2, ticks and uptime | 7 |
 | [keyboard.md](keyboard.md) | The PS/2 keyboard: scancode set 1, the ring buffer, the decoder | 7 |
+| [command-line.md](command-line.md) | The kernel command line: keys from both inputs, the editor, the commands, reboot and halt | 7b |
 | [testing.md](testing.md) | `cargo test`: kernel tests inside QEMU, pass or fail through the exit code | 4 |

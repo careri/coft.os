@@ -41,11 +41,10 @@ divisor 65536 (written as 0): 18.2 Hz.
 | Item | What |
 |------|------|
 | `TICKS: AtomicU32` | Timer interrupts since `init`. `tick()`, called from `irq::handle` for IRQ0, adds 1 |
-| `uptime_seconds()` | `TICKS / HZ` |
 | 32 bits | A 64-bit atomic needs `cmpxchg8b`, which the 486 lacks (Pentium onwards). At 100 Hz, 32 bits wrap after 497 days |
 | `Relaxed` ordering | One CPU, and nothing else is published with the count |
 
-The idle loop shows the uptime on the screen's status row once a second (`uptime N s`, row 24:
+The `uptime` command ([command-line.md](command-line.md)) prints seconds and ticks. The idle loop shows the uptime on the screen's status row once a second (`uptime N s`, row 24:
 [vga.md](vga.md), [interrupts.md](interrupts.md#turning-interrupts-on-the-idle-loop)).
 
 ## Tests

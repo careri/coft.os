@@ -99,10 +99,15 @@ The count grows with each step; `cargo test` prints it.
 | `interrupts` | `int3` logged and goes on; #DE, #UD and #GP (with its error code) caught and resumed; a double fault, twice; the exception, page-fault and nested messages; the double-fault task's message and its stack use; exception names |
 | `rtc` | `from_bcd`; `convert` in all four modes, BCD or binary × 24-hour or 12-hour (12 AM is 0, 12 PM is 12, 1 PM is 13); `Display` pads every field |
 | `vga` | Character and colour in a cell; wrapping at the end of a row; scrolling the text rows past the last one, the status row kept; backspace; a block for bytes outside printable ASCII |
-| `pic` | Only the timer, keyboard and cascade open (mask 0xFFF8); nothing in service between interrupts |
+| `pic` | Only the timer, keyboard, cascade and COM1 open (mask 0xFFE8); nothing in service between interrupts |
 | `irq` | A spurious IRQ7 and IRQ15 counted without an EOI; an unexpected IRQ counted and acknowledged (software `int` with IF = 0) |
 | `pit` | Channel 0 in mode 2 (read-back status); the count below the divisor; ticks arrive with `sti; hlt` |
-| `keyboard` | `init` drains a byte left in the controller (8042 command 0xD2); letters, digits, releases; Shift and Caps Lock, a held Caps Lock not toggling; control and extended keys; fake shifts and Pause ignored; the ring buffer's order, wrap and full case |
+| `keyboard` | `init` drains a byte left in the controller (8042 command 0xD2); letters, digits, releases; Shift and Caps Lock, a held Caps Lock not toggling; control and extended keys; fake shifts and Pause ignored |
+| `ring` | The ring buffer's order, wrap and full case |
+| `input` | COM1 bytes to keys: characters, CR LF as one Enter, control bytes, arrows, other sequences skipped, a lone ESC after 2 ticks |
+| `serial` | A byte received in loopback raises IRQ4 and lands in the input |
+| `command_line` | The editor (echo, Backspace, Ctrl-C, a full line, ignored keys); splitting name and arguments; the table sorted and found; the answers of `echo`, `time`, `uptime`, `help` and an unknown command |
+| `vga` (step 7b) | `clear_text` keeps the status row; the hardware cursor follows `print!` |
 
 Checked: a deliberately failing `assert_eq!` makes `cargo test` fail with the panic message and
 "QEMU exited 35"; a test that halts forever fails after the timeout, and no QEMU is left.
