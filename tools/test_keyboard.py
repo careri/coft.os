@@ -10,7 +10,7 @@ Boots the kernel in QEMU, paused, with gdb on its stub and the QEMU monitor on a
   * the status row (screen row 24, read with the monitor's `xp`) shows "uptime N s"; read again
     3 s later, N has grown by 2 to 4
 
-A key typed before `pic::init` (HARDWARE_INTERRUPTS review finding 1) cannot be tested here: QEMU
+A key typed before `pic::init` cannot be tested here: QEMU
 drops input events while the machine is stopped (at a gdb breakpoint), and its PIC takes the next
 key after a reset as a new edge anyway. The kernel test `init_drains_a_byte_left_in_the_controller`
 checks the drain instead.

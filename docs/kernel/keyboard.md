@@ -27,6 +27,7 @@ follow:
 | Rule | Where | Why |
 |------|-------|-----|
 | Always read port 0x60, also when the ring buffer is full (the byte is then dropped and counted) | `interrupt()` | Otherwise IRQ1 stays high and the keyboard falls silent |
+| But only when status bit 0 says a byte is waiting | `interrupt()` | The PIC keeps a request after the line drops (edge-triggered). A byte `init` already read can still bring one IRQ1 after `sti`; reading the empty port would push the old byte again |
 | Read out whatever is waiting before `sti` (16 bytes at most) | `init()`, after `pic::init` | A key pressed during the boot leaves a byte and IRQ1 high; `pic::init` forgets that edge, so no interrupt would ever come |
 
 ## Scancode set 1
@@ -63,7 +64,7 @@ without a lock: interrupt handlers never take one ([interrupts.md](interrupts.md
 |-------|------------|
 | Left and right Shift | press and release of 0x2A, 0x36 |
 | Ctrl | press and release of 0x1D, or E0 1D |
-| Caps Lock | each press of 0x3A |
+| Caps Lock | a press of 0x3A while it was up: a held key repeats its press code (typematic), which does not toggle again |
 | After E0, inside Pause | the prefixes above |
 
 | `Key` | From |
@@ -84,7 +85,7 @@ What the idle loop does with a key: [console.md](console.md#typed-keys-consoleec
 |------|--------|
 | `init_drains_a_byte_left_in_the_controller` | 8042 command 0xD2 puts 0x1E in the output buffer as if typed; after `init()` status bit 0 is clear |
 | `letters_digits_and_releases` | Presses give characters, releases nothing |
-| `shift_and_caps_lock` | Shift, Caps Lock, both together, digits under Caps Lock |
+| `shift_and_caps_lock` | Shift, Caps Lock, both together, digits under Caps Lock, a held Caps Lock toggles once |
 | `control_keys` | Enter, Backspace, Tab, Escape, Ctrl + letter |
 | `extended_keys` | Arrows, keypad Enter, right Ctrl |
 | `ignored_sequences` | Fake shifts, Pause, unknown codes |

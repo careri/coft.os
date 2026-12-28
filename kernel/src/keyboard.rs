@@ -81,12 +81,17 @@ pub fn init() {
     }
 }
 
-/// IRQ1. Always reads the port, also when the buffer is full: an unread byte keeps IRQ1 high and
-/// stops further interrupts (as in `init`).
+/// IRQ1. Reads the port also when the buffer is full: an unread byte keeps IRQ1 high and stops
+/// further interrupts (as in `init`). But only if a byte is waiting: the PIC keeps a request
+/// whose byte `init` already read (edge-triggered: the request bit stays set after the line drops),
+/// and reading the empty port would push the old byte a second time.
 pub fn interrupt() {
-    // SAFETY: IRQ1 means a byte is waiting; reading it lowers the line.
-    let code = unsafe { inb(DATA) };
-    SCANCODES.push(code);
+    // SAFETY: reading the status port has no side effect; reading the data port takes the byte.
+    unsafe {
+        if inb(STATUS) & OUTPUT_FULL != 0 {
+            SCANCODES.push(inb(DATA));
+        }
+    }
 }
 
 /// The next scancode from the interrupt handler, if any.
@@ -132,13 +137,16 @@ pub struct Decoder {
     right_shift: bool,
     ctrl: bool,
     caps_lock: bool,
+    /// Caps Lock is held: the keyboard repeats its press code (typematic), which must not toggle.
+    caps_down: bool,
     extended: bool,
     pause_left: u8,
 }
 
 impl Decoder {
     pub const fn new() -> Self {
-        Self { left_shift: false, right_shift: false, ctrl: false, caps_lock: false, extended: false,
+        Self { left_shift: false, right_shift: false, ctrl: false, caps_lock: false, caps_down: false,
+               extended: false,
                pause_left: 0 }
     }
 
@@ -185,7 +193,13 @@ impl Decoder {
             LEFT_SHIFT => self.left_shift = !released,
             RIGHT_SHIFT => self.right_shift = !released,
             CTRL => self.ctrl = !released,
-            CAPS_LOCK if !released => self.caps_lock = !self.caps_lock,
+            CAPS_LOCK if released => self.caps_down = false,
+            CAPS_LOCK => {
+                if !self.caps_down {
+                    self.caps_lock = !self.caps_lock;
+                }
+                self.caps_down = true;
+            }
             _ if released => {}
             _ => return self.press(key),
         }
@@ -267,6 +281,8 @@ mod tests {
         assert_keys(&[0x36, 0x02, 0xB6], &[Key::Char(b'!')]); // right Shift + 1
         assert_keys(&[0x3A, 0xBA, 0x1E, 0x02], &[Key::Char(b'A'), Key::Char(b'1')]); // Caps: letters only
         assert_keys(&[0x3A, 0xBA, 0x2A, 0x1E], &[Key::Char(b'a')]); // Caps + Shift
+        assert_keys(&[0x3A, 0x3A, 0x3A, 0xBA, 0x1E], &[Key::Char(b'A')]); // held: repeats don't toggle
+        assert_keys(&[0x3A, 0xBA, 0x3A, 0xBA, 0x1E], &[Key::Char(b'a')]); // pressed twice: off again
     }
 
     #[test_case]

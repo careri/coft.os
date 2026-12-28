@@ -84,7 +84,7 @@ pub fn set_mask(mask: u16) {
 }
 
 /// The In-Service Registers: bit n set = IRQ n is being handled (its EOI not yet sent).
-fn in_service() -> u16 {
+pub fn in_service() -> u16 {
     // SAFETY: OCW3 selects the ISR for the next read of the command port.
     unsafe {
         outb(MASTER_COMMAND, READ_ISR);

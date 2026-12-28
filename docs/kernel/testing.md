@@ -95,10 +95,14 @@ The count grows with each step; `cargo test` prints it.
 | `testing` | The harness runs (`1 + 1 == 2`) |
 | `gdt` | The selectors loaded, the GDTR (`sgdt`), the packed descriptors, `descriptor` splitting base and limit, the TSS descriptors (base, limit, busy bit) |
 | `tss` | The task register, the double-fault task's entry, stack and selectors, no I/O bitmap |
-| `idt` | The IDTR (`sidt`), each exception gate leads to its stub, the double-fault task gate, vectors 32+ not present, `gate` splitting the offset |
-| `exceptions` | `int3` logged and goes on; #DE, #UD and #GP (with its error code) caught and resumed; a double fault, twice; the exception, page-fault and nested messages; the double-fault task's message and its stack use; exception names |
+| `idt` | The IDTR (`sidt`), each exception gate leads to its stub, the double-fault task gate, gates 32–47 lead to the IRQ stubs, vectors 48+ not present, `gate` splitting the offset |
+| `interrupts` | `int3` logged and goes on; #DE, #UD and #GP (with its error code) caught and resumed; a double fault, twice; the exception, page-fault and nested messages; the double-fault task's message and its stack use; exception names |
 | `rtc` | `from_bcd`; `convert` in all four modes, BCD or binary × 24-hour or 12-hour (12 AM is 0, 12 PM is 12, 1 PM is 13); `Display` pads every field |
-| `vga` | Character and colour in a cell; wrapping at the end of a row; scrolling past the last row; a block for bytes outside printable ASCII |
+| `vga` | Character and colour in a cell; wrapping at the end of a row; scrolling the text rows past the last one, the status row kept; backspace; a block for bytes outside printable ASCII |
+| `pic` | Only the timer, keyboard and cascade open (mask 0xFFF8); nothing in service between interrupts |
+| `irq` | A spurious IRQ7 and IRQ15 counted without an EOI; an unexpected IRQ counted and acknowledged (software `int` with IF = 0) |
+| `pit` | Channel 0 in mode 2 (read-back status); the count below the divisor; ticks arrive with `sti; hlt` |
+| `keyboard` | `init` drains a byte left in the controller (8042 command 0xD2); letters, digits, releases; Shift and Caps Lock, a held Caps Lock not toggling; control and extended keys; fake shifts and Pause ignored; the ring buffer's order, wrap and full case |
 
 Checked: a deliberately failing `assert_eq!` makes `cargo test` fail with the panic message and
 "QEMU exited 35"; a test that halts forever fails after the timeout, and no QEMU is left.

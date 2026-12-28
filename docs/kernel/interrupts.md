@@ -241,5 +241,7 @@ loop:
 | `idt::vectors_above_the_irqs_are_not_present` | 48 and 255 are empty |
 | `pic::only_timer_keyboard_and_cascade_are_open` | The mask reads 0xFFF8 |
 | `pic::nothing_is_in_service_between_interrupts` | ISR = 0: every EOI was sent |
+| `irq::a_spurious_irq7_is_counted_without_eoi`, `..._irq15_...` | `int 0x27` / `int 0x2F` with nothing in service: `SPURIOUS` + 1, the line's count unchanged |
+| `irq::an_unexpected_irq_is_counted_and_acknowledged` | `int 0x25`: `COUNTS[5]` + 1, ISR still 0 |
 | `pit::ticks_arrive` | With `sti; hlt` the tick count grows ([pit.md](pit.md)) |
 | [`test_keyboard.py`](../toolchain/test-keyboard.md) | In a running QEMU: typed keys are echoed and the uptime grows |

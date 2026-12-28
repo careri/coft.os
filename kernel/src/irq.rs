@@ -33,3 +33,43 @@ pub fn handle(irq: u32) {
         _ => {} // masked; if one comes anyway, it is counted and acknowledged, nothing else
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::arch::asm;
+
+    fn counts(irq: usize) -> (u32, u32) {
+        (COUNTS[irq].load(Ordering::Relaxed), SPURIOUS.load(Ordering::Relaxed))
+    }
+
+    // A software `int` reaches the IRQ path with IF = 0 (an interrupt gate), but the PIC has
+    // nothing in service: for IRQ7 and IRQ15 that is exactly what a spurious IRQ looks like.
+
+    #[test_case]
+    fn a_spurious_irq7_is_counted_without_eoi() {
+        let (count, spurious) = counts(7);
+        // SAFETY: vector 39 is an interrupt gate to the IRQ7 stub, which returns.
+        unsafe { asm!("int 0x27", options(nomem, nostack)) };
+        assert_eq!(counts(7), (count, spurious + 1));
+        assert_eq!(pic::in_service(), 0);
+    }
+
+    #[test_case]
+    fn a_spurious_irq15_is_counted_without_eoi() {
+        let (count, spurious) = counts(15);
+        // SAFETY: vector 47, as above.
+        unsafe { asm!("int 0x2f", options(nomem, nostack)) };
+        assert_eq!(counts(15), (count, spurious + 1));
+        assert_eq!(pic::in_service(), 0);
+    }
+
+    #[test_case]
+    fn an_unexpected_irq_is_counted_and_acknowledged() {
+        let (count, spurious) = counts(5);
+        // SAFETY: vector 37, as above. The EOI with nothing in service changes nothing.
+        unsafe { asm!("int 0x25", options(nomem, nostack)) };
+        assert_eq!(counts(5), (count + 1, spurious));
+        assert_eq!(pic::in_service(), 0);
+    }
+}
