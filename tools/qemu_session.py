@@ -11,6 +11,7 @@ The session:
     serial output can never block QEMU on a full pipe
   * always stops QEMU: on normal exit, on an exception, and on SIGTERM
   * with monitor_socket=True, also has the QEMU monitor (HMP) on a Unix socket: `monitor("sendkey a")`
+  * with serial_socket=True, COM1 is also on a Unix socket, to type into: `serial_write("time\r")`
 """
 
 import re
@@ -112,12 +113,14 @@ def kernel_path(argv: list[str]) -> Path:
 
 class QemuSession:
     def __init__(self, kernel: Path, run_args: list[str] = (), gdb_socket: bool = False,
-                 handle_sigterm: bool = True, monitor_socket: bool = False):
+                 handle_sigterm: bool = True, monitor_socket: bool = False, serial_socket: bool = False):
         """`run_args`: extra run.py options, e.g. ["--exec-log", path, "--one-insn"].
 
         gdb_socket: the gdb stub on a Unix socket (`socket_path`) in the session's mode-700
         temporary directory, not on TCP port 1234; for an RSP client, so no gdb is needed.
         monitor_socket: the QEMU monitor on a Unix socket in the same directory, for `monitor()`.
+        serial_socket: COM1 on a Unix socket in the same directory, for `serial_write()`; its output
+        still goes to the log file that `serial_output()` reads.
         handle_sigterm: turn SIGTERM into SystemExit while the session is open. Only possible on
         the main thread; a server that starts sessions from request threads handles it itself."""
         self.kernel = kernel
@@ -128,6 +131,9 @@ class QemuSession:
         self.monitor_socket = monitor_socket
         self.monitor_path: Path | None = None
         self._monitor: socket.socket | None = None
+        self.serial_socket = serial_socket
+        self.serial_path: Path | None = None
+        self._serial: socket.socket | None = None
         self.qemu: subprocess.Popen | None = None
         self._serial_dir: tempfile.TemporaryDirectory | None = None
         self.serial_file: Path | None = None
@@ -156,6 +162,9 @@ class QemuSession:
             if self.monitor_socket:
                 self.monitor_path = Path(self._serial_dir.name) / "mon.sock"
                 stub += ["--monitor-socket", str(self.monitor_path)]
+            if self.serial_socket:
+                self.serial_path = Path(self._serial_dir.name) / "com1.sock"
+                stub += ["--serial-socket", str(self.serial_path)]
             # run.py execs QEMU, so this Popen is the QEMU process itself.
             self.qemu = subprocess.Popen(
                 [str(ROOT / "run.py"), str(self.kernel), "--headless", *stub,
@@ -217,6 +226,40 @@ class QemuSession:
             raise SessionError(f"no monitor prompt; received {received[-200:]!r}") from error
         return received
 
+    def serial_write(self, text: str) -> None:
+        """Type `text` into COM1, as a terminal would (send "\\r" for Enter)."""
+        if not self.serial_socket:
+            raise SessionError("this session has no serial socket")
+        if self._serial is None:
+            self._serial = socket.socket(socket.AF_UNIX)
+            self._serial.connect(str(self.serial_path))
+            self._serial.setblocking(False)
+        self._discard_serial_echo()
+        self._serial.sendall(text.encode("latin-1"))
+
+    def _discard_serial_echo(self) -> None:
+        """COM1's output also comes down the socket; it is read from the log file instead. Drop it
+        here, so the socket buffer never fills and stalls QEMU."""
+        try:
+            while self._serial.recv(65536):
+                pass
+        except BlockingIOError:
+            pass
+
+    def wait_for_serial(self, predicate, what: str, timeout: float = 10) -> str:
+        """Wait until `predicate(serial_output())` holds; return that output. `what` names the
+        wait in the failure message."""
+        deadline = time.monotonic() + timeout
+        while True:
+            output = self.serial_output()
+            if predicate(output):
+                return output
+            if time.monotonic() > deadline:
+                raise SessionError(f"COM1 shows no {what} within {timeout:g} s:\n{output}")
+            if self._serial is not None:
+                self._discard_serial_echo()
+            time.sleep(0.05)
+
     def run_gdb(self, commands: list[str], timeout: float = GDB_TIMEOUT, end: str = "kill") -> GdbResult:
         """Run gdb in batch mode against the stub; `end` is appended to end the session: `kill`
         stops QEMU, `detach` lets it run on (for the monitor)."""
@@ -243,9 +286,10 @@ class QemuSession:
             return ""
 
     def __exit__(self, *exc) -> None:
-        if self._monitor is not None:
-            self._monitor.close()
-            self._monitor = None
+        for name in ("_monitor", "_serial"):
+            if getattr(self, name) is not None:
+                getattr(self, name).close()
+                setattr(self, name, None)
         if self.qemu is not None and self.qemu.poll() is None:
             self.qemu.terminate()
             try:

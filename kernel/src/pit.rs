@@ -39,10 +39,6 @@ pub fn tick() {
     TICKS.fetch_add(1, Ordering::Relaxed);
 }
 
-pub fn uptime_seconds() -> u32 {
-    TICKS.load(Ordering::Relaxed) / HZ
-}
-
 /// The channel's status byte (read-back command 0xE2: status only, channel 0): its mode and
 /// access bits as programmed, as the 8254 itself reports them.
 #[cfg(test)]

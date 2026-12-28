@@ -74,6 +74,25 @@ class MonitorSocket(unittest.TestCase):
                 args(monitor_socket=path)
 
 
+class SerialSocket(unittest.TestCase):
+    def test_socket_with_its_log(self):
+        built = args(serial_file="/d/com1.txt", serial_socket="/d/com1.sock")
+        self.assertEqual(built[built.index("-chardev") + 1],
+                         "socket,id=com1,path=/d/com1.sock,server=on,wait=off,logfile=/d/com1.txt")
+        self.assertEqual(built[built.index("-serial") + 1], "chardev:com1")
+        self.assertEqual(built.count("-serial"), 1)
+
+    def test_needs_the_log_file(self):
+        with self.assertRaises(ValueError):
+            args(serial_socket="/d/com1.sock")
+
+    def test_bad_paths_refused(self):
+        for options in ({"serial_socket": "/d/a,b"}, {"serial_socket": "/" + "d" * run.SOCKET_PATH_MAX},
+                        {"serial_socket": "/d/s", "serial_file": "/d/a,b"}):
+            with self.assertRaises(ValueError):
+                args(**{"serial_file": "/d/log", **options})
+
+
 class ExecLog(unittest.TestCase):
     def test_options(self):
         built = args(exec_log="t.log", one_insn=True, dfilter="0x100000+0x10")
@@ -104,7 +123,7 @@ class TestMode(unittest.TestCase):
 
     def test_debug_options_refused(self):
         for options in ({"gdb": True}, {"trace": True}, {"serial_file": "s.txt"}, {"gdb_socket": "/t/g"},
-                        {"monitor_socket": "/t/m"}):
+                        {"monitor_socket": "/t/m"}, {"serial_socket": "/t/s", "serial_file": "/t/f"}):
             with self.assertRaises(ValueError):
                 run.qemu_args("k", **{"gdb": False, "trace": False, "headless": True, **options}, test=True)
 

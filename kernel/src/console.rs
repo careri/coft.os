@@ -10,7 +10,11 @@ use crate::{serial, vga};
 /// Used by `print!`; not meant to be called directly.
 #[doc(hidden)]
 pub fn _print(args: fmt::Arguments) {
-    let _ = vga::WRITER.lock().write_fmt(args);
+    {
+        let mut screen = vga::WRITER.lock();
+        let _ = screen.write_fmt(args);
+        screen.update_cursor();
+    }
     let _ = serial::COM1_PORT.lock().write_fmt(args);
 }
 
@@ -44,19 +48,23 @@ pub fn panic_print(args: fmt::Arguments) {
     }
 }
 
-/// Show a typed key on the screen and COM1 (step 7).
-pub fn echo(key: crate::keyboard::Key) {
-    use crate::keyboard::Key;
-    match key {
-        Key::Char(byte) => crate::print!("{}", byte as char),
-        Key::Control(letter) => crate::print!("^{}", letter.to_ascii_uppercase() as char),
-        Key::Enter => crate::println!(),
-        Key::Tab => crate::print!(" "),
-        Key::Backspace => {
-            vga::WRITER.lock().write_byte(0x08);
-            let _ = serial::COM1_PORT.lock().write_str("\x08 \x08"); // back, blank, back
-        }
-        Key::Escape | Key::Up | Key::Down | Key::Left | Key::Right => {}
+/// Erase the character left of the cursor on both outputs: the command line's Backspace.
+pub fn erase() {
+    {
+        let mut screen = vga::WRITER.lock();
+        screen.write_byte(0x08); // one cell back, blanked
+        screen.update_cursor();
+    }
+    let _ = serial::COM1_PORT.lock().write_str("\x08 \x08"); // back, blank, back: what a terminal expects
+}
+
+/// `print!` as a `fmt::Write`, for code that writes to "some output" (the commands).
+pub struct Console;
+
+impl Write for Console {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        _print(format_args!("{text}"));
+        Ok(())
     }
 }
 

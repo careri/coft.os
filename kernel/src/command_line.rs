@@ -1,0 +1,260 @@
+//! The kernel command line (step 7b): a prompt, a line editor, and a table of commands.
+//!
+//! Keys come from the keyboard and from COM1 ([`crate::input`]); the idle loop hands each to
+//! [`CommandLine::key`]. On Enter the line's first word is looked up in [`COMMANDS`]. A later step
+//! adds a command with one row there and one function (`mem` at step 8, `ps` at step 11). The ring
+//! 3 shell of step 14 replaces all this as the user interface.
+
+use core::fmt::{self, Write};
+use core::sync::atomic::Ordering;
+
+use crate::console::{self, Console};
+use crate::input::Key;
+use crate::{pit, power, rtc, vga};
+
+pub const PROMPT: &str = "> ";
+/// The prompt and the line fit one screen row, so Backspace never has to go up a row.
+pub const LINE_MAX: usize = vga::WIDTH - PROMPT.len();
+
+/// What a key did to the line.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Action<'a> {
+    /// A character was added: show it.
+    Echo(u8),
+    /// The last character was removed.
+    Erase,
+    /// Enter: the line, now taken out of the editor.
+    Submit(&'a str),
+    /// Ctrl-C: the line was dropped.
+    Cancel,
+    Nothing,
+}
+
+/// One line of input: append, Backspace, Ctrl-C, Enter. No cursor movement, no history.
+pub struct Editor {
+    bytes: [u8; LINE_MAX],
+    length: usize,
+}
+
+impl Editor {
+    pub const fn new() -> Self {
+        Self { bytes: [0; LINE_MAX], length: 0 }
+    }
+
+    pub fn feed(&mut self, key: Key) -> Action<'_> {
+        match key {
+            Key::Char(byte) if self.length < LINE_MAX => {
+                self.bytes[self.length] = byte;
+                self.length += 1;
+                Action::Echo(byte)
+            }
+            Key::Backspace if self.length > 0 => {
+                self.length -= 1;
+                Action::Erase
+            }
+            Key::Enter => {
+                let length = core::mem::replace(&mut self.length, 0);
+                // Only printable ASCII gets in (`Key::Char`), so this is always valid UTF-8.
+                Action::Submit(core::str::from_utf8(&self.bytes[..length]).unwrap_or(""))
+            }
+            Key::Control(b'c') => {
+                self.length = 0;
+                Action::Cancel
+            }
+            // A full line, Backspace on an empty one, Tab, Escape, arrows, other Ctrl keys.
+            _ => Action::Nothing,
+        }
+    }
+}
+
+/// The editor and its output.
+pub struct CommandLine {
+    editor: Editor,
+}
+
+impl CommandLine {
+    pub const fn new() -> Self {
+        Self { editor: Editor::new() }
+    }
+
+    pub fn prompt(&self) {
+        crate::print!("{PROMPT}");
+    }
+
+    pub fn key(&mut self, key: Key) {
+        match self.editor.feed(key) {
+            Action::Echo(byte) => crate::print!("{}", byte as char),
+            Action::Erase => console::erase(),
+            Action::Submit(line) => {
+                crate::println!();
+                run_line(line, &mut Console);
+                self.prompt();
+            }
+            Action::Cancel => {
+                crate::println!("^C");
+                self.prompt();
+            }
+            Action::Nothing => {}
+        }
+    }
+}
+
+pub struct Command {
+    pub name: &'static str,
+    pub help: &'static str,
+    /// Gets the text after the name's space, as typed; writes its answer to `out`.
+    pub run: fn(args: &str, out: &mut dyn Write) -> fmt::Result,
+}
+
+/// Every command, sorted by name (`help` lists them in this order).
+pub static COMMANDS: &[Command] = &[
+    Command { name: "clear", help: "clear the screen", run: clear },
+    Command { name: "echo", help: "echo TEXT: print TEXT", run: echo },
+    Command { name: "halt", help: "stop the CPU", run: halt },
+    Command { name: "help", help: "list the commands", run: help },
+    Command { name: "reboot", help: "restart the machine", run: reboot },
+    Command { name: "time", help: "the date and time from the RTC, UTC", run: time },
+    Command { name: "uptime", help: "seconds and timer ticks since boot", run: uptime },
+];
+
+pub fn find(name: &str) -> Option<&'static Command> {
+    COMMANDS.iter().find(|command| command.name == name)
+}
+
+/// Split a line into the command name and its arguments: leading spaces skipped, the arguments
+/// are everything after the first space following the name. `None` for an empty line.
+pub fn split(line: &str) -> Option<(&str, &str)> {
+    let line = line.trim_start_matches(' ');
+    if line.is_empty() {
+        return None;
+    }
+    Some(line.split_once(' ').unwrap_or((line, "")))
+}
+
+pub fn run_line(line: &str, out: &mut dyn Write) {
+    let Some((name, args)) = split(line) else { return };
+    let _ = match find(name) {
+        Some(command) => (command.run)(args, out),
+        None => writeln!(out, "unknown command: {name} (try help)"),
+    };
+}
+
+fn clear(_: &str, _: &mut dyn Write) -> fmt::Result {
+    let mut screen = vga::WRITER.lock();
+    screen.clear_text();
+    screen.update_cursor();
+    Ok(())
+}
+
+fn echo(args: &str, out: &mut dyn Write) -> fmt::Result {
+    writeln!(out, "{args}")
+}
+
+fn halt(_: &str, out: &mut dyn Write) -> fmt::Result {
+    writeln!(out, "halted")?;
+    power::halt()
+}
+
+fn help(_: &str, out: &mut dyn Write) -> fmt::Result {
+    for command in COMMANDS {
+        writeln!(out, "{:<8} {}", command.name, command.help)?;
+    }
+    Ok(())
+}
+
+fn reboot(_: &str, out: &mut dyn Write) -> fmt::Result {
+    writeln!(out, "rebooting")?;
+    power::reboot()
+}
+
+fn time(_: &str, out: &mut dyn Write) -> fmt::Result {
+    match rtc::read() {
+        Some(now) => writeln!(out, "Time (RTC, UTC): {now}"),
+        None => writeln!(out, "Time: RTC not ready"),
+    }
+}
+
+fn uptime(_: &str, out: &mut dyn Write) -> fmt::Result {
+    let ticks = pit::TICKS.load(Ordering::Relaxed);
+    writeln!(out, "uptime {} s ({ticks} ticks)", ticks / pit::HZ)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::Text;
+
+    fn run(line: &str) -> Text {
+        let mut out = Text::new();
+        run_line(line, &mut out);
+        out
+    }
+
+    #[test_case]
+    fn the_editor_echoes_erases_and_submits() {
+        let mut editor = Editor::new();
+        assert_eq!(editor.feed(Key::Backspace), Action::Nothing); // empty line
+        assert_eq!(editor.feed(Key::Char(b'h')), Action::Echo(b'h'));
+        assert_eq!(editor.feed(Key::Char(b'x')), Action::Echo(b'x'));
+        assert_eq!(editor.feed(Key::Backspace), Action::Erase);
+        assert_eq!(editor.feed(Key::Char(b'i')), Action::Echo(b'i'));
+        for key in [Key::Tab, Key::Escape, Key::Up, Key::Left, Key::Control(b'd')] {
+            assert_eq!(editor.feed(key), Action::Nothing);
+        }
+        assert_eq!(editor.feed(Key::Enter), Action::Submit("hi"));
+        assert_eq!(editor.feed(Key::Enter), Action::Submit("")); // the line was taken
+    }
+
+    #[test_case]
+    fn ctrl_c_drops_the_line() {
+        let mut editor = Editor::new();
+        editor.feed(Key::Char(b'a'));
+        assert_eq!(editor.feed(Key::Control(b'c')), Action::Cancel);
+        assert_eq!(editor.feed(Key::Enter), Action::Submit(""));
+    }
+
+    #[test_case]
+    fn a_full_line_takes_no_more() {
+        let mut editor = Editor::new();
+        for _ in 0..LINE_MAX {
+            assert_eq!(editor.feed(Key::Char(b'x')), Action::Echo(b'x'));
+        }
+        assert_eq!(editor.feed(Key::Char(b'y')), Action::Nothing);
+        match editor.feed(Key::Enter) {
+            Action::Submit(line) => assert_eq!(line.len(), LINE_MAX),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test_case]
+    fn lines_split_into_name_and_arguments() {
+        assert_eq!(split("echo a b"), Some(("echo", "a b")));
+        assert_eq!(split("echo  a"), Some(("echo", " a"))); // as typed after the first space
+        assert_eq!(split("  time"), Some(("time", "")));
+        assert_eq!(split(""), None);
+        assert_eq!(split("   "), None);
+    }
+
+    #[test_case]
+    fn the_table_is_sorted_and_found() {
+        for pair in COMMANDS.windows(2) {
+            assert!(pair[0].name < pair[1].name, "{} before {}", pair[0].name, pair[1].name);
+        }
+        for command in COMMANDS {
+            assert!(core::ptr::eq(find(command.name).unwrap(), command));
+        }
+        assert!(find("nope").is_none());
+    }
+
+    #[test_case]
+    fn commands_answer() {
+        assert_eq!(run("echo hello world").as_str(), "hello world\n");
+        assert_eq!(run("nope x").as_str(), "unknown command: nope (try help)\n");
+        assert_eq!(run("").as_str(), "");
+        assert!(run("uptime").as_str().starts_with("uptime "));
+        assert!(run("time").as_str().starts_with("Time (RTC, UTC): 20"));
+        let help = run("help");
+        assert_eq!(help.as_str().lines().count(), COMMANDS.len());
+        assert!(help.as_str().contains("reboot   restart the machine\n"));
+    }
+}

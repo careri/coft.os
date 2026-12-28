@@ -14,6 +14,9 @@
 use core::fmt;
 use core::ptr::{read_volatile, write_volatile};
 
+use crate::port::outb;
+#[cfg(test)]
+use crate::port::inb;
 use crate::sync::SpinLock;
 
 pub const WIDTH: usize = 80;
@@ -24,6 +27,12 @@ pub const TEXT_ROWS: usize = HEIGHT - 1;
 pub const STATUS_ROW: usize = HEIGHT - 1;
 /// Physical address of the text buffer. Identity-mapped until step 9 moves it to 0xC00B8000.
 const BUFFER: usize = 0xB8000;
+
+// The CRT controller: an index port selects a register, the data port reads or writes it.
+const CRTC_INDEX: u16 = 0x3D4;
+const CRTC_DATA: u16 = 0x3D5;
+const CRTC_CURSOR_HIGH: u8 = 0x0E; // the blinking cursor's cell, row * WIDTH + column
+const CRTC_CURSOR_LOW: u8 = 0x0F;
 
 #[allow(dead_code)]
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -116,6 +125,38 @@ impl Writer {
         self.column = 0;
     }
 
+    /// Blank the text rows (0 to 23) and move the cursor to the top left; the status row stays.
+    pub fn clear_text(&mut self) {
+        for row in 0..TEXT_ROWS {
+            self.clear_row(row);
+        }
+        self.row = 0;
+        self.column = 0;
+    }
+
+    /// Where the next character goes.
+    pub fn position(&self) -> (usize, usize) {
+        (self.row, self.column.min(WIDTH - 1))
+    }
+
+    /// Move the blinking hardware cursor to `position()`. Four port writes, so `console::_print`
+    /// calls it once per `print!`, not per byte. Only for the writer on the real screen: a writer
+    /// on a test buffer must not move it.
+    pub fn update_cursor(&self) {
+        if self.buffer as usize != BUFFER {
+            return;
+        }
+        let (row, column) = self.position();
+        let cell = (row * WIDTH + column) as u16;
+        // SAFETY: the CRTC's cursor location registers; they only move the cursor.
+        unsafe {
+            outb(CRTC_INDEX, CRTC_CURSOR_HIGH);
+            outb(CRTC_DATA, (cell >> 8) as u8);
+            outb(CRTC_INDEX, CRTC_CURSOR_LOW);
+            outb(CRTC_DATA, cell as u8);
+        }
+    }
+
     fn clear_row(&mut self, row: usize) {
         let blank = Self::cell(b' ', self.attribute);
         for column in 0..WIDTH {
@@ -187,6 +228,18 @@ pub const DEFAULT_ATTRIBUTE: Attribute = Attribute::new(Color::LightGray, Color:
 // writer uses it.
 pub static WRITER: SpinLock<Writer> =
     SpinLock::new(unsafe { Writer::new(BUFFER as *mut u16, DEFAULT_ATTRIBUTE) });
+
+/// The hardware cursor's cell, read back from the CRTC.
+#[cfg(test)]
+fn hardware_cursor() -> u16 {
+    // SAFETY: reading the CRTC's cursor registers has no side effect.
+    unsafe {
+        outb(CRTC_INDEX, CRTC_CURSOR_HIGH);
+        let high = inb(CRTC_DATA);
+        outb(CRTC_INDEX, CRTC_CURSOR_LOW);
+        u16::from(high) << 8 | u16::from(inb(CRTC_DATA))
+    }
+}
 
 pub fn init() {
     WRITER.lock().clear();
@@ -292,5 +345,27 @@ mod tests {
         let mut screen = writer(&mut cells);
         screen.write_byte(0x07);
         assert_eq!(char_at(&cells, 0, 0), 0xFE);
+    }
+
+    #[test_case]
+    fn clear_text_keeps_the_status_row() {
+        let mut cells = [0u16; WIDTH * HEIGHT];
+        let mut screen = writer(&mut cells);
+        screen.write_at(STATUS_ROW, 0, b"status", DEFAULT_ATTRIBUTE);
+        for byte in b"one\ntwo" {
+            screen.write_byte(*byte);
+        }
+        screen.clear_text();
+        assert_eq!(char_at(&cells, 0, 0), b' ');
+        assert_eq!(char_at(&cells, 1, 0), b' ');
+        assert_eq!(char_at(&cells, STATUS_ROW, 0), b's');
+        assert_eq!(screen.position(), (0, 0));
+    }
+
+    #[test_case]
+    fn the_hardware_cursor_follows_print() {
+        crate::print!(""); // moves the cursor, prints nothing
+        let (row, column) = WRITER.lock().position();
+        assert_eq!(hardware_cursor(), (row * WIDTH + column) as u16);
     }
 }

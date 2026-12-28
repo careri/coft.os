@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Keyboard and timer test (step 7): typed keys are echoed, and the uptime on the status row grows.
+"""Keyboard and timer test (step 7): typed keys reach the command line (step 7b), and the uptime on the status row grows.
 
     tools/test_keyboard.py [path/to/kernel]     (default: target/i486-os/debug/kernel)
 
 Boots the kernel in QEMU, paused, with gdb on its stub and the QEMU monitor on a Unix socket:
   * gdb runs to `kernel::boot_done` (the boot got there) and detaches, so the kernel runs on
-  * once COM1 shows "interrupts on", the monitor types `h`, `i`, `shift-1`, `ret`
-  * COM1 must then show the line "hi!"
+  * once COM1 shows "interrupts on", the monitor types `echo hi!` and Enter (`shift-1` is `!`)
+  * COM1 must then show the command's answer, the line "hi!" (the typed line is "> echo hi!")
   * the status row (screen row 24, read with the monitor's `xp`) shows "uptime N s"; read again
     3 s later, N has grown by 2 to 4
 
@@ -25,7 +25,7 @@ import time
 from qemu_session import QemuSession, SessionError, kernel_path, main_wrapper
 
 INTERRUPTS_ON = "interrupts on"
-TYPED = ["h", "i", "shift-1", "ret"]
+TYPED = ["e", "c", "h", "o", "spc", "h", "i", "shift-1", "ret"]  # `echo hi!` on the command line
 ECHO = "hi!"
 STATUS_ROW = 0xB8000 + 24 * 80 * 2  # kernel/src/vga.rs STATUS_ROW
 UPTIME = re.compile(r"uptime (\d+) s")

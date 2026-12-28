@@ -2,11 +2,11 @@
 //!
 //! **Interrupt handlers never take a lock.** On one CPU, a handler that waits for a lock the
 //! interrupted code holds would wait forever. So the handlers here only touch atomics (the tick
-//! count) and the keyboard's lock-free ring buffer; all printing happens in `kmain`'s idle loop.
+//! count) and the lock-free ring buffers of the keyboard and COM1; all printing happens in `kmain`'s idle loop.
 
 use core::sync::atomic::{AtomicU32, Ordering};
 
-use crate::{keyboard, pic, pit};
+use crate::{keyboard, pic, pit, serial};
 
 /// Interrupts per IRQ line, spurious ones not included.
 pub static COUNTS: [AtomicU32; 16] = [const { AtomicU32::new(0) }; 16];
@@ -30,6 +30,7 @@ pub fn handle(irq: u32) {
     match irq {
         pic::TIMER => pit::tick(),
         pic::KEYBOARD => keyboard::interrupt(),
+        pic::COM1 => serial::interrupt(),
         _ => {} // masked; if one comes anyway, it is counted and acknowledged, nothing else
     }
 }

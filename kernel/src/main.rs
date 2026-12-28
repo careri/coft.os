@@ -11,6 +11,7 @@
 #![cfg_attr(test, reexport_test_harness_main = "test_main")]
 
 mod boot;
+mod command_line;
 mod console;
 mod interrupts;
 mod irq;
@@ -19,7 +20,10 @@ mod pic;
 mod pit;
 mod gdt;
 mod idt;
+mod input;
 mod port;
+mod power;
+mod ring;
 mod rtc;
 mod serial;
 mod sync;
@@ -47,6 +51,7 @@ pub extern "C" fn kmain(magic: u32, multiboot_info: u32) -> ! {
     pic::init();
     pit::init();
     keyboard::init(); // after pic::init, before `sti`: see keyboard::init
+    serial::enable_receive(); // the same, for COM1
 
     #[cfg(test)]
     test_main(); // runs every #[test_case], then exits QEMU
@@ -64,7 +69,7 @@ pub extern "C" fn kmain(magic: u32, multiboot_info: u32) -> ! {
     serial_println!("(this line goes to COM1 only)");
 
     boot_done();
-    // SAFETY: the IDT has gates for every IRQ the PIC lets through (0, 1, and 2 for the cascade).
+    // SAFETY: the IDT has gates for every IRQ the PIC lets through (0, 1, 2 for the cascade, 4).
     unsafe { asm!("sti", options(nomem, nostack)) };
     serial_println!("interrupts on: PIT {} Hz, keyboard", pit::HZ);
     idle()
@@ -79,18 +84,26 @@ fn boot_done() {
 }
 
 /// What the kernel does once booted: sleep until an interrupt, then show the uptime on the status
-/// row once a second and echo typed keys. All printing happens here, never in an interrupt
-/// handler (they take no locks).
+/// row once a second and run the command line on keys from the keyboard and COM1. All printing
+/// happens here, never in an interrupt handler (they take no locks).
 fn idle() -> ! {
-    let mut decoder = keyboard::Decoder::new();
+    let mut keyboard = keyboard::Decoder::new();
+    let mut serial = input::SerialDecoder::new();
+    let mut command_line = command_line::CommandLine::new();
     let mut shown = u32::MAX;
+    command_line.prompt();
     loop {
         // SAFETY: `cli` then a check, then `sti; hlt` back to back. An interrupt is held until the
         // instruction after `sti` has run, so one arriving after the check still wakes the `hlt`.
         unsafe { asm!("cli", options(nomem, nostack)) };
-        let second = pit::uptime_seconds();
-        let code = keyboard::pop();
-        if code.is_none() && second == shown {
+        let tick = pit::TICKS.load(core::sync::atomic::Ordering::Relaxed);
+        let second = tick / pit::HZ;
+        let scancode = keyboard::pop();
+        let byte = serial::pop();
+        // A key held back by the serial decoder: a lone ESC once it has timed out. Each tick wakes
+        // the `hlt`, so the timeout needs no timer of its own.
+        let held = serial.poll(tick);
+        if scancode.is_none() && byte.is_none() && held.is_none() && second == shown {
             unsafe { asm!("sti", "hlt", options(nomem, nostack)) };
             continue;
         }
@@ -100,8 +113,14 @@ fn idle() -> ! {
             shown = second;
             vga::status(format_args!(" uptime {second} s "));
         }
-        if let Some(key) = code.and_then(|code| decoder.feed(code)) {
-            console::echo(key);
+        if let Some(key) = scancode.and_then(|code| keyboard.feed(code)) {
+            command_line.key(key);
+        }
+        if let Some(key) = held {
+            command_line.key(key);
+        }
+        if let Some(key) = byte.and_then(|byte| serial.feed(byte, tick)) {
+            command_line.key(key);
         }
     }
 }

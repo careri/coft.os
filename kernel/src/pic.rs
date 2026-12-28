@@ -32,9 +32,10 @@ const CASCADE_IRQ: u8 = 2;
 
 pub const TIMER: u8 = 0;
 pub const KEYBOARD: u8 = 1;
+pub const COM1: u8 = 4;
 
-/// Open IRQs after `init`: the timer, the keyboard and the cascade (bits clear = open).
-pub const INITIAL_MASK: u16 = !(1 << TIMER | 1 << KEYBOARD | 1 << CASCADE_IRQ);
+/// Open IRQs after `init`: the timer, the keyboard, the cascade and COM1 (bits clear = open).
+pub const INITIAL_MASK: u16 = !(1 << TIMER | 1 << KEYBOARD | 1 << CASCADE_IRQ | 1 << COM1);
 
 /// An I/O write to an unused port: a short delay, which old PICs need between writes.
 fn wait() {
@@ -42,7 +43,7 @@ fn wait() {
     unsafe { outb(0x80, 0) };
 }
 
-/// Remap the PICs to vectors 32–47 and open only the timer, the keyboard and the cascade. Call
+/// Remap the PICs to vectors 32–47 and open only the timer, the keyboard, the cascade and COM1. Call
 /// with interrupts off.
 pub fn init() {
     // SAFETY: the standard 8259A initialisation sequence. Interrupts are off, so no IRQ arrives
@@ -124,8 +125,8 @@ mod tests {
     use super::*;
 
     #[test_case]
-    fn only_timer_keyboard_and_cascade_are_open() {
-        assert_eq!(mask(), 0xFFF8);
+    fn only_timer_keyboard_cascade_and_com1_are_open() {
+        assert_eq!(mask(), 0xFFE8);
         assert_eq!(mask(), INITIAL_MASK);
     }
 
