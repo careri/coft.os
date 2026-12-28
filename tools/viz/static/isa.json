@@ -198,6 +198,7 @@
     "bt": {"name": "bit test", "does": "copies one bit of the first operand into CF.", "this": "CF = bit {2} of {1}", "operands": ["r", "r"], "reads": [], "writes": ["CF"], "undefined": ["OF", "SF", "AF", "PF"]},
     "bts": {"name": "bit test and set", "does": "copies one bit into CF, then sets it to 1.", "this": "CF = bit {2} of {1}, then that bit = 1", "operands": ["rw", "r"], "reads": [], "writes": ["CF"]},
     "btr": {"name": "bit test and reset", "does": "copies one bit into CF, then sets it to 0.", "this": "CF = bit {2} of {1}, then that bit = 0", "operands": ["rw", "r"], "reads": [], "writes": ["CF"]},
+    "xadd": {"name": "exchange and add", "does": "adds the source to the destination and puts the destination's old value in the source. New on the 486. With `lock`, an atomic fetch-and-add (Rust's `AtomicU32::fetch_add`).", "this": "{2} = old {1}, {1} = {1} + {2}", "operands": ["rw", "rw"], "reads": [], "writes": ["CF", "PF", "AF", "ZF", "SF", "OF"]},
     "cmpxchg": {"name": "compare and exchange", "does": "compares EAX with the destination. Equal: ZF = 1 and the source is written to the destination. Not equal: ZF = 0 and the destination is loaded into EAX. With `lock`, the atomic step behind most locks.", "this": "if {1} = EAX then {1} = {2}, else EAX = {1}", "operands": ["rw", "r"], "reads": ["eax"], "writes": ["eax", "CF", "PF", "AF", "ZF", "SF", "OF"]},
 
     "jmp": {"name": "jump", "does": "goes on at the target; nothing is saved, there is no way back.", "this": "jumps to {1}", "operands": ["r"], "reads": [], "writes": [],

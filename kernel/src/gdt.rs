@@ -11,6 +11,9 @@
 use core::arch::asm;
 use core::mem::size_of;
 
+use crate::sync::CpuShared;
+use crate::tss;
+
 /// Kernel code: ring 0, execute/read.
 pub const KERNEL_CODE: u16 = 0x08;
 /// Kernel data and stack: ring 0, read/write.
@@ -21,16 +24,25 @@ pub const USER_CODE: u16 = 0x18 | 3;
 /// User data (step 12): index 4, requested privilege level 3.
 #[allow(dead_code)]
 pub const USER_DATA: u16 = 0x20 | 3;
+/// The main TSS (step 6), loaded into the task register.
+pub const MAIN_TSS: u16 = 0x28;
+/// The double-fault task's TSS (step 6), the target of IDT vector 8's task gate.
+pub const DOUBLE_FAULT_TSS: u16 = 0x30;
 
 // Access byte: P (present) | DPL (2 bits) | S (1 = code/data) | type (4 bits). The type's lowest
-// bit is "accessed": set here in advance, so the CPU never writes it into the table itself (at
-// step 9 the table can be on a read-only page, and that write would fault).
+// bit is "accessed": set here in advance, so the CPU need not write it into the table. (It still
+// writes the TSS busy bit, on `ltr` and on task switches, so the table must stay writable.)
 const PRESENT: u8 = 1 << 7;
 const RING_3: u8 = 3 << 5;
 const CODE_OR_DATA: u8 = 1 << 4;
 const EXECUTABLE: u8 = 1 << 3;
 const READ_WRITE: u8 = 1 << 1; // code: readable; data: writable
 const ACCESSED: u8 = 1 << 0;
+/// System descriptor type 9: an available 32-bit TSS (S = 0). The CPU turns it into 0xB (busy).
+const TSS_AVAILABLE: u8 = PRESENT | 0x9;
+/// Bit 1 of a TSS descriptor's type: set by the CPU while the task runs or is nested.
+#[cfg(test)]
+const TSS_BUSY: u8 = 0x2;
 
 const KERNEL_CODE_ACCESS: u8 = PRESENT | CODE_OR_DATA | EXECUTABLE | READ_WRITE | ACCESSED; // 0x9B
 const KERNEL_DATA_ACCESS: u8 = PRESENT | CODE_OR_DATA | READ_WRITE | ACCESSED; // 0x93
@@ -62,17 +74,23 @@ const ENTRIES: usize = 7;
 /// The GDTR limit: the table's size in bytes minus one.
 const LIMIT: u16 = (ENTRIES * size_of::<u64>() - 1) as u16;
 
-/// Index 0 must be null. Slots 5 and 6 are for the two TSS descriptors of step 6; their base is
-/// the address of a static, not known at compile time, so step 6 makes the table writable.
-static GDT: [u64; ENTRIES] = [
+/// Index 0 must be null. Slots 5 and 6 hold the two TSS descriptors; their base is the address of
+/// a static, not known at compile time, so `init` writes them. The CPU writes the table too (the
+/// TSS busy bit): from step 9 it must be on a writable page.
+static GDT: CpuShared<[u64; ENTRIES]> = CpuShared::new([
     0,
     descriptor(0, FLAT_LIMIT, KERNEL_CODE_ACCESS, FLAT_FLAGS),
     descriptor(0, FLAT_LIMIT, KERNEL_DATA_ACCESS, FLAT_FLAGS),
     descriptor(0, FLAT_LIMIT, USER_CODE_ACCESS, FLAT_FLAGS),
     descriptor(0, FLAT_LIMIT, USER_DATA_ACCESS, FLAT_FLAGS),
-    0, // main TSS (step 6)
-    0, // double-fault TSS (step 6)
-];
+    0, // main TSS: written by `init`
+    0, // double-fault TSS: written by `init`
+]);
+
+/// A TSS descriptor: byte granularity, limit 103, ring 0.
+fn tss_descriptor(tss: *const tss::Tss) -> u64 {
+    descriptor(tss as u32, tss::SIZE as u32 - 1, TSS_AVAILABLE, 0)
+}
 
 /// The operand of `lgdt` and `sgdt`: the table's size minus one, then its linear address.
 #[repr(C, packed)]
@@ -81,9 +99,17 @@ struct Pointer {
     base: u32,
 }
 
-/// Load the GDT and reload all six segment registers from it. Call once, with interrupts off.
+/// Fill the TSSs and their descriptors, load the GDT, reload all six segment registers from it,
+/// and load the task register with the main TSS. Call once, with interrupts off.
 pub fn init() {
-    let pointer = Pointer { limit: LIMIT, base: GDT.as_ptr() as u32 };
+    tss::init();
+    // SAFETY: interrupts are off and the table is not loaded yet: nothing else reads it.
+    unsafe {
+        let table = &mut *GDT.get();
+        table[5] = tss_descriptor(tss::MAIN.get());
+        table[6] = tss_descriptor(tss::DOUBLE_FAULT.get());
+    }
+    let pointer = Pointer { limit: LIMIT, base: GDT.get() as u32 };
     // SAFETY: GDT is a static with valid flat descriptors at the selectors used below, so every
     // address means the same before and after. Interrupts are off (Multiboot leaves IF = 0 and
     // `_start` clears EFLAGS), so nothing runs between the loads.
@@ -105,6 +131,9 @@ pub fn init() {
             data = in(reg) KERNEL_DATA as u32,
             options(att_syntax, preserves_flags),
         );
+        // The task register: where the CPU saves the state on a task switch (the double fault).
+        // `ltr` marks the descriptor busy in the GDT.
+        asm!("ltr {0:x}", in(reg) MAIN_TSS, options(nostack, preserves_flags));
     }
 }
 
@@ -155,15 +184,20 @@ mod tests {
     #[test_case]
     fn gdtr_points_at_our_table() {
         let now = current();
-        assert_eq!((now.gdtr_base, now.gdtr_limit), (GDT.as_ptr() as u32, 55));
+        assert_eq!((now.gdtr_base, now.gdtr_limit), (GDT.get() as u32, 55));
+    }
+
+    fn entry(index: usize) -> u64 {
+        // SAFETY: a read of one entry; the CPU changes only the busy bits, which the tests expect.
+        unsafe { (*GDT.get())[index] }
     }
 
     #[test_case]
     fn descriptors_pack_the_flat_segments() {
-        assert_eq!(GDT[1], 0x00CF_9B00_0000_FFFF); // kernel code
-        assert_eq!(GDT[2], 0x00CF_9300_0000_FFFF); // kernel data
-        assert_eq!(GDT[3], 0x00CF_FB00_0000_FFFF); // user code
-        assert_eq!(GDT[4], 0x00CF_F300_0000_FFFF); // user data
+        assert_eq!(entry(1), 0x00CF_9B00_0000_FFFF); // kernel code
+        assert_eq!(entry(2), 0x00CF_9300_0000_FFFF); // kernel data
+        assert_eq!(entry(3), 0x00CF_FB00_0000_FFFF); // user code
+        assert_eq!(entry(4), 0x00CF_F300_0000_FFFF); // user data
     }
 
     #[test_case]
@@ -171,9 +205,18 @@ mod tests {
         assert_eq!(descriptor(0x1234_5678, 0xA_BCDE, 0x89, 0x4), 0x124A_8934_5678_BCDE);
     }
 
+    fn base_of(descriptor: u64) -> u32 {
+        (descriptor >> 16 & 0xFF_FFFF | descriptor >> 32 & 0xFF00_0000) as u32
+    }
+
     #[test_case]
-    fn tss_slots_are_not_present_yet() {
-        assert_eq!(GDT[5] & (PRESENT as u64) << 40, 0);
-        assert_eq!(GDT[6] & (PRESENT as u64) << 40, 0);
+    fn tss_descriptors_point_at_the_tss() {
+        let (main, double_fault) = (entry(5), entry(6));
+        assert_eq!(base_of(main), tss::MAIN.get() as u32);
+        assert_eq!(base_of(double_fault), tss::DOUBLE_FAULT.get() as u32);
+        assert_eq!((main & 0xFFFF, double_fault & 0xFFFF), (103, 103));
+        // `ltr` marked the main one busy; the double-fault one is available (not running).
+        assert_eq!((main >> 40) as u8, TSS_AVAILABLE | TSS_BUSY);
+        assert_eq!((double_fault >> 40) as u8, TSS_AVAILABLE);
     }
 }

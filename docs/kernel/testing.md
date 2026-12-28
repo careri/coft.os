@@ -8,11 +8,12 @@ no OS underneath to run a normal test binary on, and Rust's normal test harness 
 ```
 
 ```text
-running 16 tests
-kernel::gdt::tests::descriptor_splits_base_and_limit ... ok
+running 30 tests
+kernel::exceptions::tests::breakpoint_is_logged_and_goes_on ... breakpoint at 0x001076f3
+ok
 ...
 kernel::vga::tests::writes_character_and_colour ... ok
-test result: ok. 16 passed
+test result: ok. 30 passed
 run.py: all kernel tests passed
 ```
 
@@ -72,6 +73,7 @@ mod tests {
 |------|-----|
 | No heap: no `String`, `Vec` or `format!` | The kernel has no allocator yet (step 10). `rtc.rs`'s tests format into a fixed `[u8; 32]` |
 | Test hardware code on a stand-in when you can | `vga.rs`'s tests give a `Writer` an ordinary array instead of the screen at 0xB8000 |
+| Test a CPU exception with `exceptions::expected::expect(vector, length)` | The handler counts it and resumes `length` bytes after the faulting instruction, instead of panicking ([exceptions.md](exceptions.md#testing-exceptions)) |
 | Keep stack use small | All tests share the 16 KiB boot stack; a `[u16; 2000]` array (one screen) is fine |
 | A type in `assert_eq!` needs `Debug` | The panic message prints both sides |
 
@@ -91,7 +93,10 @@ The count grows with each step; `cargo test` prints it.
 | Module | Tests |
 |--------|-------|
 | `testing` | The harness runs (`1 + 1 == 2`) |
-| `gdt` | The selectors loaded, the GDTR (`sgdt`), the packed descriptors, `descriptor` splitting base and limit, the TSS slots |
+| `gdt` | The selectors loaded, the GDTR (`sgdt`), the packed descriptors, `descriptor` splitting base and limit, the TSS descriptors (base, limit, busy bit) |
+| `tss` | The task register, the double-fault task's entry, stack and selectors, no I/O bitmap |
+| `idt` | The IDTR (`sidt`), each exception gate leads to its stub, the double-fault task gate, vectors 32+ not present, `gate` splitting the offset |
+| `exceptions` | `int3` logged and goes on; #DE, #UD and #GP (with its error code) caught and resumed; a double fault, twice; exception names |
 | `rtc` | `from_bcd`; `convert` in all four modes, BCD or binary × 24-hour or 12-hour (12 AM is 0, 12 PM is 12, 1 PM is 13); `Display` pads every field |
 | `vga` | Character and colour in a cell; wrapping at the end of a row; scrolling past the last row; a block for bytes outside printable ASCII |
 

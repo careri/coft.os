@@ -12,13 +12,16 @@
 
 mod boot;
 mod console;
+mod exceptions;
 mod gdt;
+mod idt;
 mod port;
 mod rtc;
 mod serial;
 mod sync;
 #[cfg(test)]
 mod testing;
+mod tss;
 mod vga;
 
 use core::arch::asm;
@@ -34,6 +37,9 @@ pub extern "C" fn kmain(magic: u32, multiboot_info: u32) -> ! {
     gdt::init();
     let segments = gdt::current();
     serial_println!("GDT loaded: CS={:#04x} DS={:#04x}", segments.cs, segments.ds);
+    idt::init();
+    serial_println!("IDT loaded: exceptions 0-31, TSS {:#04x}, double-fault task {:#04x}",
+                    gdt::MAIN_TSS, gdt::DOUBLE_FAULT_TSS);
 
     #[cfg(test)]
     test_main(); // runs every #[test_case], then exits QEMU

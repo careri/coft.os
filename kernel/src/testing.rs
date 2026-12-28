@@ -67,6 +67,31 @@ pub fn panic(info: &PanicInfo) -> ! {
     exit_qemu(ExitCode::Failed);
 }
 
+/// A fixed-size text buffer, for tests that check formatted output without a heap.
+pub struct Text {
+    bytes: [u8; 128],
+    length: usize,
+}
+
+impl Text {
+    pub fn new() -> Self {
+        Self { bytes: [0; 128], length: 0 }
+    }
+
+    pub fn as_str(&self) -> &str {
+        core::str::from_utf8(&self.bytes[..self.length]).unwrap()
+    }
+}
+
+impl core::fmt::Write for Text {
+    fn write_str(&mut self, text: &str) -> core::fmt::Result {
+        let end = self.length + text.len();
+        self.bytes.get_mut(self.length..end).ok_or(core::fmt::Error)?.copy_from_slice(text.as_bytes());
+        self.length = end;
+        Ok(())
+    }
+}
+
 #[test_case]
 fn the_harness_runs() {
     assert_eq!(1 + 1, 2);

@@ -1,0 +1,152 @@
+# CPU exceptions and the IDT: `idt.rs`, `exceptions.rs`
+
+When an instruction cannot go on (a divide by zero, an invalid opcode, a bad selector), the CPU
+raises an *exception*: it looks up a handler in the Interrupt Descriptor Table (IDT) and runs it.
+Without an IDT every exception becomes a triple fault: QEMU resets (exits, under `-no-reboot`)
+with no message. Step 6 gives the kernel an IDT, a handler for every CPU exception, and a
+double-fault handler that runs as its own task ([tss.md](tss.md)).
+
+## The vectors
+
+Vectors 0–31 are the CPU's. Step 7 puts the hardware interrupts at 32–47; the rest stay empty.
+
+| Vector | Name | Error code | Typical cause | Handler |
+|--------|------|------------|---------------|---------|
+| 0 | #DE divide error | — | `div` by 0, or a quotient too big | panic |
+| 3 | #BP breakpoint | — | `int3` | logs `breakpoint at EIP` on COM1, goes on |
+| 6 | #UD invalid opcode | — | an instruction this CPU lacks, `ud2` | panic |
+| 8 | #DF double fault | 0 | a fault while delivering another one | task gate: the [double-fault task](#the-double-fault) |
+| 10 | #TS invalid TSS | selector | a task switch to a bad TSS | panic |
+| 11 | #NP segment not present | selector or vector | a not-present segment or IDT gate | panic |
+| 12 | #SS stack-segment fault | selector or 0 | a bad SS | panic |
+| 13 | #GP general protection | selector or 0 | a bad selector, a privileged instruction in ring 3 (step 12) | panic |
+| 14 | #PF page fault | access bits | from step 9: an unmapped or protected page; CR2 holds the address | panic with CR2 |
+| 17 | #AC alignment check | 0 | only with CR0.AM and EFLAGS.AC (not used) | panic |
+| others | 1, 2, 4, 5, 7, 9, 15, 16, 18–31 | — | debug, NMI, overflow, FPU, reserved | panic with their name |
+
+The CPU pushes an error code only for 8, 10–14 and 17 on a 486 (later CPUs add 21, 29 and 30).
+
+## The gates
+
+Each IDT entry is 8 bytes. `idt::gate(offset, selector, type)` packs one:
+
+```text
+ 63           48 47     40 39    32 31         16 15           0
+ ┌──────────────┬─────────┬────────┬─────────────┬──────────────┐
+ │ offset 31:16 │  type   │   0    │  selector   │ offset 15:0  │
+ └──────────────┴─────────┴────────┴─────────────┴──────────────┘
+```
+
+| Type | Byte | Used for | The CPU on entry |
+|------|------|----------|------------------|
+| Interrupt gate | 0x8E (present, DPL 0, 32-bit) | 0–31 except 8 | pushes EFLAGS, CS, EIP (and the error code), clears IF, jumps to `selector:offset` on the **current** stack |
+| Task gate | 0x85 | 8 | switches to the TSS named by the selector (0x30): every register from that TSS, including ESP |
+| Not present | 0 | 32–255 for now | using one raises #NP |
+
+`idt::init` fills the table and loads it with `lidt` (limit 2047: 256 × 8 − 1). `kmain` calls it
+right after `gdt::init`, before the tests, and writes `IDT loaded: exceptions 0-31, TSS 0x28,
+double-fault task 0x30` on COM1.
+
+## From the CPU to Rust
+
+```mermaid
+flowchart TD
+    fault["exception, vector N"] --> gate["IDT[N]: interrupt gate"]
+    gate --> stub["exception_stub_N<br/>push 0 (if the CPU pushed no error code)<br/>push N"]
+    stub --> common["exception_common<br/>pusha, push DS, push ES<br/>DS = ES = 0x10, cld<br/>call exception_handler(&mut Frame)"]
+    common --> rust["exception_handler"]
+    rust -->|"#BP"| ret["count it, log it, return"]
+    rust -->|"expected by a test"| skip["EIP += the instruction's length, return"]
+    rust -->|"anything else"| panic["panic: name, error code, registers"]
+    ret --> back["pop ES, DS, popa, drop N and the error code, iret"]
+    skip --> back
+```
+
+The 32 stubs come from one macro in `exceptions.rs`; each has `.type @function` and `.size`, so
+the visualiser shows them as functions. A table of their addresses (`exception_stub_table` in
+`.rodata`) feeds the IDT.
+
+### The frame
+
+`exception_common` leaves this on the stack and passes its address as `&mut Frame`:
+
+| Offset | Field | Pushed by |
+|--------|-------|-----------|
+| 0 | ES (16 bits, upper half undefined) | `pushl %es` |
+| 4 | DS (same) | `pushl %ds` |
+| 8–36 | EDI, ESI, EBP, ESP, EBX, EDX, ECX, EAX | `pusha` |
+| 40 | vector | the stub |
+| 44 | error code | the CPU, or 0 from the stub |
+| 48 | EIP | the CPU |
+| 52 | CS | the CPU |
+| 56 | EFLAGS | the CPU |
+
+| Detail | Why |
+|--------|-----|
+| The interrupted ESP is `pusha`'s ESP + 20 | `pusha` saves ESP as it was before itself: below it are the vector and error code (8) and EIP, CS, EFLAGS (12). In ring 0 the CPU pushes no SS:ESP. `Frame::esp()` adds the 20 |
+| DS and ES are reloaded | From step 12 an exception can come from ring 3 with user selectors in DS and ES |
+| `cld` | Rust code assumes the direction flag is clear; the interrupted code may have set it. `iret` restores the old EFLAGS |
+| The common stub is in AT&T syntax | LLVM's Intel syntax assembles `push ds` as the 16-bit `pushw ds`, which shifts the whole frame by 4 bytes (seen as the vector in EAX). AT&T can say `pushl` |
+| No stack alignment | No SSE: the i386 ABI needs only 4 bytes, which every push keeps |
+
+### Handler rules
+
+| Case | What happens |
+|------|--------------|
+| #BP | `BREAKPOINTS` + 1, `breakpoint at EIP` on COM1 (EIP − 1: the CPU already moved past the 1-byte `int3`), return |
+| Any other | `panic!` with the name, error code and registers (and CR2 for #PF). Returning would run the faulting instruction again |
+| A fault inside the handler or the panic path | A depth counter sees the second entry. It prints one short line (`NESTED EXCEPTION N at EIP ...`) through the lock-free panic writers, without formatting the frame, and halts. Otherwise exception → panic → print → exception would repeat, the stack growing down through `.bss` and the kernel (there is no guard page before step 9) |
+
+A panic message looks like:
+
+```text
+KERNEL PANIC: panicked at kernel/src/exceptions.rs:221:14:
+CPU exception #GP general protection (13), error code 0x38
+EIP 0x00101234  CS 0x0008  EFLAGS 0x00000002  ESP 0x0011df10
+EAX 0x00000038  EBX ...
+```
+
+## The double fault
+
+A double fault means the CPU could not deliver an exception: the second fault happened while
+delivering the first (two "contributory" faults such as #DE then #NP, or a page fault while
+delivering a page fault). Often the stack is the problem (from step 9: a stack overflow into the
+guard page). An interrupt gate would push onto that same stack, fault a third time, and the CPU
+resets: a triple fault.
+
+So vector 8 is a **task gate**. The CPU saves the whole state of the interrupted code in the main
+TSS and loads the double-fault TSS: a fresh stack, a fresh EIP ([tss.md](tss.md)). That task runs
+`double_fault_entry`:
+
+```text
+double_fault_entry:
+    mov esp, offset double_fault_stack_top
+    call double_fault_task
+    iretd
+    jmp double_fault_entry
+```
+
+| Line | Why |
+|------|-----|
+| `mov esp` | A fresh stack each time; it also drops the error code (0) the CPU pushed |
+| `call double_fault_task` | Rust: reads the interrupted EIP and ESP from the main TSS and panics with them |
+| `iretd` | Only reached in a test (below). With NT = 1 it switches back to the main task (the back link) |
+| `jmp` | The switch back saves *this* task's EIP (this `jmp`) and ESP into its TSS. The next double fault continues here, so it starts again from the top |
+
+## Testing exceptions
+
+`cargo test` runs these inside the kernel ([testing.md](testing.md)). A test announces the
+exception it is about to cause with `exceptions::expected::expect(vector, length)`. The handler then
+counts it, adds `length` to the saved EIP (skipping the faulting instruction) and returns, instead of
+panicking.
+
+| Test | Fault | Length |
+|------|-------|--------|
+| `breakpoint_is_logged_and_goes_on` | `int3`: no `expect` needed | — |
+| `divide_error_is_caught` | `div ecx` with ECX = 0 | 2 |
+| `invalid_opcode_is_caught` | `ud2` (invalid on every x86, the 486 too; `check_elf.py` allows it) | 2 |
+| `general_protection_is_caught_with_the_selector` | `mov ds, eax` with 0x38, beyond the GDT: error code 0x38, DS unchanged | 2 (`mov ds, ax` would be 3: a 0x66 prefix) |
+| `double_fault_is_caught_twice` | The #DE gate marked not present, then `div ecx`: #DE cannot be delivered (#NP), which is a double fault. The task sets the main TSS's saved EIP 2 bytes on and returns with `iretd`. Twice, so the second shows the task starts from the top again | 2 |
+
+#PF cannot happen before paging; its handler is tested at step 9, together with a stack overflow
+into the guard page (the roadmap's original #DF test).

@@ -47,6 +47,29 @@ impl<T> SpinLock<T> {
     }
 }
 
+/// Memory the CPU itself reads and writes: the GDT, the IDT, the TSSs (step 6).
+///
+/// These are not ordinary Rust data. The kernel fills them once in `init`, with interrupts off,
+/// and from then on the CPU uses them on its own: it sets the busy bit of a TSS descriptor, and
+/// saves registers into a TSS on a task switch. A lock would not help, since the CPU does not take
+/// it. So access is through a raw pointer, and each use states why it is safe.
+pub struct CpuShared<T>(UnsafeCell<T>);
+
+// SAFETY: one CPU; the kernel writes these only while setting them up (interrupts off) and in
+// handlers that are the only code running at that moment (the double-fault task).
+unsafe impl<T> Sync for CpuShared<T> {}
+
+impl<T> CpuShared<T> {
+    pub const fn new(value: T) -> Self {
+        Self(UnsafeCell::new(value))
+    }
+
+    /// The address the CPU is given (GDTR, IDTR, a TSS descriptor) and the kernel writes through.
+    pub const fn get(&self) -> *mut T {
+        self.0.get()
+    }
+}
+
 pub struct SpinLockGuard<'a, T> {
     lock: &'a SpinLock<T>,
 }

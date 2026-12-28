@@ -169,33 +169,8 @@ mod tests {
     #[test_case]
     fn display_pads_every_field() {
         let time = DateTime { year: 2027, month: 1, day: 2, hour: 3, minute: 4, second: 5 };
-        let mut text = Text::new();
+        let mut text = crate::testing::Text::new();
         core::fmt::write(&mut text, format_args!("{time}")).unwrap();
         assert_eq!(text.as_str(), "2027-01-02 03:04:05");
-    }
-
-    /// A fixed-size text buffer for formatting without a heap.
-    struct Text {
-        bytes: [u8; 32],
-        length: usize,
-    }
-
-    impl Text {
-        fn new() -> Self {
-            Self { bytes: [0; 32], length: 0 }
-        }
-
-        fn as_str(&self) -> &str {
-            core::str::from_utf8(&self.bytes[..self.length]).unwrap()
-        }
-    }
-
-    impl core::fmt::Write for Text {
-        fn write_str(&mut self, text: &str) -> core::fmt::Result {
-            let end = self.length + text.len();
-            self.bytes.get_mut(self.length..end).ok_or(core::fmt::Error)?.copy_from_slice(text.as_bytes());
-            self.length = end;
-            Ok(())
-        }
     }
 }

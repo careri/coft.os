@@ -12,8 +12,11 @@ The kernel binary itself, step by step (see [steps.md](../steps.md)).
 | [`kernel/src/main.rs`](../../kernel/src/main.rs) | `no_std`/`no_main`, `kmain`, panic handler, test harness attributes | [freestanding.md](freestanding.md), [console.md](console.md) |
 | [`kernel/src/boot.rs`](../../kernel/src/boot.rs) | Multiboot 1 header, boot stack, asm `_start` that calls `kmain` | [boot.md](boot.md) |
 | [`kernel/src/gdt.rs`](../../kernel/src/gdt.rs) | Our GDT: flat kernel and user segments, TSS slots; loads every segment register | [gdt.md](gdt.md) |
+| [`kernel/src/tss.rs`](../../kernel/src/tss.rs) | The main TSS and the double-fault task (its own stack and entry) | [tss.md](tss.md) |
+| [`kernel/src/idt.rs`](../../kernel/src/idt.rs) | The IDT: interrupt gates for exceptions, a task gate for the double fault | [exceptions.md](exceptions.md) |
+| [`kernel/src/exceptions.rs`](../../kernel/src/exceptions.rs) | Exception stubs, the frame, the Rust handler, the double-fault task, the test hook | [exceptions.md](exceptions.md) |
 | [`kernel/src/port.rs`](../../kernel/src/port.rs) | `inb`/`outb`: I/O port access | [ports.md](ports.md) |
-| [`kernel/src/sync.rs`](../../kernel/src/sync.rs) | `SpinLock<T>` for global state | [spin-lock.md](spin-lock.md) |
+| [`kernel/src/sync.rs`](../../kernel/src/sync.rs) | `SpinLock<T>` for global state; `CpuShared<T>` for tables the CPU writes (GDT, IDT, TSS) | [spin-lock.md](spin-lock.md) |
 | [`kernel/src/serial.rs`](../../kernel/src/serial.rs) | COM1 (16550 UART), `serial_println!` | [serial.md](serial.md) |
 | [`kernel/src/vga.rs`](../../kernel/src/vga.rs) | VGA text screen: cursor, wrapping, scrolling, colours | [vga.md](vga.md) |
 | [`kernel/src/rtc.rs`](../../kernel/src/rtc.rs) | CMOS real-time clock: the date and time | [rtc.md](rtc.md) |
@@ -36,4 +39,6 @@ The kernel binary itself, step by step (see [steps.md](../steps.md)).
 | [console.md](console.md) | The print macros and how panics are reported without deadlocking | 3 |
 | [rtc.md](rtc.md) | Reading the date and time from the CMOS clock chip | 3 (extra) |
 | [gdt.md](gdt.md) | Segment selectors and descriptors, a flat model, loading the GDT and reloading CS | 5 |
+| [tss.md](tss.md) | Task State Segments: the layout, the main TSS, the double-fault task, the busy bit | 6 |
+| [exceptions.md](exceptions.md) | CPU exceptions: the IDT, gates, stubs, the frame, the double fault, testing them | 6 |
 | [testing.md](testing.md) | `cargo test`: kernel tests inside QEMU, pass or fail through the exit code | 4 |
