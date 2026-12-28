@@ -579,10 +579,14 @@ class Animate(unittest.TestCase):
         self.assertEqual(gdb.calls[-1], "cont")
         live.control("stop")
 
-    def test_halted_with_interrupts_on_goes_on(self):
+    def test_halted_with_interrupts_on_runs_instead_of_stepping(self):
+        # As after a Pause in an idle `hlt`: HLT = 1, IF = 1, the PC past the `hlt` row. A step
+        # would not end (QEMU masks interrupts while stepping), so it runs until an interrupt.
         live, gdb, _ = self.animating(halt_at=0xFFF2, eflags=0x202)
-        self.wait_steps(gdb, 5)
-        self.assertEqual(live.state["status"], "animating")
+        wait_for(live, "running")
+        self.assertIn("hlt waits for an interrupt", live.state["note"])
+        self.assertEqual(gdb.calls.count("s"), 2)  # to 0xFFF1, then to 0xFFF2 (halted): no more
+        live.control("stop")
 
     def test_halt_and_other_signals_pause_it(self):
         live, _, _ = self.animating(halt_at=0xFFF2)

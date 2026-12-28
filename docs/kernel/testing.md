@@ -8,11 +8,11 @@ no OS underneath to run a normal test binary on, and Rust's normal test harness 
 ```
 
 ```text
-running 11 tests
-kernel::rtc::tests::bcd_12_hour ... ok
+running 16 tests
+kernel::gdt::tests::descriptor_splits_base_and_limit ... ok
 ...
 kernel::vga::tests::writes_character_and_colour ... ok
-test result: ok. 11 passed
+test result: ok. 16 passed
 run.py: all kernel tests passed
 ```
 
@@ -86,9 +86,12 @@ mod tests {
 
 ## Tests so far
 
+The count grows with each step; `cargo test` prints it.
+
 | Module | Tests |
 |--------|-------|
 | `testing` | The harness runs (`1 + 1 == 2`) |
+| `gdt` | The selectors loaded, the GDTR (`sgdt`), the packed descriptors, `descriptor` splitting base and limit, the TSS slots |
 | `rtc` | `from_bcd`; `convert` in all four modes, BCD or binary × 24-hour or 12-hour (12 AM is 0, 12 PM is 12, 1 PM is 13); `Display` pads every field |
 | `vga` | Character and colour in a cell; wrapping at the end of a row; scrolling past the last row; a block for bytes outside printable ASCII |
 

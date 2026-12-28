@@ -18,7 +18,12 @@ Test mode (step 4): cargo test gives the runner the kernel's test build, whose f
 a 16-digit hex hash (`cargo run` gives plain `kernel`). Then QEMU runs headless with COM1 in this
 terminal, at most --timeout seconds, and the kernel reports through isa-debug-exit: status 33
 means every test passed and run.py exits 0. Anything else (35: a test failed, 0: a triple fault
-under -no-reboot, a timeout) makes run.py exit 1.
+under -no-reboot, a timeout) makes run.py exit 1. Stopping run.py (SIGTERM, SIGHUP, Ctrl+C) stops
+QEMU too.
+
+A debug option (--gdb, --gdb-socket, --trace, --exec-log, --serial-file) turns the automatic test
+mode off, so a failing test kernel can be debugged: it boots as usual, the tests run, and QEMU
+exits with 33 or 35 as its own status. `--test` with a debug option is an error.
 
 Before booting, tools/check_elf.py must pass: QEMU's -cpu 486 does not trap every instruction a
 486 lacks, so the static check is the only reliable one.
@@ -30,6 +35,7 @@ import argparse
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -160,7 +166,11 @@ def main() -> int:
         parser.error(f"the gdb socket path is longer than {SOCKET_PATH_MAX} bytes")
     if (opts.one_insn or opts.dfilter) and not opts.exec_log:
         parser.error("--one-insn and --dfilter only change the exec log; add --exec-log")
-    test = opts.test or is_test_kernel(opts.kernel)
+    debugging = bool(opts.gdb or opts.gdb_socket or opts.trace or opts.exec_log or opts.serial_file)
+    if opts.test and debugging:
+        parser.error("--test takes none of --gdb, --gdb-socket, --trace, --exec-log, --serial-file")
+    # A debug option on a test build: boot it as usual, so gdb (or the visualiser) can drive it.
+    test = opts.test or (is_test_kernel(opts.kernel) and not debugging)
     try:
         args = qemu_args(opts.kernel, opts.gdb, opts.trace, opts.headless, opts.serial_file,
                          opts.exec_log, opts.one_insn, opts.dfilter, opts.gdb_socket, test)
@@ -175,13 +185,42 @@ def main() -> int:
     os.execvp(args[0], args)
 
 
+def die_with_parent() -> None:
+    """In the child, before exec (Linux): the kernel sends it SIGKILL when run.py dies, also
+    after `kill -9` of run.py, which no signal handler sees."""
+    try:
+        import ctypes
+        ctypes.CDLL(None, use_errno=True).prctl(1, signal.SIGKILL)  # PR_SET_PDEATHSIG
+    except (OSError, AttributeError):
+        pass  # not Linux: the signal handlers in run_test still cover SIGTERM and SIGHUP
+
+
 def run_test(args: list[str], timeout: float) -> int:
     """Run QEMU as a child (not exec: its status must be turned into pass or fail)."""
+    # stdin closed: QEMU must not take over the terminal (cargo test may run under one).
+    qemu = subprocess.Popen(args, stdin=subprocess.DEVNULL, preexec_fn=die_with_parent)
+
+    def stop(signum, _frame):
+        # Stopping run.py (cargo test killed, a CI job cancelled) must not leave QEMU running.
+        qemu.kill()
+        qemu.wait()
+        sys.exit(128 + signum)
+
+    previous = {signum: signal.signal(signum, stop) for signum in (signal.SIGTERM, signal.SIGHUP)}
     try:
-        # stdin closed: QEMU must not take over the terminal (cargo test may run under one).
-        status = subprocess.run(args, stdin=subprocess.DEVNULL, timeout=timeout).returncode
-    except subprocess.TimeoutExpired:  # subprocess.run has killed QEMU
+        status = qemu.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
         status = None
+    except KeyboardInterrupt:
+        qemu.kill()
+        qemu.wait()
+        raise
+    finally:
+        for signum, handler in previous.items():
+            signal.signal(signum, handler)
+    if status is None:
+        qemu.kill()
+        qemu.wait()
     code, line = test_verdict(status, timeout)
     print(line, file=sys.stderr)
     return code

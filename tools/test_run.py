@@ -1,14 +1,22 @@
 #!/usr/bin/env python3
-"""Unit tests for run.py's QEMU argument builder. No QEMU needed.
+"""Unit tests for run.py: the QEMU argument builder, test mode, stopping QEMU with the runner, and
+debug options on a test kernel. No QEMU needed.
 
     tools/test_run.py
 """
 
+import os
+import signal
+import subprocess
 import sys
+import tempfile
+import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
 import run  # noqa: E402
 
 
@@ -97,6 +105,62 @@ class TestMode(unittest.TestCase):
     def test_run_test_times_out(self):
         python = sys.executable
         self.assertEqual(run.run_test([python, "-c", "import time; time.sleep(10)"], 0.2), 1)
+
+    def test_sigterm_to_the_runner_stops_the_child(self):
+        # The runner is a small script around run_test; its child writes its PID, then sleeps.
+        with tempfile.TemporaryDirectory() as tmp:
+            pid_file = Path(tmp) / "child.pid"
+            child = f"import os, time; open({str(pid_file)!r}, 'w').write(str(os.getpid())); time.sleep(30)"
+            runner = subprocess.Popen([sys.executable, "-c",
+                                       "import sys; sys.path.insert(0, sys.argv[1]); import run; "
+                                       "run.run_test([sys.executable, '-c', sys.argv[2]], 60)",
+                                       str(ROOT), child])
+            deadline = time.monotonic() + 10
+            while not (pid_file.exists() and pid_file.read_text()) and time.monotonic() < deadline:
+                time.sleep(0.05)
+            child_pid = int(pid_file.read_text())
+            runner.terminate()
+            self.assertEqual(runner.wait(timeout=10), 128 + signal.SIGTERM)
+            time.sleep(0.2)
+            with self.assertRaises(ProcessLookupError):  # the child is gone
+                os.kill(child_pid, 0)
+
+
+class DebuggingATestKernel(unittest.TestCase):
+    """A debug option turns the automatic test mode off (main() decides; checked via the
+    command line it prints, with QEMU replaced by a stand-in that exits at once)."""
+
+    def run_main(self, *options):
+        kernel_dir = tempfile.mkdtemp()
+        kernel = Path(kernel_dir) / "kernel-0123456789abcdef"
+        kernel.write_bytes(b"")
+        with mock.patch.object(run.shutil, "which", return_value="/bin/true"), \
+                mock.patch.object(run.subprocess, "run",
+                                  return_value=subprocess.CompletedProcess([], 0, "", "")), \
+                mock.patch.object(run, "run_test", return_value=0) as run_test, \
+                mock.patch.object(run.os, "execvp") as execvp, \
+                mock.patch.object(sys, "argv", ["run.py", str(kernel), *options]), \
+                mock.patch.object(sys, "stderr"):
+            try:
+                run.main()
+            except SystemExit as error:
+                return error.code, run_test, execvp
+        return None, run_test, execvp
+
+    def test_plain_test_kernel_runs_as_a_test(self):
+        _, run_test, execvp = self.run_main()
+        self.assertTrue(run_test.called)
+        self.assertFalse(execvp.called)
+
+    def test_gdb_socket_boots_it_as_usual(self):
+        _, run_test, execvp = self.run_main("--headless", "--gdb-socket", "/tmp/x/gdb.sock")
+        self.assertFalse(run_test.called)
+        self.assertIn("unix:/tmp/x/gdb.sock,server=on,wait=off", execvp.call_args.args[1])
+
+    def test_test_option_with_a_debug_option_is_an_error(self):
+        code, run_test, execvp = self.run_main("--test", "--gdb")
+        self.assertEqual(code, 2)
+        self.assertFalse(run_test.called or execvp.called)
 
 
 if __name__ == "__main__":

@@ -119,4 +119,3 @@ and ours (limit 0x37). QEMU's `info registers` also shows the difference in the 
 | Limit | Effect |
 |-------|--------|
 | The table is in `.rodata` | Fine for now. The TSS descriptors of step 6 hold the address of a static, which is not a compile-time constant, so step 6 makes the table writable and fills them in `init` |
-| The visualiser's Step out | `stackdelta.py` does not follow a far jump (no target it can read), so Step out from the five `mov` rows after it is refused as unknown |

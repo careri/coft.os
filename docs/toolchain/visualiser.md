@@ -59,7 +59,7 @@ instructions run before `_start`. To get to the kernel, press **Run to `_start`*
 |--------|------|
 | Run, Pause | Continue; stop where it is |
 | Step | One instruction |
-| Step over | One instruction, but runs a whole `call`, or a `rep` row, to its end |
+| Step over | One instruction, but runs a whole `call` to its end. On a `rep` row it does one repeat, as Step |
 | Step out | Run until the current function returns |
 | Run to `_start`, Run to this function | Run until that address. The function button is in the disassembly panel |
 | Animate | Step at the slider's rate, from 1 to 50 steps a second, until Pause |

@@ -34,14 +34,21 @@ name. The kernel runs its tests and reports through `isa-debug-exit` (see
 
 | Step | What happens |
 |------|--------------|
-| QEMU options | `-display none -serial stdio`: no window, COM1 in this terminal with no monitor mixed in. `--gdb`, `--gdb-socket`, `--trace`, `--exec-log` and `--serial-file` are refused |
+| QEMU options | `-display none -serial stdio`: no window, COM1 in this terminal with no monitor mixed in |
 | Run | QEMU as a child process (not `exec`), stdin closed, at most `--timeout` seconds (default 60) |
 | Status 33 | Every test passed: exit 0 |
 | Status 35 | A test failed: exit 1 |
 | Status 0 | No test result (a triple fault under `-no-reboot`, or a shutdown): exit 1 |
 | Timeout | QEMU is killed: exit 1 |
+| `run.py` stopped | SIGTERM or SIGHUP (cargo test killed, a CI job cancelled): QEMU is killed, exit 128 + the signal. Ctrl+C: the same. On Linux the child also has `PR_SET_PDEATHSIG`, so even `kill -9` of `run.py` takes QEMU with it |
 
 Each case prints one `run.py:` line to stderr saying which it was.
+
+**Debugging a test kernel:** a debug option (`--gdb`, `--gdb-socket`, `--trace`, `--exec-log`,
+`--serial-file`) turns the automatic test mode off. The test build then boots as usual, the tests
+run, and QEMU exits with 33 or 35 as its own status. So `cargo test -- --gdb` waits for gdb, and the
+visualiser's `server.py target/.../kernel-HASH` can drive it. `--test` together with a debug option
+is an error.
 
 ## QEMU options it uses
 
@@ -85,7 +92,8 @@ In gdb: `break kernel::kmain`, `continue`, `stepi`, `info registers`, `x/8i $eip
 
 ## Unit tests
 
-[`tools/test_run.py`](../../tools/test_run.py) (15 tests, no QEMU): the gdb stub options and their
+[`tools/test_run.py`](../../tools/test_run.py) (19 tests, no QEMU): the gdb stub options and their
 refusals, the exec log options, and test mode: which file names count as a test build, the QEMU
 options, the refused debug options, the status → pass/fail mapping, and `run_test` on a stand-in
-command that exits 33 or 35 or sleeps past the timeout.
+command that exits 33 or 35 or sleeps past the timeout; SIGTERM to a runner stops its child; a
+debug option boots a test kernel as usual, and `--test` with one is refused.

@@ -382,13 +382,16 @@ class Live:
                 last = time.monotonic()
                 try:
                     instruction = self.code.instructions.get(self.state["pc"])
-                    if instruction is not None and split_mnemonic(instruction["text"]) == "hlt":
-                        # A step on `hlt` does not end: with interrupts off never, with them on
-                        # neither, because QEMU masks interrupts during a single step. It would hold
-                        # the lock for STEP_TIMEOUT.
+                    on_hlt = instruction is not None and split_mnemonic(instruction["text"]) == "hlt"
+                    if on_hlt or self.state["halted"]:
+                        # A step on `hlt`, or in a CPU already halted in one (after a Pause in an
+                        # idle `hlt` the PC is on the row after it), does not end: with interrupts
+                        # off never, with them on neither, because QEMU masks interrupts during a
+                        # single step. It would hold the lock for STEP_TIMEOUT.
                         if not self.state["registers"]["eflags"] & IF:
                             self.publish({**self.state, "status": "paused", "note":
-                                          "animation stopped: the next row is hlt with interrupts off"})
+                                          "animation stopped: the next row is hlt with interrupts off"
+                                          if on_hlt else "animation stopped: the CPU is halted"})
                             return
                         gdb.cont()
                         self._running("animation stopped: hlt waits for an interrupt, so it runs")
