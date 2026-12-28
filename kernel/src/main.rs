@@ -12,7 +12,11 @@
 
 mod boot;
 mod console;
-mod exceptions;
+mod interrupts;
+mod irq;
+mod keyboard;
+mod pic;
+mod pit;
 mod gdt;
 mod idt;
 mod port;
@@ -38,8 +42,11 @@ pub extern "C" fn kmain(magic: u32, multiboot_info: u32) -> ! {
     let segments = gdt::current();
     serial_println!("GDT loaded: CS={:#04x} DS={:#04x}", segments.cs, segments.ds);
     idt::init();
-    serial_println!("IDT loaded: exceptions 0-31, TSS {:#04x}, double-fault task {:#04x}",
+    serial_println!("IDT loaded: exceptions 0-31, IRQs 32-47, TSS {:#04x}, double-fault task {:#04x}",
                     gdt::MAIN_TSS, gdt::DOUBLE_FAULT_TSS);
+    pic::init();
+    pit::init();
+    keyboard::init(); // after pic::init, before `sti`: see keyboard::init
 
     #[cfg(test)]
     test_main(); // runs every #[test_case], then exits QEMU
@@ -56,7 +63,47 @@ pub extern "C" fn kmain(magic: u32, multiboot_info: u32) -> ! {
     }
     serial_println!("(this line goes to COM1 only)");
 
-    halt_forever()
+    boot_done();
+    // SAFETY: the IDT has gates for every IRQ the PIC lets through (0, 1, and 2 for the cascade).
+    unsafe { asm!("sti", options(nomem, nostack)) };
+    serial_println!("interrupts on: PIT {} Hz, keyboard", pit::HZ);
+    idle()
+}
+
+/// The boot is complete; interrupts are still off. Tools stop here (`test_boot.py`,
+/// `test_output.py`, the visualiser's `record.py`): with IF = 0 no timer interrupt changes the
+/// state they read, and a recording is the same each time.
+#[inline(never)]
+fn boot_done() {
+    core::hint::black_box(());
+}
+
+/// What the kernel does once booted: sleep until an interrupt, then show the uptime on the status
+/// row once a second and echo typed keys. All printing happens here, never in an interrupt
+/// handler (they take no locks).
+fn idle() -> ! {
+    let mut decoder = keyboard::Decoder::new();
+    let mut shown = u32::MAX;
+    loop {
+        // SAFETY: `cli` then a check, then `sti; hlt` back to back. An interrupt is held until the
+        // instruction after `sti` has run, so one arriving after the check still wakes the `hlt`.
+        unsafe { asm!("cli", options(nomem, nostack)) };
+        let second = pit::uptime_seconds();
+        let code = keyboard::pop();
+        if code.is_none() && second == shown {
+            unsafe { asm!("sti", "hlt", options(nomem, nostack)) };
+            continue;
+        }
+        unsafe { asm!("sti", options(nomem, nostack)) };
+
+        if second != shown {
+            shown = second;
+            vga::status(format_args!(" uptime {second} s "));
+        }
+        if let Some(key) = code.and_then(|code| decoder.feed(code)) {
+            console::echo(key);
+        }
+    }
 }
 
 /// Called on `panic!`: report where and why on screen and COM1, then stop the CPU with interrupts

@@ -3,7 +3,7 @@
 
     tools/test_output.py [path/to/kernel]     (default: target/i486-os/debug/kernel)
 
-Boots the kernel in QEMU, paused, with COM1 written to a file. gdb runs it to `halt_forever`
+Boots the kernel in QEMU, paused, with COM1 written to a file. gdb runs it to `boot_done`
 (reached after `kmain` has printed) and dumps the first rows of VGA text memory at 0xB8000. Checks:
   * the breakpoint is reached; otherwise the stop reason is shown (e.g. "triple fault at 0x...")
   * COM1 shows "Hello from kmain", the Multiboot info line, and the COM1-only line
@@ -60,14 +60,14 @@ def test() -> int:
     kernel = kernel_path(sys.argv)
     with QemuSession(kernel) as session:
         result = session.run_gdb([
-            "break kernel::halt_forever",
+            "break kernel::boot_done",
             "continue",
             f"x/{VGA_WIDTH * ROWS_TO_READ}hx {VGA_BUFFER:#x}",
         ])
         serial = session.serial_output()
     host_now = datetime.now(timezone.utc)
     result.require_breakpoint()
-    print("ok    halt_forever reached")
+    print("ok    boot_done reached")
 
     serial_lines = serial.splitlines()
     rows = screen_rows(screen_cells(result.output))

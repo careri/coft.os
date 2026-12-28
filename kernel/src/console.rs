@@ -44,6 +44,22 @@ pub fn panic_print(args: fmt::Arguments) {
     }
 }
 
+/// Show a typed key on the screen and COM1 (step 7).
+pub fn echo(key: crate::keyboard::Key) {
+    use crate::keyboard::Key;
+    match key {
+        Key::Char(byte) => crate::print!("{}", byte as char),
+        Key::Control(letter) => crate::print!("^{}", letter.to_ascii_uppercase() as char),
+        Key::Enter => crate::println!(),
+        Key::Tab => crate::print!(" "),
+        Key::Backspace => {
+            vga::WRITER.lock().write_byte(0x08);
+            let _ = serial::COM1_PORT.lock().write_str("\x08 \x08"); // back, blank, back
+        }
+        Key::Escape | Key::Up | Key::Down | Key::Left | Key::Right => {}
+    }
+}
+
 /// Print to the screen and COM1.
 #[macro_export]
 macro_rules! print {

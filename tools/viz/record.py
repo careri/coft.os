@@ -4,7 +4,7 @@
     tools/viz/record.py [kernel] [--firmware] [--no-trace]   (default: target/i486-os/debug/kernel)
 
 Kernel run: QEMU logs every instruction in __kernel_start..__kernel_end (-d exec, one instruction
-per block, -dfilter) to target/viz/record/trace.log. gdb runs the kernel to `halt_forever`, then
+per block, -dfilter) to target/viz/record/trace.log. gdb runs the kernel to `boot_done`, then
 reads the VGA screen; COM1 goes to a file.
 
 --firmware: a second run without the filter and per translation block, for the ~6 M firmware
@@ -18,7 +18,7 @@ Then runs timeline.py on the record (unless --no-trace), writing target/viz/boot
 build_page.py, so target/viz/boot.html replays the new recording. With -o DIR, the record,
 boot.json and boot.html all go to DIR.
 
-Exits 0 on success, 1 if the kernel does not reach `halt_forever`, 2 if something is missing.
+Exits 0 on success, 1 if the kernel does not reach `boot_done`, 2 if something is missing.
 """
 
 import argparse
@@ -39,7 +39,7 @@ import timeline  # noqa: E402
 from qemu_session import QemuSession, SessionError, SetupError, parse_examine  # noqa: E402
 
 DEFAULT_RECORD = elfinfo.ROOT / "target/viz/record"
-STOP_AT = "kernel::halt_forever"
+STOP_AT = "kernel::boot_done"
 VGA_BUFFER, VGA_CELLS = 0xB8000, 80 * 25
 ROM_AREA = range(0xC0000, 0xE0000, 0x800)  # option ROMs start on 2 KiB boundaries
 BLOCK_SIZE = 512                           # firmware PCs are counted per 512 bytes

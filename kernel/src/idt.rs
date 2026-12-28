@@ -1,8 +1,8 @@
 //! The Interrupt Descriptor Table (IDT, step 6).
 //!
-//! 256 gates of 8 bytes, one per interrupt vector. Vectors 0–31 are the CPU's exceptions; step 7
-//! puts the hardware interrupts at 32–47. Each gate says where the handler is and what the CPU
-//! does on the way in:
+//! 256 gates of 8 bytes, one per interrupt vector. Vectors 0–31 are the CPU's exceptions, 32–47
+//! the hardware interrupts (step 7, after the PIC is remapped). Each gate says where the handler
+//! is and what the CPU does on the way in:
 //!
 //! - an **interrupt gate** (0x8E) pushes EFLAGS, CS, EIP (and an error code for some vectors) on the
 //!   current stack, clears IF, and jumps to the handler;
@@ -12,7 +12,7 @@
 use core::arch::asm;
 use core::mem::size_of;
 
-use crate::exceptions;
+use crate::interrupts;
 use crate::gdt::{DOUBLE_FAULT_TSS, KERNEL_CODE};
 use crate::sync::CpuShared;
 
@@ -49,16 +49,16 @@ struct Pointer {
     base: u32,
 }
 
-/// Fill the exception gates and load the IDTR. Call once, after `gdt::init` (the gates name the
+/// Fill the gates for vectors 0–47 and load the IDTR. Call once, after `gdt::init` (the gates name the
 /// kernel code selector and the double-fault TSS), with interrupts off.
 pub fn init() {
     // SAFETY: interrupts are off and the IDT is not loaded yet: nothing else reads it.
     let table = unsafe { &mut *IDT.get() };
-    for (vector, &stub) in exceptions::stubs().iter().enumerate() {
+    for (vector, &stub) in interrupts::stubs().iter().enumerate() {
         table[vector] = gate(stub, KERNEL_CODE, INTERRUPT_GATE);
     }
     // The double fault runs as its own task, on its own stack (see tss.rs).
-    table[exceptions::DOUBLE_FAULT as usize] = gate(0, DOUBLE_FAULT_TSS, TASK_GATE);
+    table[interrupts::DOUBLE_FAULT as usize] = gate(0, DOUBLE_FAULT_TSS, TASK_GATE);
 
     let pointer = Pointer { limit: LIMIT, base: IDT.get() as u32 };
     // SAFETY: the table holds valid gates for 0–31 and not-present ones above.
@@ -102,7 +102,7 @@ mod tests {
 
     #[test_case]
     fn exception_gates_lead_to_their_stubs() {
-        let stubs = exceptions::stubs();
+        let stubs = interrupts::stubs();
         for vector in [0, 3, 6, 13, 14, 31] {
             assert_eq!(entry(vector), gate(stubs[vector], KERNEL_CODE, INTERRUPT_GATE), "vector {vector}");
         }
@@ -114,8 +114,16 @@ mod tests {
     }
 
     #[test_case]
-    fn hardware_vectors_are_not_present_yet() {
-        assert_eq!(entry(32) & PRESENT, 0);
+    fn hardware_interrupt_gates_lead_to_their_stubs() {
+        let stubs = interrupts::stubs();
+        for vector in 32..48 {
+            assert_eq!(entry(vector), gate(stubs[vector], KERNEL_CODE, INTERRUPT_GATE), "vector {vector}");
+        }
+    }
+
+    #[test_case]
+    fn vectors_above_the_irqs_are_not_present() {
+        assert_eq!(entry(48) & PRESENT, 0);
         assert_eq!(entry(255) & PRESENT, 0);
     }
 

@@ -9,7 +9,7 @@ Starts QEMU paused with its gdb stub, lets gdb run to a breakpoint in `kmain`, a
   * magic == 0x2BADB002 (a Multiboot 1 loader started us)
   * multiboot_info is a non-zero address inside RAM
   * ESP lies inside the boot stack
-  * at `halt_forever`, after `kmain` loaded our GDT (step 5): the GDTR (QEMU's `info registers`)
+  * at `boot_done`, after `kmain` loaded our GDT (step 5): the GDTR (QEMU's `info registers`)
     holds the address of `kernel::gdt::GDT` and limit 55; CS = 0x08 and DS, ES, FS, GS, SS = 0x10.
     QEMU's loader uses the same selector numbers, so only the GDTR shows the switch; the loader's
     GDTR and selectors, read at `kmain`, are printed for comparison
@@ -77,7 +77,7 @@ def test() -> int:
             'printf "esp=0x%x\\n", $esp',
             'printf "loader_cs=0x%x\\nloader_ds=0x%x\\n", $cs, $ds',
             "monitor info registers",
-            "break kernel::halt_forever",
+            "break kernel::boot_done",
             "continue",
             "monitor info registers",
             *(f'printf "{name}=0x%x\\n", ${name}' for name in ("cs", *DATA_REGISTERS)),
@@ -91,7 +91,7 @@ def test() -> int:
         "multiboot_info points into RAM": info is not None and 0 < info < RAM_SIZE,
         "ESP inside the boot stack": esp is not None and stack_bottom <= esp < stack_top,
         f"GDTR == {gdt:#x} (kernel::gdt::GDT), limit 55": gdtrs(result.output)[1:2] == [(gdt, 55)],
-        f"CS == {KERNEL_CODE:#x} at halt_forever": value(result.output, "cs") == KERNEL_CODE,
+        f"CS == {KERNEL_CODE:#x} at boot_done": value(result.output, "cs") == KERNEL_CODE,
         f"DS, ES, FS, GS, SS == {KERNEL_DATA:#x}":
             all(value(result.output, name) == KERNEL_DATA for name in DATA_REGISTERS),
     }

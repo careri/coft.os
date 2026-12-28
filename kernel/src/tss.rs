@@ -115,7 +115,7 @@ global_asm!(
     ".global double_fault_stack_top",
     "double_fault_stack_top:",
 
-    handler = sym crate::exceptions::double_fault_task,
+    handler = sym crate::interrupts::double_fault_task,
     stack_size = const DOUBLE_FAULT_STACK_SIZE,
 );
 

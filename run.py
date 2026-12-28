@@ -6,6 +6,7 @@ Also the cargo runner: cargo passes the built ELF path as the first argument.
     ./run.py path/to/kernel            # run, serial output in this terminal
     ./run.py path/to/kernel --gdb      # wait for gdb on 127.0.0.1:1234 (target remote :1234)
     ./run.py path/to/kernel --gdb-socket /dir/gdb.sock   # same, on a Unix socket
+    ./run.py path/to/kernel --monitor-socket /dir/mon.sock  # QEMU monitor (HMP) on a Unix socket
     ./run.py path/to/kernel --trace    # log interrupts and CPU resets
     ./run.py path/to/kernel --headless # no window (serial only)
     ./run.py path/to/kernel --serial-file out.txt   # COM1 to a file instead of the terminal
@@ -21,7 +22,7 @@ means every test passed and run.py exits 0. Anything else (35: a test failed, 0:
 under -no-reboot, a timeout) makes run.py exit 1. Stopping run.py (SIGTERM, SIGHUP, Ctrl+C) stops
 QEMU too.
 
-A debug option (--gdb, --gdb-socket, --trace, --exec-log, --serial-file) turns the automatic test
+A debug option (--gdb, --gdb-socket, --monitor-socket, --trace, --exec-log, --serial-file) turns the automatic test
 mode off, so a failing test kernel can be debugged: it boots as usual, the tests run, and QEMU
 exits with 33 or 35 as its own status. `--test` with a debug option is an error.
 
@@ -48,6 +49,7 @@ SOCKET_PATH_MAX = 107               # bytes in a Unix socket path (sun_path is 1
 TEST_PASSED = 33                    # QEMU's status after the kernel writes 0x10 to DEBUG_EXIT_PORT
 TEST_FAILED = 35                    # ... after 0x11 (a test panicked)
 TEST_TIMEOUT = 60                   # seconds
+DEBUG_OPTIONS = "--gdb, --gdb-socket, --monitor-socket, --trace, --exec-log, --serial-file"
 
 
 def is_test_kernel(path: str) -> bool:
@@ -70,7 +72,8 @@ def test_verdict(status: int | None, timeout: float) -> tuple[int, str]:
 
 def qemu_args(kernel: str, gdb: bool, trace: bool, headless: bool, serial_file: str | None = None,
               exec_log: str | None = None, one_insn: bool = False, dfilter: str | None = None,
-              gdb_socket: str | None = None, test: bool = False) -> list[str]:
+              gdb_socket: str | None = None, test: bool = False,
+              monitor_socket: str | None = None) -> list[str]:
     args = [
         QEMU,
         "-cpu", "486",
@@ -82,8 +85,8 @@ def qemu_args(kernel: str, gdb: bool, trace: bool, headless: bool, serial_file: 
     ]
     if headless or test:
         args += ["-display", "none"]
-    if test and (gdb or gdb_socket or trace or exec_log or serial_file):
-        raise ValueError("test mode takes none of --gdb, --gdb-socket, --trace, --exec-log, --serial-file")
+    if test and (gdb or gdb_socket or monitor_socket or trace or exec_log or serial_file):
+        raise ValueError("test mode takes none of " + DEBUG_OPTIONS)
     if test:
         args += ["-serial", "stdio"]  # no monitor on it: the output is only the kernel's
     elif serial_file:
@@ -94,11 +97,12 @@ def qemu_args(kernel: str, gdb: bool, trace: bool, headless: bool, serial_file: 
         args += ["-serial", "stdio"]
     if gdb and gdb_socket:
         raise ValueError("--gdb and --gdb-socket both start the gdb stub; use one of them")
-    if gdb_socket and "," in gdb_socket:
-        raise ValueError("the gdb socket path must not contain ',' (QEMU option separator)")
-    if gdb_socket and len(os.fsencode(gdb_socket)) > SOCKET_PATH_MAX:
-        raise ValueError(f"the gdb socket path is longer than {SOCKET_PATH_MAX} bytes; "
-                         "use a short temporary directory")
+    for name, path in (("gdb", gdb_socket), ("monitor", monitor_socket)):
+        if path and "," in path:
+            raise ValueError(f"the {name} socket path must not contain ',' (QEMU option separator)")
+        if path and len(os.fsencode(path)) > SOCKET_PATH_MAX:
+            raise ValueError(f"the {name} socket path is longer than {SOCKET_PATH_MAX} bytes; "
+                             "use a short temporary directory")
     if gdb:
         args += ["-gdb", GDB_ADDRESS, "-S"]
     if gdb_socket:
@@ -106,6 +110,10 @@ def qemu_args(kernel: str, gdb: bool, trace: bool, headless: bool, serial_file: 
         # 755), so the caller must put it in a directory of its own with mode 700: then only that
         # user can connect. run.py does not make or check the directory.
         args += ["-gdb", f"unix:{gdb_socket},server=on,wait=off", "-S"]
+    if monitor_socket:
+        # The monitor's text commands (HMP: sendkey, xp, cont, ...) for a script. Same rule as
+        # the gdb socket: a mode-700 directory of the caller's. It does not pause the machine.
+        args += ["-monitor", f"unix:{monitor_socket},server=on,wait=off"]
     if trace and exec_log:
         raise ValueError("--trace and --exec-log both use QEMU's one log; use one of them")
     if trace:
@@ -131,6 +139,7 @@ def main() -> int:
     parser.add_argument("kernel", help="path to the kernel ELF")
     parser.add_argument("--gdb", action="store_true", help="start paused, gdb stub on 127.0.0.1:1234")
     parser.add_argument("--gdb-socket", metavar="PATH", help="start paused, gdb stub on this Unix socket")
+    parser.add_argument("--monitor-socket", metavar="PATH", help="QEMU monitor on this Unix socket")
     parser.add_argument("--trace", action="store_true", help="log interrupts and CPU resets")
     parser.add_argument("--headless", action="store_true", help="no display window")
     parser.add_argument("--serial-file", metavar="PATH", help="write COM1 to this file")
@@ -160,20 +169,18 @@ def main() -> int:
         parser.error("--trace and --exec-log both use QEMU's one log; use one of them")
     if opts.gdb and opts.gdb_socket:
         parser.error("--gdb and --gdb-socket both start the gdb stub; use one of them")
-    if opts.gdb_socket and "," in opts.gdb_socket:
-        parser.error("the gdb socket path must not contain ','")
-    if opts.gdb_socket and len(os.fsencode(opts.gdb_socket)) > SOCKET_PATH_MAX:
-        parser.error(f"the gdb socket path is longer than {SOCKET_PATH_MAX} bytes")
     if (opts.one_insn or opts.dfilter) and not opts.exec_log:
         parser.error("--one-insn and --dfilter only change the exec log; add --exec-log")
-    debugging = bool(opts.gdb or opts.gdb_socket or opts.trace or opts.exec_log or opts.serial_file)
+    debugging = bool(opts.gdb or opts.gdb_socket or opts.monitor_socket or opts.trace or opts.exec_log
+                     or opts.serial_file)
     if opts.test and debugging:
-        parser.error("--test takes none of --gdb, --gdb-socket, --trace, --exec-log, --serial-file")
+        parser.error("--test takes none of " + DEBUG_OPTIONS)
     # A debug option on a test build: boot it as usual, so gdb (or the visualiser) can drive it.
     test = opts.test or (is_test_kernel(opts.kernel) and not debugging)
     try:
         args = qemu_args(opts.kernel, opts.gdb, opts.trace, opts.headless, opts.serial_file,
-                         opts.exec_log, opts.one_insn, opts.dfilter, opts.gdb_socket, test)
+                         opts.exec_log, opts.one_insn, opts.dfilter, opts.gdb_socket, test,
+                         opts.monitor_socket)
     except ValueError as error:
         parser.error(str(error))
     print(" ".join(args), file=sys.stderr)

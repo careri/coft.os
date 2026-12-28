@@ -57,6 +57,23 @@ class GdbStub(unittest.TestCase):
             args(gdb_socket="/d/a,b")
 
 
+class MonitorSocket(unittest.TestCase):
+    def test_unix_socket(self):
+        built = args(monitor_socket="/d/mon.sock")
+        self.assertEqual(built[built.index("-monitor") + 1], "unix:/d/mon.sock,server=on,wait=off")
+        self.assertNotIn("-S", built)  # the machine runs; only a gdb stub pauses it
+
+    def test_with_the_gdb_socket(self):
+        built = args(gdb_socket="/d/gdb.sock", monitor_socket="/d/mon.sock")
+        self.assertIn("-gdb", built)
+        self.assertIn("-monitor", built)
+
+    def test_bad_paths_refused(self):
+        for path in ("/d/a,b", "/" + "d" * run.SOCKET_PATH_MAX):
+            with self.assertRaises(ValueError):
+                args(monitor_socket=path)
+
+
 class ExecLog(unittest.TestCase):
     def test_options(self):
         built = args(exec_log="t.log", one_insn=True, dfilter="0x100000+0x10")
@@ -86,7 +103,8 @@ class TestMode(unittest.TestCase):
         self.assertIn("-no-reboot", built)  # a triple fault exits with status 0
 
     def test_debug_options_refused(self):
-        for options in ({"gdb": True}, {"trace": True}, {"serial_file": "s.txt"}, {"gdb_socket": "/t/g"}):
+        for options in ({"gdb": True}, {"trace": True}, {"serial_file": "s.txt"}, {"gdb_socket": "/t/g"},
+                        {"monitor_socket": "/t/m"}):
             with self.assertRaises(ValueError):
                 run.qemu_args("k", **{"gdb": False, "trace": False, "headless": True, **options}, test=True)
 
@@ -156,6 +174,11 @@ class DebuggingATestKernel(unittest.TestCase):
         _, run_test, execvp = self.run_main("--headless", "--gdb-socket", "/tmp/x/gdb.sock")
         self.assertFalse(run_test.called)
         self.assertIn("unix:/tmp/x/gdb.sock,server=on,wait=off", execvp.call_args.args[1])
+
+    def test_monitor_socket_boots_it_as_usual(self):
+        _, run_test, execvp = self.run_main("--headless", "--monitor-socket", "/tmp/x/mon.sock")
+        self.assertFalse(run_test.called)
+        self.assertIn("unix:/tmp/x/mon.sock,server=on,wait=off", execvp.call_args.args[1])
 
     def test_test_option_with_a_debug_option_is_an_error(self):
         code, run_test, execvp = self.run_main("--test", "--gdb")

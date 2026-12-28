@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Unit tests for qemu_session.py's gdb stop-reason detection.
+"""Unit tests for qemu_session.py's gdb stop-reason detection and the monitor's answers.
 
     tools/test_qemu_session.py
 
@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from qemu_session import GdbResult, SessionError, parse_examine  # noqa: E402
+from qemu_session import GdbResult, SessionError, monitor_answer, parse_examine  # noqa: E402
 
 BREAKPOINT = """\
 0x0000fff0 in ?? ()
@@ -66,6 +66,16 @@ class StopReason(unittest.TestCase):
     def test_breakpoint_then_triple_fault_counts_as_breakpoint(self) -> None:
         # The breakpoint was reached; whatever happens after it is up to the test's own checks.
         self.assertEqual(GdbResult(TRIPLE_FAULT).stop_reason(), "breakpoint")
+
+
+class MonitorAnswer(unittest.TestCase):
+    def test_answer_after_the_echo(self):
+        received = (b"x\x1b[K\x1b[Dxp /2hx 0xb8000\x1b[K\r\n"
+                    b"00000000000b8000: 0x0748 0x0765\r\n(qemu) ")
+        self.assertEqual(monitor_answer(received), "00000000000b8000: 0x0748 0x0765\n")
+
+    def test_no_answer(self):
+        self.assertEqual(monitor_answer(b"sendkey a\x1b[K\r\n(qemu) "), "")
 
 
 class Examine(unittest.TestCase):

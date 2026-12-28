@@ -18,6 +18,10 @@ use crate::sync::SpinLock;
 
 pub const WIDTH: usize = 80;
 pub const HEIGHT: usize = 25;
+/// Rows 0–23 hold the scrolling text; row 24 is a status row that scrolling leaves alone (step 7:
+/// the uptime).
+pub const TEXT_ROWS: usize = HEIGHT - 1;
+pub const STATUS_ROW: usize = HEIGHT - 1;
 /// Physical address of the text buffer. Identity-mapped until step 9 moves it to 0xC00B8000.
 const BUFFER: usize = 0xB8000;
 
@@ -123,6 +127,13 @@ impl Writer {
         match byte {
             b'\n' => self.new_line(),
             b'\r' => self.column = 0,
+            0x08 => {
+                // Backspace: one cell back on this row, blanked.
+                if self.column > 0 {
+                    self.column -= 1;
+                    self.write_cell(self.row, self.column, Self::cell(b' ', self.attribute));
+                }
+            }
             byte => {
                 if self.column == WIDTH {
                     self.new_line();
@@ -137,18 +148,26 @@ impl Writer {
 
     fn new_line(&mut self) {
         self.column = 0;
-        if self.row + 1 < HEIGHT {
+        if self.row + 1 < TEXT_ROWS {
             self.row += 1;
             return;
         }
-        // On the last row: move every row up by one and blank the bottom row.
-        for row in 1..HEIGHT {
+        // On the last text row: move the text rows up by one and blank the last; the status row
+        // stays.
+        for row in 1..TEXT_ROWS {
             for column in 0..WIDTH {
                 let value = self.read_cell(row, column);
                 self.write_cell(row - 1, column, value);
             }
         }
-        self.clear_row(HEIGHT - 1);
+        self.clear_row(TEXT_ROWS - 1);
+    }
+
+    /// Write `text` at a fixed place, without moving the cursor (the status row).
+    pub fn write_at(&mut self, row: usize, column: usize, text: &[u8], attribute: Attribute) {
+        for (offset, &byte) in text.iter().enumerate().take(WIDTH.saturating_sub(column)) {
+            self.write_cell(row, column + offset, Self::cell(byte, attribute));
+        }
     }
 }
 
@@ -171,6 +190,37 @@ pub static WRITER: SpinLock<Writer> =
 
 pub fn init() {
     WRITER.lock().clear();
+}
+
+pub const STATUS_ATTRIBUTE: Attribute = Attribute::new(Color::Black, Color::LightGray);
+
+/// Show `args` right-aligned on the status row, over whatever was there.
+pub fn status(args: fmt::Arguments) {
+    let mut line = Line { bytes: [b' '; WIDTH], length: 0 };
+    let _ = fmt::Write::write_fmt(&mut line, args);
+    let start = WIDTH - line.length;
+    let mut writer = WRITER.lock();
+    writer.write_at(STATUS_ROW, 0, &[b' '; WIDTH][..start], DEFAULT_ATTRIBUTE);
+    writer.write_at(STATUS_ROW, start, &line.bytes[..line.length], STATUS_ATTRIBUTE);
+}
+
+/// One screen line of formatted text, without a heap.
+struct Line {
+    bytes: [u8; WIDTH],
+    length: usize,
+}
+
+impl fmt::Write for Line {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        for &byte in text.as_bytes() {
+            if self.length == WIDTH {
+                return Err(fmt::Error);
+            }
+            self.bytes[self.length] = byte;
+            self.length += 1;
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -210,14 +260,30 @@ mod tests {
     fn scrolls_past_the_last_row() {
         let mut cells = [0; WIDTH * HEIGHT];
         let mut screen = writer(&mut cells);
-        for row in 0..HEIGHT {
+        screen.write_at(STATUS_ROW, 0, b"status", DEFAULT_ATTRIBUTE);
+        for row in 0..TEXT_ROWS {
             screen.write_byte(b'a' + row as u8);
             screen.write_byte(b'\n');
         }
-        // 25 lines and a newline after the last: the first line has scrolled off.
+        // 24 lines and a newline after the last: the first line has scrolled off; the status row
+        // has not moved.
         assert_eq!(char_at(&cells, 0, 0), b'b');
-        assert_eq!(char_at(&cells, HEIGHT - 2, 0), b'a' + HEIGHT as u8 - 1);
-        assert_eq!(char_at(&cells, HEIGHT - 1, 0), b' ');
+        assert_eq!(char_at(&cells, TEXT_ROWS - 2, 0), b'a' + TEXT_ROWS as u8 - 1);
+        assert_eq!(char_at(&cells, TEXT_ROWS - 1, 0), b' ');
+        assert_eq!(char_at(&cells, STATUS_ROW, 0), b's');
+    }
+
+    #[test_case]
+    fn backspace_blanks_the_cell_before() {
+        let mut cells = [0; WIDTH * HEIGHT];
+        let mut screen = writer(&mut cells);
+        for &byte in b"ab\x08c" {
+            screen.write_byte(byte);
+        }
+        assert_eq!((char_at(&cells, 0, 0), char_at(&cells, 0, 1)), (b'a', b'c'));
+        screen.write_byte(b'\n');
+        screen.write_byte(0x08); // at the start of a row: nothing
+        assert_eq!(char_at(&cells, 0, 1), b'c');
     }
 
     #[test_case]

@@ -10,6 +10,7 @@ The session:
   * starts QEMU paused via run.py (--headless --gdb), COM1 written to a temporary file, so a lot of
     serial output can never block QEMU on a full pipe
   * always stops QEMU: on normal exit, on an exception, and on SIGTERM
+  * with monitor_socket=True, also has the QEMU monitor (HMP) on a Unix socket: `monitor("sendkey a")`
 """
 
 import re
@@ -28,6 +29,8 @@ DEFAULT_KERNEL = ROOT / "target/i486-os/debug/kernel"
 GDB_PORT = 1234
 GDB_TIMEOUT = 30
 START_TIMEOUT = 10
+MONITOR_TIMEOUT = 10
+MONITOR_PROMPT = b"(qemu) "
 
 
 class SessionError(Exception):
@@ -78,6 +81,14 @@ def parse_examine(output: str, unit: int) -> dict[int, int]:
     return memory
 
 
+def monitor_answer(received: bytes) -> str:
+    """The monitor's answer to one command: what follows the echo of the typed line (redrawn per
+    key with terminal escapes, ended by the first "\\r\\n") up to the next prompt."""
+    text = received.removesuffix(MONITOR_PROMPT).decode(errors="replace")
+    _echo, _, answer = text.partition("\r\n")
+    return answer.replace("\r\n", "\n")
+
+
 def port_open(port: int) -> bool:
     try:
         with socket.create_connection(("127.0.0.1", port), timeout=0.2):
@@ -101,11 +112,12 @@ def kernel_path(argv: list[str]) -> Path:
 
 class QemuSession:
     def __init__(self, kernel: Path, run_args: list[str] = (), gdb_socket: bool = False,
-                 handle_sigterm: bool = True):
+                 handle_sigterm: bool = True, monitor_socket: bool = False):
         """`run_args`: extra run.py options, e.g. ["--exec-log", path, "--one-insn"].
 
         gdb_socket: the gdb stub on a Unix socket (`socket_path`) in the session's mode-700
         temporary directory, not on TCP port 1234; for an RSP client, so no gdb is needed.
+        monitor_socket: the QEMU monitor on a Unix socket in the same directory, for `monitor()`.
         handle_sigterm: turn SIGTERM into SystemExit while the session is open. Only possible on
         the main thread; a server that starts sessions from request threads handles it itself."""
         self.kernel = kernel
@@ -113,6 +125,9 @@ class QemuSession:
         self.gdb_socket = gdb_socket
         self.handle_sigterm = handle_sigterm
         self.socket_path: Path | None = None
+        self.monitor_socket = monitor_socket
+        self.monitor_path: Path | None = None
+        self._monitor: socket.socket | None = None
         self.qemu: subprocess.Popen | None = None
         self._serial_dir: tempfile.TemporaryDirectory | None = None
         self.serial_file: Path | None = None
@@ -138,6 +153,9 @@ class QemuSession:
                 stub = ["--gdb-socket", str(self.socket_path)]
             else:
                 stub = ["--gdb"]
+            if self.monitor_socket:
+                self.monitor_path = Path(self._serial_dir.name) / "mon.sock"
+                stub += ["--monitor-socket", str(self.monitor_path)]
             # run.py execs QEMU, so this Popen is the QEMU process itself.
             self.qemu = subprocess.Popen(
                 [str(ROOT / "run.py"), str(self.kernel), "--headless", *stub,
@@ -175,12 +193,37 @@ class QemuSession:
             except OSError:
                 return False
 
-    def run_gdb(self, commands: list[str], timeout: float = GDB_TIMEOUT) -> GdbResult:
-        """Run gdb in batch mode against the stub; `kill` is appended to end the session."""
+    def monitor(self, command: str, timeout: float = MONITOR_TIMEOUT) -> str:
+        """Send one HMP command (e.g. "sendkey a", "xp /80hx 0xb8f00") and return its answer."""
+        if not self.monitor_socket:
+            raise SessionError("this session has no monitor socket")
+        if self._monitor is None:
+            self._monitor = socket.socket(socket.AF_UNIX)
+            self._monitor.settimeout(timeout)
+            self._monitor.connect(str(self.monitor_path))
+            self._read_to_prompt()  # the banner
+        self._monitor.sendall(command.encode() + b"\n")
+        return monitor_answer(self._read_to_prompt())
+
+    def _read_to_prompt(self) -> bytes:
+        received = b""
+        try:
+            while not received.endswith(MONITOR_PROMPT):
+                chunk = self._monitor.recv(4096)
+                if not chunk:
+                    raise SessionError("the QEMU monitor closed its socket")
+                received += chunk
+        except TimeoutError as error:
+            raise SessionError(f"no monitor prompt; received {received[-200:]!r}") from error
+        return received
+
+    def run_gdb(self, commands: list[str], timeout: float = GDB_TIMEOUT, end: str = "kill") -> GdbResult:
+        """Run gdb in batch mode against the stub; `end` is appended to end the session: `kill`
+        stops QEMU, `detach` lets it run on (for the monitor)."""
         if self.gdb_socket:
             raise SessionError("run_gdb needs the TCP stub; this session has a gdb socket")
         script = ["set confirm off", "set pagination off", f"target remote 127.0.0.1:{GDB_PORT}",
-                  *commands, "kill"]
+                  *commands, end]
         args = ["gdb", "-batch", "-nx", str(self.kernel)]
         for command in script:
             args += ["-ex", command]
@@ -200,6 +243,9 @@ class QemuSession:
             return ""
 
     def __exit__(self, *exc) -> None:
+        if self._monitor is not None:
+            self._monitor.close()
+            self._monitor = None
         if self.qemu is not None and self.qemu.poll() is None:
             self.qemu.terminate()
             try:

@@ -1,6 +1,7 @@
-//! CPU exceptions (step 6): the entry stubs, the frame, and the Rust handler.
+//! Interrupt entry: the stubs, the frame, and the Rust dispatcher. CPU exceptions (vectors 0–31,
+//! step 6) are handled here; hardware interrupts (32–47, step 7) go on to `irq::handle`.
 //!
-//! On an exception the CPU pushes EFLAGS, CS and EIP, and for some vectors an error code, then
+//! On an exception or interrupt the CPU pushes EFLAGS, CS and EIP, and for some vectors an error code, then
 //! jumps to the gate's handler. One small assembly stub per vector makes the stack look the same
 //! for all of them (it pushes a 0 where the CPU pushed no error code, then the vector number), and
 //! jumps to a common stub. That one saves the registers, loads the kernel data segments, and calls
@@ -22,7 +23,7 @@ use core::arch::{asm, global_asm};
 use core::fmt;
 use core::sync::atomic::{AtomicU32, Ordering};
 
-use crate::{console, serial_println};
+use crate::console;
 
 #[cfg(test)]
 pub const DIVIDE_ERROR: u8 = 0;
@@ -66,40 +67,51 @@ macro_rules! stubs {
         global_asm!(
             ".section .text.exception_stubs, \"ax\"",
             $(
-                concat!(".global exception_stub_", $vector),
-                concat!(".type exception_stub_", $vector, ", @function"),
-                concat!("exception_stub_", $vector, ":"),
+                concat!(".global interrupt_stub_", $vector),
+                concat!(".type interrupt_stub_", $vector, ", @function"),
+                concat!("interrupt_stub_", $vector, ":"),
                 $push_zero,
                 concat!("    push ", $vector),
-                "    jmp exception_common",
-                concat!(".size exception_stub_", $vector, ", . - exception_stub_", $vector),
+                "    jmp interrupt_common",
+                concat!(".size interrupt_stub_", $vector, ", . - interrupt_stub_", $vector),
             )*
             // The addresses of the stubs, in vector order, for the IDT.
             ".section .rodata.exception_stubs, \"a\"",
             ".balign 4",
-            ".global exception_stub_table",
-            "exception_stub_table:",
-            $( concat!("    .long exception_stub_", $vector), )*
+            ".global interrupt_stub_table",
+            "interrupt_stub_table:",
+            $( concat!("    .long interrupt_stub_", $vector), )*
         );
     };
 }
 
 stubs!(
+    // Exceptions.
     0 "    push 0", 1 "    push 0", 2 "    push 0", 3 "    push 0", 4 "    push 0", 5 "    push 0",
     6 "    push 0", 7 "    push 0", 8 "", 9 "    push 0", 10 "", 11 "", 12 "", 13 "", 14 "",
     15 "    push 0", 16 "    push 0", 17 "", 18 "    push 0", 19 "    push 0", 20 "    push 0",
     21 "    push 0", 22 "    push 0", 23 "    push 0", 24 "    push 0", 25 "    push 0",
     26 "    push 0", 27 "    push 0", 28 "    push 0", 29 "    push 0", 30 "    push 0",
     31 "    push 0",
+    // Hardware interrupts IRQ0–15 (step 7): the CPU pushes no error code.
+    32 "    push 0", 33 "    push 0", 34 "    push 0", 35 "    push 0", 36 "    push 0",
+    37 "    push 0", 38 "    push 0", 39 "    push 0", 40 "    push 0", 41 "    push 0",
+    42 "    push 0", 43 "    push 0", 44 "    push 0", 45 "    push 0", 46 "    push 0",
+    47 "    push 0",
 );
+
+/// Stubs for vectors 0–47: the exceptions and the 16 hardware interrupts.
+pub const STUBS: usize = 48;
+/// The first hardware interrupt vector: the PIC delivers IRQ n as vector 32 + n.
+pub const IRQ_BASE: u32 = 32;
 
 // In AT&T syntax (`options(att_syntax)`): LLVM's Intel syntax turns `push ds` into the 16-bit
 // `pushw`, which would shift the whole frame by 4 bytes; AT&T can say `pushl`.
 global_asm!(
-    ".section .text.exception_common, \"ax\"",
-    ".global exception_common",
-    ".type exception_common, @function",
-    "exception_common:",
+    ".section .text.interrupt_common, \"ax\"",
+    ".global interrupt_common",
+    ".type interrupt_common, @function",
+    "interrupt_common:",
     "    pusha",
     "    pushl %ds",
     "    pushl %es",
@@ -115,20 +127,20 @@ global_asm!(
     "    popa",
     "    addl $8, %esp",         // drop the vector and the error code
     "    iret",
-    ".size exception_common, . - exception_common",
+    ".size interrupt_common, . - interrupt_common",
     data = const crate::gdt::KERNEL_DATA,
-    handler = sym exception_handler,
+    handler = sym interrupt_handler,
     options(att_syntax),
 );
 
 unsafe extern "C" {
-    static exception_stub_table: [u32; 32];
+    static interrupt_stub_table: [u32; STUBS];
 }
 
 /// The address of each vector's stub, for the IDT.
-pub fn stubs() -> [u32; 32] {
-    // SAFETY: a table of 32 addresses in .rodata, written by the assembler.
-    unsafe { exception_stub_table }
+pub fn stubs() -> [u32; STUBS] {
+    // SAFETY: a table of STUBS addresses in .rodata, written by the assembler.
+    unsafe { interrupt_stub_table }
 }
 
 /// The stack as the stubs leave it (see the module docs). `push ds` and `push es` store 16 bits;
@@ -236,8 +248,14 @@ static DEPTH: AtomicU32 = AtomicU32::new(0);
 /// `int3` executions so far.
 pub static BREAKPOINTS: AtomicU32 = AtomicU32::new(0);
 
-/// Called by `exception_common` for every exception except the double fault.
-extern "C" fn exception_handler(frame: &mut Frame) {
+/// Called by `interrupt_common` for every vector except the double fault.
+extern "C" fn interrupt_handler(frame: &mut Frame) {
+    // Hardware interrupts first: they are not exceptions, and must not count as a nested one (a
+    // fault inside an IRQ handler then still gets the full report).
+    if frame.vector >= IRQ_BASE {
+        crate::irq::handle(frame.vector - IRQ_BASE);
+        return;
+    }
     if DEPTH.fetch_add(1, Ordering::Relaxed) > 0 {
         console::panic_print(format_args!("\n{}\n", NestedReport { vector: frame.vector, eip: frame.eip }));
         crate::halt_forever();
@@ -252,8 +270,11 @@ extern "C" fn exception_handler(frame: &mut Frame) {
     match frame.vector as u8 {
         BREAKPOINT => {
             // EIP is already past the 1-byte `int3`: returning goes on with the next instruction.
+            // No waiting for the COM1 lock: the `int3` may sit inside a print that holds it.
             BREAKPOINTS.fetch_add(1, Ordering::Relaxed);
-            serial_println!("breakpoint at {:#010x}", frame.eip - 1);
+            if let Some(mut port) = crate::serial::COM1_PORT.try_lock() {
+                let _ = fmt::Write::write_fmt(&mut *port, format_args!("breakpoint at {:#010x}\n", frame.eip - 1));
+            }
         }
         PAGE_FAULT => {
             let address: u32;
