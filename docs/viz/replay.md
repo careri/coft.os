@@ -14,7 +14,7 @@ xdg-open target/viz/boot.html
 
 | Part | Content |
 |------|---------|
-| Summary | Kernel instructions to `halt_forever`, the collapsed count, QEMU version; the stop reason and call-stack warnings if there are any |
+| Summary | Kernel instructions to `boot_done`, the collapsed count, QEMU version; the stop reason and call-stack warnings if there are any |
 | Firmware | With `--firmware`: translation blocks per region (reset vector, SeaBIOS, VGA BIOS, Multiboot loader, relocated SeaBIOS, kernel), log-scale bars |
 | Call timeline | Canvas flame chart. x: the collapsed instruction sequence; y: call depth. Our functions are coloured, library functions grey, the calls on the current stack highlighted. A call too narrow to draw leaves a 1 px grey mark in its pixel column. A loop is a thin strip at the top of the row below its function, labelled `×N` when there is room. Interrupt handlers are drawn like calls, one level below the interrupted function |
 | Position | Index in the collapsed sequence, the real instruction number (loops expanded), PC, function and offset |

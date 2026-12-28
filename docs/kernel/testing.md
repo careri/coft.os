@@ -8,12 +8,12 @@ no OS underneath to run a normal test binary on, and Rust's normal test harness 
 ```
 
 ```text
-running 30 tests
-kernel::exceptions::tests::breakpoint_is_logged_and_goes_on ... breakpoint at 0x001076f3
+running 48 tests
+kernel::interrupts::tests::breakpoint_is_logged_and_goes_on ... breakpoint at 0x001076f3
 ok
 ...
 kernel::vga::tests::writes_character_and_colour ... ok
-test result: ok. 30 passed
+test result: ok. 48 passed
 run.py: all kernel tests passed
 ```
 
@@ -73,7 +73,7 @@ mod tests {
 |------|-----|
 | No heap: no `String`, `Vec` or `format!` | The kernel has no allocator yet (step 10). `rtc.rs`'s tests format into a fixed `[u8; 32]` |
 | Test hardware code on a stand-in when you can | `vga.rs`'s tests give a `Writer` an ordinary array instead of the screen at 0xB8000 |
-| Test a CPU exception with `exceptions::expected::expect(vector, length)` | The handler counts it and resumes `length` bytes after the faulting instruction, instead of panicking ([exceptions.md](exceptions.md#testing-exceptions)) |
+| Test a CPU exception with `interrupts::expected::expect(vector, length)` | The handler counts it and resumes `length` bytes after the faulting instruction, instead of panicking ([interrupts.md](interrupts.md#testing-exceptions)) |
 | Keep stack use small | All tests share the 16 KiB boot stack; a `[u16; 2000]` array (one screen) is fine |
 | A type in `assert_eq!` needs `Debug` | The panic message prints both sides |
 

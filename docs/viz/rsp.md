@@ -59,6 +59,6 @@ chunks, breakpoints, step, continue + interrupt, a timeout that leaves the targe
 output in several packets, a closed connection, a step that never ends, a request while another
 thread waits, a stop reply in place of an ack, refused monitor commands. `tools/test_run.py` covers `run.py --gdb-socket`.
 
-Checked against QEMU 10.2.1 and the debug kernel: at reset `eip=0xfff0 cs=0xf000 eflags=0x2`; one
+Checked against QEMU 10.2.1 and the debug kernel of step 6: at reset `eip=0xfff0 cs=0xf000 eflags=0x2`; one
 step gives `eip=0xe05b`; a breakpoint at `_start` stops there; `info registers` through `qRcmd`;
 paused in `halt_forever` with `HLT=1`; the first VGA row reads "Hello from kmain".

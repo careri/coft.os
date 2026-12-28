@@ -80,4 +80,4 @@ kernel's read-only data does.
 
 `cargo test` ([testing.md](testing.md)): the task register is 0x28 (`str`); both descriptors point at
 their TSS with limit 103, the main one busy, the other available; the #DF task's entry, stack and
-selectors; no I/O bitmap; and the double fault itself, twice ([exceptions.md](exceptions.md#testing-exceptions)).
+selectors; no I/O bitmap; and the double fault itself, twice ([interrupts.md](interrupts.md#testing-exceptions)).

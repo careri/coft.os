@@ -28,7 +28,7 @@ within the function, and keeps the delta at each instruction.
 | `pushf`, `popf`; `pushad`, `popad` | ±4; ±32 |
 | `sub esp, N` / `add esp, N` | +N / −N; N of 0x80000000 and up is negative (objdump prints `add esp,-128` as `add esp,0xffffff80`) |
 | `mov ebp, esp`, then `mov esp, ebp` or `leave` | back to the delta at `mov ebp, esp` (`leave` also pops EBP) |
-| `call` | 0, or −N when the callee ends with `ret N`: i386 functions that return a struct pop their hidden result pointer (44 such `ret 4` in the kernel). A callee with no `ret` and no `jmp` out of itself (panics, `halt_forever`: 29 in the kernel) does not return: the path ends |
+| `call` | 0, or −N when the callee ends with `ret N`: i386 functions that return a struct pop their hidden result pointer (76 functions end with `ret 4` in the step 7 kernel). A callee with no `ret` and no `jmp` out of itself (panics, `halt_forever`, `idle`: 36 in the step 7 kernel) does not return: the path ends |
 | `ret`, `jmp` out of the function (a tail call), `ud2`, `int3` | The path ends |
 | `jmp eax`, `jmp [table]` | A jump table: code no path reaches gets the delta at that `jmp`, if all such jumps in the function agree |
 | Any other write to ESP (`mov esp, …`, `and esp, …`, `lea esp, …`, `xchg`, `pop esp`, `enter`) | Unknown |

@@ -105,7 +105,7 @@ kernel command line (step 7b).
 
 | Check | Where |
 |-------|-------|
-| CS = 0x08; DS, ES, FS, GS, SS = 0x10 | Kernel test, and [`test_boot.py`](../toolchain/test-boot.md) at `halt_forever` |
+| CS = 0x08; DS, ES, FS, GS, SS = 0x10 | Kernel test, and [`test_boot.py`](../toolchain/test-boot.md) at `boot_done` |
 | GDTR base = `&GDT`, limit 55 | Kernel test (`sgdt`), and `test_boot.py` through QEMU's `info registers` |
 | The four descriptors pack to 0x00CF9B000000FFFF, 0x00CF93000000FFFF, 0x00CFFB000000FFFF, 0x00CFF3000000FFFF | Kernel test |
 | `descriptor` splits base and limit into the right bits | Kernel test with an uneven base and limit |

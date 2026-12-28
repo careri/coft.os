@@ -61,7 +61,7 @@ connection, so an unread body is never read as the next request.
 | Run | paused | `c`; a waiter thread waits for the stop reply and then reads the state. Every second while running it also checks for a halted CPU (below) |
 | Pause | running, animating | Running: the byte `0x03`; the waiter publishes the paused state. Animating: the thread stops; the state is the last step's |
 | Step | paused | `s`. If no stop reply comes within 2 s (a `hlt` with interrupts off never ends), the state becomes running and Pause stops it |
-| Step over | paused | On a `call` (from the instruction map: the `elfinfo.py` facts, shared with the page and redone only when the kernel file changes): a temporary breakpoint at the next instruction, then as Run. Anything else, outside the kernel, or no map: Step. A call that never returns (`halt_forever`) stays running; Pause stops it. In a recursive function the breakpoint can be hit by a deeper call first |
+| Step over | paused | On a `call` (from the instruction map: the `elfinfo.py` facts, shared with the page and redone only when the kernel file changes): a temporary breakpoint at the next instruction, then as Run. Anything else, outside the kernel, or no map: Step. A call that never returns (`idle`, `halt_forever`) stays running; Pause stops it. In a recursive function the breakpoint can be hit by a deeper call first |
 | Step out | paused | Reads the return address at SS:ESP + *delta*, where *delta* is how far ESP has moved since the function's entry, from its code ([stackdelta.md](stackdelta.md)); it must be right after a `call` in the kernel. Then a temporary breakpoint there, and as Run. In a recursive function a deeper call can reach the breakpoint first: a stop there with ESP at or below the slot steps once (QEMU does not move on `c` with a breakpoint at the PC) and continues, until the frame has returned (ESP above the slot). If the return address is the PC (the row after a recursive call), it steps once first. 409 with the reason outside a kernel function, when *delta* is unknown, or when the value is not a return address (`_start`, called by the bootloader) |
 | Run to | paused | A temporary breakpoint at `address`, then as Run. If the PC is already there, it steps until the PC moves (at most 256 steps, for a `rep` row), so it runs to the next time that address runs. A `rep` row still on the PC after that: a temporary breakpoint on the row after it (note "first past the rep row"), then on to `address` (plain note). 409 if it is not a number from 0 to 0xFFFFFFFF, or if it is inside the kernel but not the start of an instruction (that breakpoint would never be hit) |
 | Animate | paused, animating | Status `animating`; a thread does Step + read the state `rate` times a second, publishing each step, until Pause, Reset or Stop. While animating, a new `rate` applies at once. It pauses by itself with a note when a step stops for another signal, the CPU is halted with interrupts off, or the next row is a `hlt` with interrupts off (that step would never end, and Pause would wait for it). On a `hlt` row with interrupts on, or with the CPU already halted with interrupts on (after a Pause in an idle `hlt`, the PC is on the row after it), it continues instead (status running): QEMU masks interrupts during a single step, so that step would not end either. Halted with interrupts off pauses it; a step that does not end turns into running, as Step. 409 if `rate` is not a number from 1 to 50 |
@@ -71,8 +71,9 @@ connection, so an unread body is never read as the next request.
 Halt check: while `running`, every 1 s the waiter pauses the target (`0x03`), reads `info registers`
 and continues unless `HLT=1` with interrupts off (EFLAGS IF = 0); a `hlt` with interrupts on is
 idling until the next interrupt, so it continues. Then it stays paused with the note "halted in FUNCTION" (or
-"halted at ADDRESS" outside a kernel function); Run from `_start` thus ends paused in
-`kernel::halt_forever` without a Pause. The guest sees only lost time. If Pause comes during a
+"halted at ADDRESS" outside a kernel function); Before step 7, Run from `_start` thus ended paused in
+`kernel::halt_forever` without a Pause; now the kernel idles with interrupts on and Run keeps
+running until Pause (a panic still ends halted in `halt_forever`). The guest sees only lost time. If Pause comes during a
 check, no second `0x03` is sent and the check does not continue; if a temporary breakpoint is
 reached at the same moment, or the stop reply is not the check's `SIGINT` (`SIGQUIT` after a triple
 fault), it is a normal stop. A step that does not end on a `hlt` is found the
@@ -137,7 +138,8 @@ an unknown depth, outside the kernel); Animate (steps until Pause, the rate and 
 server on a free port (token, token URL, a non-ASCII token, no-token mode, other Host, form POST, refused POST closes the
 connection, bad JSON, other Origin, 409, 503, SSE, `run_to` with its address, `animate` with its rate).
 
-Checked with QEMU 10.2.1 and the debug kernel: Start gives PC 0xFFFFFFF0; two steps give 0xFE05B
+Checked with QEMU 10.2.1 and the debug kernel of step 6 (it ended in `halt_forever` with
+interrupts off; since step 7 a Run is ended by Pause instead): Start gives PC 0xFFFFFFF0; two steps give 0xFE05B
 and 0xFE062 (BIOS, real mode); Run then Pause stops in `halt_forever` with HLT=1, the VGA reads
 "Hello from kmain"; a step there turns into running, Pause stops it; Reset and Stop leave no QEMU. Run to 0x1019BD
 stops at `_start`; Run to `kmain`, three steps, then Step over `call kernel::serial::init` stops at

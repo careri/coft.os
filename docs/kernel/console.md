@@ -49,10 +49,27 @@ not started by a Multiboot loader: EAX = 0x00000000, expected 0x2badb002
 | Line | Where |
 |------|-------|
 | `GDT loaded: CS=0x08 DS=0x10` (from [gdt.md](gdt.md)) | COM1, before everything else |
-| `IDT loaded: exceptions 0-31, TSS 0x28, double-fault task 0x30` (from [exceptions.md](exceptions.md)) | COM1 |
+| `IDT loaded: exceptions 0-31, IRQs 32-47, TSS 0x28, double-fault task 0x30` (from [interrupts.md](interrupts.md)) | COM1 |
 | `Hello from kmain` | screen row 0 and COM1 |
 | `Multiboot info at 0x00009500` | screen row 1 and COM1 |
 | `Time (RTC, UTC): 2026-12-27 11:54:43` (from [rtc.md](rtc.md); `Time: RTC not ready` if the clock does not answer) | screen row 2 and COM1 |
 | `(this line goes to COM1 only)` | COM1 |
+| `interrupts on: PIT 100 Hz, keyboard` (after `boot_done`, [interrupts.md](interrupts.md#turning-interrupts-on-the-idle-loop)) | COM1 |
+| ` uptime 12 s ` (once a second, [pit.md](pit.md)) | screen row 24, the status row, right-aligned, black on light grey |
 
-[`tools/test_output.py`](../toolchain/test-output.md) checks exactly this.
+[`tools/test_output.py`](../toolchain/test-output.md) checks the lines up to `boot_done`;
+[`tools/test_keyboard.py`](../toolchain/test-keyboard.md) the uptime and the echo.
+
+## Typed keys: `console::echo`
+
+The idle loop hands each decoded key ([keyboard.md](keyboard.md)) to `echo`, which writes it to
+both outputs:
+
+| Key | Screen | COM1 |
+|-----|--------|------|
+| A character | the character | the character |
+| Enter | new line | `\n` |
+| Backspace | 0x08: the cursor moves back one cell and blanks it (not past the start of the row) | `\x08 \x08`: back, overwrite with a space, back (what a terminal expects) |
+| Tab | a space (the screen has no tab stops) | a space |
+| Ctrl + letter | `^C`, `^D`, ... | the same |
+| Escape, arrows | nothing | nothing |

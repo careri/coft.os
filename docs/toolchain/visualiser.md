@@ -65,8 +65,11 @@ instructions run before `_start`. To get to the kernel, press **Run to `_start`*
 | Animate | Step at the slider's rate, from 1 to 50 steps a second, until Pause |
 | Reset, Stop | A new QEMU, paused at the reset vector; stop QEMU |
 
-When the CPU halts with interrupts off (`halt_forever`), the server notices within a second and
-pauses with "halted in kernel::halt_forever". The full table, including which button works in which
+When the CPU halts with interrupts off (`halt_forever`, after a panic), the server notices within
+a second and pauses with "halted in kernel::halt_forever". A `hlt` with interrupts on is idling, not
+halted: since step 7 a booted kernel sits in its idle loop that way ([interrupts.md](../kernel/interrupts.md#turning-interrupts-on-the-idle-loop)),
+so Run keeps running until Pause. A single step never delivers an interrupt (QEMU masks them while
+stepping). The full table, including which button works in which
 state, is in [server.md](../viz/server.md#the-page).
 
 Ctrl+C stops the server and its QEMU. Only `kill -9` leaves QEMU running.

@@ -17,6 +17,7 @@ loaded.
 | `./run.py <kernel> --headless` | No window; serial and the QEMU monitor share this terminal |
 | `./run.py <kernel> --gdb` | Start paused and wait for gdb on 127.0.0.1:1234 |
 | `./run.py <kernel> --gdb-socket <path>` | The same, on a Unix socket; the visualiser's [rsp.py](../viz/rsp.md) uses this |
+| `./run.py <kernel> --monitor-socket <path>` | The QEMU monitor on a Unix socket, for a script: [`test_keyboard.py`](test-keyboard.md) types keys with `sendkey` and reads the screen with `xp`. The machine is not paused |
 | `./run.py <kernel> --trace` | Log every interrupt and CPU reset to stderr |
 | `./run.py <kernel> --serial-file <path>` | COM1 to a file instead of the terminal (the tests use this) |
 | `./run.py <kernel-HASH>`, `./run.py <kernel> --test [--timeout S]` | [Test mode](#test-mode): pass or fail |
@@ -44,8 +45,8 @@ name. The kernel runs its tests and reports through `isa-debug-exit` (see
 
 Each case prints one `run.py:` line to stderr saying which it was.
 
-**Debugging a test kernel:** a debug option (`--gdb`, `--gdb-socket`, `--trace`, `--exec-log`,
-`--serial-file`) turns the automatic test mode off. The test build then boots as usual, the tests
+**Debugging a test kernel:** a debug option (`--gdb`, `--gdb-socket`, `--monitor-socket`,
+`--trace`, `--exec-log`, `--serial-file`) turns the automatic test mode off. The test build then boots as usual, the tests
 run, and QEMU exits with 33 or 35 as its own status. So `cargo test -- --gdb` waits for gdb, and the
 visualiser's `server.py target/.../kernel-HASH` can drive it. `--test` together with a debug option
 is an error.
@@ -66,6 +67,7 @@ is an error.
 | `-display none -serial mon:stdio` | (`--headless`) no window; COM1 and the monitor share this terminal |
 | `-gdb tcp:127.0.0.1:1234 -S` | (`--gdb`) gdb stub on port 1234, CPU paused at start. Not `-s`: that listens on every network interface, so another machine on the network could control the emulator |
 | `-gdb unix:<path>,server=on,wait=off -S` | (`--gdb-socket`) gdb stub on a Unix socket, CPU paused. In a mode-700 directory only its owner can connect, and it never clashes with port 1234. Refused together with `--gdb`, for a path with `,` (QEMU's option separator), and for a path over 107 bytes (the Unix socket limit). QEMU makes the socket mode 755: the caller makes the directory |
+| `-monitor unix:<path>,server=on,wait=off` | (`--monitor-socket`) the monitor's text commands (HMP) on a Unix socket. Same rules as the gdb socket: a mode-700 directory of the caller's, no `,`, at most 107 bytes. Combines with either gdb stub |
 | `-d int,cpu_reset` | (`--trace`) log interrupts and resets, the first thing to check after a triple fault |
 | `-d exec,nochain -D <path>` | (`--exec-log`) one line per executed translation block, with its linear address; `nochain` so chained blocks are logged too. QEMU has one log, so this and `--trace` exclude each other |
 | `-accel tcg,one-insn-per-tb=on` | (`--one-insn`) one instruction per block, so the exec log has a line per instruction. Several times slower |
@@ -92,8 +94,8 @@ In gdb: `break kernel::kmain`, `continue`, `stepi`, `info registers`, `x/8i $eip
 
 ## Unit tests
 
-[`tools/test_run.py`](../../tools/test_run.py) (19 tests, no QEMU): the gdb stub options and their
-refusals, the exec log options, and test mode: which file names count as a test build, the QEMU
+[`tools/test_run.py`](../../tools/test_run.py) (23 tests, no QEMU): the gdb stub and monitor
+socket options and their refusals, the exec log options, and test mode: which file names count as a test build, the QEMU
 options, the refused debug options, the status → pass/fail mapping, and `run_test` on a stand-in
 command that exits 33 or 35 or sleeps past the timeout; SIGTERM to a runner stops its child; a
 debug option boots a test kernel as usual, and `--test` with one is refused.

@@ -18,7 +18,7 @@ recording.
 flowchart LR
     q1["QEMU run 1<br/>one instruction per block,<br/>-dfilter kernel range"] -->|trace.log, 119 MB| tr[timeline.py]
     q2["QEMU run 2 (--firmware)<br/>per block, no filter"] -->|named pipe, counted| fw[firmware.json]
-    gdb["gdb at halt_forever"] -->|"x/2000hx 0xb8000,<br/>ROM headers"| files["vga.json, firmware.json"]
+    gdb["gdb at boot_done"] -->|"x/2000hx 0xb8000,<br/>ROM headers"| files["vga.json, firmware.json"]
     fw --> tr
     files --> tr
     tr --> out["target/viz/boot.json"]
@@ -28,7 +28,7 @@ flowchart LR
 
 | Run | QEMU options (through [`run.py`](../toolchain/run-py.md)) | Ends | Writes to `target/viz/record/` |
 |-----|-------------------------------------|------|-------------------|
-| Kernel | `--exec-log trace.log --one-insn --dfilter <__kernel_start>+<size>` | gdb breakpoint at `kernel::halt_forever`, then reads the VGA screen | `trace.log`, `com1.txt`, `vga.json` (2000 cells), `meta.json` (QEMU version, stop reason, breakpoint address, SHA-256 of the kernel file), `facts.json` (elfinfo's facts about the booted kernel) |
+| Kernel | `--exec-log trace.log --one-insn --dfilter <__kernel_start>+<size>` | gdb breakpoint at `kernel::boot_done`, then reads the VGA screen | `trace.log`, `com1.txt`, `vga.json` (2000 cells), `meta.json` (QEMU version, stop reason, breakpoint address, SHA-256 of the kernel file), `facts.json` (elfinfo's facts about the booted kernel) |
 | Firmware (`--firmware`) | `--exec-log <named pipe>`: per translation block, no filter | Same breakpoint, then reads 3 bytes at each 2 KiB step in 0xC0000–0xDFFFF | `firmware.json`: block counts per 512 bytes of PC, option ROMs (`55 AA`, size), the last firmware PC before the kernel |
 
 | Option | Meaning |
@@ -38,12 +38,12 @@ flowchart LR
 | `--no-trace` | Only record; do not run `timeline.py` or `build_page.py` |
 | `-o DIR` | Put the record, `boot.json` and `boot.html` in `DIR`. Default: the record in `target/viz/record`, the other two in `target/viz` |
 
-Exit status: 0 recorded, 1 the kernel did not reach `halt_forever` (the stop reason is printed,
+Exit status: 0 recorded, 1 the kernel did not reach `boot_done` (the stop reason is printed,
 e.g. a triple fault), 2 a missing kernel or tool.
 
 | Choice | Why |
 |--------|-----|
-| Stop at a breakpoint on `halt_forever` | Deterministic, unlike waiting for the log to stop growing; gdb can read the screen at the same moment |
+| Stop at a breakpoint on `boot_done` | Deterministic, unlike waiting for the log to stop growing; gdb can read the screen at the same moment. `boot_done` runs just before `sti`: with interrupts off no timer interrupt lands in the recording, so it is the same each time |
 | Firmware log through a named pipe | About 2.4 M lines (176 MB as a file); only counts are kept, so nothing goes to disk |
 | Firmware counted per translation block, not per instruction | Decided in the plan: per instruction it would be 6 M lines and slower. A block is a run of instructions without a jump, so counts are smaller than instruction counts |
 | ROM headers read at the end | SeaBIOS chooses where each option ROM goes; the header (`55 AA`, size × 512) says where it is |
@@ -60,7 +60,7 @@ Exit status: 0 written, 1 unknown log format, 2 a missing or damaged record file
 
 | Stage | How |
 |-------|-----|
-| Parse | `Trace 0: <host> [<CS base>/<linear PC>/<flags>/<cflags>]`, the format of QEMU 10.2. A `Trace` line in another format, or no `Trace` line at all, is an error (exit 1). A last line without a line end (QEMU killed while writing it) is ignored. A last PC equal to the breakpoint address is dropped: that instruction did not run. QEMU 10.2 does not log it (the last PC is `kmain`'s `call halt_forever`), but another version might |
+| Parse | `Trace 0: <host> [<CS base>/<linear PC>/<flags>/<cflags>]`, the format of QEMU 10.2. A `Trace` line in another format, or no `Trace` line at all, is an error (exit 1). A last line without a line end (QEMU killed while writing it) is ignored. A last PC equal to the breakpoint address is dropped: that instruction did not run. QEMU 10.2 does not log it (the last PC is `kmain`'s `call boot_done`), but another version might |
 | Call stack | From [elfinfo](elfinfo.md)'s instruction map. After a `call`, the next PC starts a frame that returns to `call address + length`. This follows indirect calls too, since the trace has the real target. After a `ret`, frames are popped down to the one that returns to the new PC. If none does, a warning is recorded. A change of function after a `jmp` or branch, or into the next address, is a tail jump or a fall-through and replaces the top frame. A PC that the last instruction does not lead to is an interrupt or exception entry: after an ordinary instruction, a change of function that is not the next address; after a direct `call` or `jmp`, a PC that is not its target (a branch: neither target nor next address); after a `ret`, a function start that no frame returns to. The last instruction's own effect is applied first (the call's frame, the jmp's function, the ret's pop), then an `interrupt` frame is pushed, which `iret` pops (a `ret` never pops past it). After an indirect `call` or `jmp` the target is unknown, so an interrupt there is not seen. The kernel has no interrupts yet; from OS step 7, QEMU's interrupt log (`-d exec,nochain,int`) can mark entries exactly |
 | Collapse loops | Bottom up, in each call: a run of identical items (instructions, calls, loops) becomes one loop with a repeat count. "Identical" compares signatures that cover every PC inside, so a loop is collapsed only if every iteration ran the same instructions. Loop bodies are collapsed again, for inner loops |
 | Spans | The collapsed tree, flattened: the PC sequence (first iteration of each loop) and spans over it |
@@ -84,8 +84,8 @@ Exit status: 0 written, 1 unknown log format, 2 a missing or damaged record file
 
 | Fact | Value |
 |------|-------|
-| Kernel instructions to `halt_forever` | 803,370 |
-| After collapsing loops | about 22,000 PCs, 1,300 spans, 223 KB of JSON |
+| Kernel instructions to `boot_done` | 977,714 (step 7) |
+| After collapsing loops | 81,391 PCs, 4,549 spans, 808 KB of JSON |
 | Largest loops | `vga::Writer::clear`: rows ×25, each `clear_row` cells ×80 (744,000 instructions together) |
 | Call depth | Up to 23 (`core::fmt` in the debug build) |
 | Run to run | The count can differ by an instruction, and the collapsed length by a few thousand; the greedy collapsing is sensitive to small differences |

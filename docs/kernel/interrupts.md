@@ -1,14 +1,17 @@
-# CPU exceptions and the IDT: `idt.rs`, `exceptions.rs`
+# Interrupts and the IDT: `idt.rs`, `interrupts.rs`, `pic.rs`, `irq.rs`
 
 When an instruction cannot go on (a divide by zero, an invalid opcode, a bad selector), the CPU
 raises an *exception*: it looks up a handler in the Interrupt Descriptor Table (IDT) and runs it.
 Without an IDT every exception becomes a triple fault: QEMU resets (exits, under `-no-reboot`)
 with no message. Step 6 gives the kernel an IDT, a handler for every CPU exception, and a
-double-fault handler that runs as its own task ([tss.md](tss.md)).
+double-fault handler that runs as its own task ([tss.md](tss.md)). Step 7 adds the hardware
+interrupts: the timer ([pit.md](pit.md)) and the keyboard ([keyboard.md](keyboard.md)), through the
+8259 PICs ([below](#hardware-interrupts-the-8259-pics)).
 
 ## The vectors
 
-Vectors 0–31 are the CPU's. Step 7 puts the hardware interrupts at 32–47; the rest stay empty.
+Vectors 0–31 are the CPU's, 32–47 the hardware interrupts (IRQ n is vector 32 + n); 48–255 stay
+empty.
 
 | Vector | Name | Error code | Typical cause | Handler |
 |--------|------|------------|---------------|---------|
@@ -23,6 +26,9 @@ Vectors 0–31 are the CPU's. Step 7 puts the hardware interrupts at 32–47; th
 | 14 | #PF page fault | access bits | from step 9: an unmapped or protected page; CR2 holds the address | panic with CR2 |
 | 17 | #AC alignment check | 0 | only with CR0.AM and EFLAGS.AC (not used) | panic |
 | others | 1, 2, 4, 5, 7, 9, 15, 16, 18–31 | — | debug, NMI, overflow, FPU, reserved | panic with their name |
+| 32 | IRQ0, timer | — | the PIT, 100 times a second | `pit::tick` |
+| 33 | IRQ1, keyboard | — | a key pressed or released | `keyboard::interrupt` |
+| 34–47 | IRQ2–15 | — | masked (IRQ2 is the cascade) | counted and acknowledged; IRQ7 and 15 may be [spurious](#spurious-irqs) |
 
 The CPU pushes an error code only for 8, 10–14 and 17 on a 486 (later CPUs add 21, 29 and 30).
 
@@ -39,22 +45,24 @@ Each IDT entry is 8 bytes. `idt::gate(offset, selector, type)` packs one:
 
 | Type | Byte | Used for | The CPU on entry |
 |------|------|----------|------------------|
-| Interrupt gate | 0x8E (present, DPL 0, 32-bit) | 0–31 except 8 | pushes EFLAGS, CS, EIP (and the error code), clears IF, jumps to `selector:offset` on the **current** stack |
+| Interrupt gate | 0x8E (present, DPL 0, 32-bit) | 0–47 except 8 | pushes EFLAGS, CS, EIP (and the error code), clears IF, jumps to `selector:offset` on the **current** stack |
 | Task gate | 0x85 | 8 | switches to the TSS named by the selector (0x30): every register from that TSS, including ESP |
-| Not present | 0 | 32–255 for now | using one raises #NP |
+| Not present | 0 | 48–255 | using one raises #NP |
 
 `idt::init` fills the table and loads it with `lidt` (limit 2047: 256 × 8 − 1). `kmain` calls it
-right after `gdt::init`, before the tests, and writes `IDT loaded: exceptions 0-31, TSS 0x28,
-double-fault task 0x30` on COM1.
+right after `gdt::init`, before the tests, and writes `IDT loaded: exceptions 0-31, IRQs 32-47,
+TSS 0x28, double-fault task 0x30` on COM1.
 
 ## From the CPU to Rust
 
 ```mermaid
 flowchart TD
-    fault["exception, vector N"] --> gate["IDT[N]: interrupt gate"]
-    gate --> stub["exception_stub_N<br/>push 0 (if the CPU pushed no error code)<br/>push N"]
-    stub --> common["exception_common<br/>pusha, push DS, push ES<br/>DS = ES = 0x10, cld<br/>call exception_handler(&mut Frame)"]
-    common --> rust["exception_handler"]
+    fault["exception or IRQ, vector N"] --> gate["IDT[N]: interrupt gate"]
+    gate --> stub["interrupt_stub_N<br/>push 0 (if the CPU pushed no error code)<br/>push N"]
+    stub --> common["interrupt_common<br/>pusha, push DS, push ES<br/>DS = ES = 0x10, cld<br/>call interrupt_handler(&mut Frame)"]
+    common --> rust["interrupt_handler"]
+    rust -->|"N ≥ 32"| irq["irq::handle(N − 32), return"]
+    irq --> back
     rust -->|"#BP"| ret["count it, log it, return"]
     rust -->|"expected by a test"| skip["EIP += the instruction's length, return"]
     rust -->|"anything else"| panic["panic: name, error code, registers"]
@@ -62,13 +70,14 @@ flowchart TD
     skip --> back
 ```
 
-The 32 stubs come from one macro in `exceptions.rs`; each has `.type @function` and `.size`, so
-the visualiser shows them as functions. A table of their addresses (`exception_stub_table` in
-`.rodata`) feeds the IDT.
+The 48 stubs come from one macro in `interrupts.rs`; each has `.type @function` and `.size`, so
+the visualiser shows them as functions. A table of their addresses (`interrupt_stub_table` in
+`.rodata`) feeds the IDT. The IRQ stubs push 0 like the exceptions without an error code, so every
+frame has the same layout.
 
 ### The frame
 
-`exception_common` leaves this on the stack and passes its address as `&mut Frame`:
+`interrupt_common` leaves this on the stack and passes its address as `&mut Frame`:
 
 | Offset | Field | Pushed by |
 |--------|-------|-----------|
@@ -93,14 +102,15 @@ the visualiser shows them as functions. A table of their addresses (`exception_s
 
 | Case | What happens |
 |------|--------------|
-| #BP | `BREAKPOINTS` + 1, `breakpoint at EIP` on COM1 (EIP − 1: the CPU already moved past the 1-byte `int3`), return |
+| IRQ (vector ≥ 32) | `irq::handle`, then return. Checked first, before the nesting count: an IRQ is not an error |
+| #BP | `BREAKPOINTS` + 1, `breakpoint at EIP` on COM1 (EIP − 1: the CPU already moved past the 1-byte `int3`), return. The line is written only if COM1's lock is free (`try_lock`): the breakpoint may hit code that holds it |
 | Any other | `panic!` with the name, error code and registers (and CR2 for #PF). Returning would run the faulting instruction again |
 | A fault inside the handler or the panic path | A depth counter sees the second entry. It prints one short line (`NESTED EXCEPTION N at EIP ...`) through the lock-free panic writers, without formatting the frame, and halts. Otherwise exception → panic → print → exception would repeat, the stack growing down through `.bss` and the kernel (there is no guard page before step 9) |
 
 A panic message looks like:
 
 ```text
-KERNEL PANIC: panicked at kernel/src/exceptions.rs:221:14:
+KERNEL PANIC: panicked at kernel/src/interrupts.rs:221:14:
 CPU exception #GP general protection (13), error code 0x38
 EIP 0x00101234  CS 0x0008  EFLAGS 0x00000002  ESP 0x0011df10
 EAX 0x00000038  EBX ...
@@ -136,7 +146,7 @@ double_fault_entry:
 ## Testing exceptions
 
 `cargo test` runs these inside the kernel ([testing.md](testing.md)). A test announces the
-exception it is about to cause with `exceptions::expected::expect(vector, length)`. The handler then
+exception it is about to cause with `interrupts::expected::expect(vector, length)`. The handler then
 counts it, adds `length` to the saved EIP (skipping the faulting instruction) and returns, instead of
 panicking.
 
@@ -157,3 +167,79 @@ planned.
 
 #PF cannot happen before paging; its handler is tested at step 9, together with a stack overflow
 into the guard page (the roadmap's original #DF test).
+
+## Hardware interrupts: the 8259 PICs
+
+A device asks for the CPU's attention by raising its IRQ line. A PC has two 8259A Programmable
+Interrupt Controllers (PICs) for 16 lines; the slave's output goes into the master's IRQ2. The
+master raises the CPU's interrupt pin and, when the CPU asks, names the vector: its base + the
+line.
+
+```mermaid
+flowchart LR
+    pit["PIT"] -->|IRQ0| master
+    kbd["keyboard (8042)"] -->|IRQ1| master
+    slave["slave PIC<br/>IRQ8–15, base 40"] -->|IRQ2| master["master PIC<br/>IRQ0–7, base 32"]
+    master -->|"INTR + vector"| cpu["CPU (if IF = 1)"]
+```
+
+| Part | What `pic.rs` does | Why |
+|------|--------------------|-----|
+| Remap | `init` sends ICW1–4: bases 32 and 40, the slave on IRQ2, 8086 mode. An `out` to port 0x80 between writes gives old PICs time | The BIOS leaves the master at base 8: IRQ0–7 would arrive as vectors 8–15, the CPU's exceptions (the timer would look like a double fault) |
+| Mask | Only IRQ0 (timer), IRQ1 (keyboard) and IRQ2 (cascade) open: mask 0xFFF8 | No handler exists for the others |
+| EOI | `eoi(irq)`: 0x20 to the slave for IRQ8–15, then to the master | Until the EOI the PIC delivers nothing of the same or lower priority |
+
+Ports: master 0x20 (command) and 0x21 (data, the mask), slave 0xA0 and 0xA1.
+
+### The IRQ handler, `irq::handle`
+
+| Order | Step | Why |
+|-------|------|-----|
+| 1 | A spurious IRQ7 or IRQ15? Count it in `SPURIOUS` and return | [Below](#spurious-irqs) |
+| 2 | EOI | First, not last: from step 11 the timer handler may switch to another task and come back much later. IF stays 0 until `iret`, so no new interrupt comes in between |
+| 3 | `COUNTS[irq]` + 1 | Per-line counts, for tests and debugging |
+| 4 | IRQ0: `pit::tick()`; IRQ1: `keyboard::interrupt()` | The device's own work |
+
+**Interrupt handlers never take a lock.** On one CPU, a handler waiting for a lock that the
+interrupted code holds waits forever. So the handlers only touch atomics (the tick count, the
+counters) and the keyboard's lock-free ring buffer. All printing happens in the idle loop, never in
+a handler.
+
+### Spurious IRQs
+
+If a line drops again before the CPU asks for the vector, the PIC still has to answer and reports
+its lowest priority line: IRQ7 (master) or IRQ15 (slave). Such an IRQ is not in the PIC's
+In-Service Register (read with OCW3 0x0B), which is how `pic::is_spurious` tells it apart. It must
+get no EOI from its own PIC: that would end a real interrupt in service. A spurious IRQ15 still
+needs an EOI to the master, which did see the cascade line.
+
+## Turning interrupts on: the idle loop
+
+`kmain` sets up the PIC, the PIT and the keyboard with IF = 0, prints, calls `boot_done()` (an empty
+marker function where the tools stop: [test-boot.md](../toolchain/test-boot.md)), then `sti` and
+`interrupts on: PIT 100 Hz, keyboard` on COM1. Then it runs `idle()` for good:
+
+```text
+loop:
+    cli
+    look: has the uptime second changed? is a scancode waiting?
+    nothing: sti; hlt         (sleep until the next interrupt)
+    else:    sti; show the uptime on the status row, echo the key
+```
+
+| Detail | Why |
+|--------|-----|
+| `cli` before the check | An interrupt between the check and `hlt` would be handled first, and the `hlt` would then sleep past its result |
+| `sti; hlt` back to back | `sti` takes effect after the next instruction, so an interrupt that is already waiting arrives after `hlt` started and wakes it |
+| Printing outside `cli` | The VGA and COM1 locks are taken with interrupts on; the handlers take none, so they cannot wait on them |
+
+## Tests
+
+| Test | Checks |
+|------|--------|
+| `idt::hardware_interrupt_gates_lead_to_their_stubs` | Gates 32–47 are interrupt gates to `interrupt_stub_32..47` |
+| `idt::vectors_above_the_irqs_are_not_present` | 48 and 255 are empty |
+| `pic::only_timer_keyboard_and_cascade_are_open` | The mask reads 0xFFF8 |
+| `pic::nothing_is_in_service_between_interrupts` | ISR = 0: every EOI was sent |
+| `pit::ticks_arrive` | With `sti; hlt` the tick count grows ([pit.md](pit.md)) |
+| [`test_keyboard.py`](../toolchain/test-keyboard.md) | In a running QEMU: typed keys are echoed and the uptime grows |

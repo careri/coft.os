@@ -13,13 +13,13 @@ cargo build && tools/test_output.py
 | Output | How the test reads it |
 |--------|------------------------|
 | COM1 | The session writes COM1 to a temporary file (`-serial file:`) and reads it after gdb is done |
-| Screen | gdb stops the kernel at `halt_forever` (reached after `kmain` has printed) and dumps the first 3 rows of VGA memory with `x/240hx 0xb8000`. Only dump lines starting with `0xb8…:` are parsed; each `u16` is decoded into character and attribute |
+| Screen | gdb stops the kernel at `boot_done` (reached after `kmain` has printed, before `sti`: no timer interrupt changes the screen) and dumps the first 3 rows of VGA memory with `x/240hx 0xb8000`. Only dump lines starting with `0xb8…:` are parsed; each `u16` is decoded into character and attribute |
 
 ## Checks
 
 | Check | Passes when |
 |-------|-------------|
-| `halt_forever` reached | gdb printed `Breakpoint 1,`; otherwise the stop reason is shown (e.g. a triple fault) and nothing else is compared |
+| `boot_done` reached | gdb printed `Breakpoint 1,`; otherwise the stop reason is shown (e.g. a triple fault) and nothing else is compared |
 | COM1: greeting | A line `Hello from kmain` |
 | COM1: Multiboot info line | A line `Multiboot info at 0x` + 8 hex digits |
 | COM1: COM1-only line | A line `(this line goes to COM1 only)` |
@@ -31,6 +31,9 @@ cargo build && tools/test_output.py
 | Screen row 2: RTC time line | Row 2 matches the time line |
 | Screen: no COM1-only line | `serial_println!` text is not on screen |
 | Screen: attribute 0x07 | Every non-blank cell is light grey on black |
+
+The status row (row 24) is not read: it is empty at `boot_done`. [`test_keyboard.py`](test-keyboard.md)
+checks it on the running kernel.
 
 On a failed check it prints COM1 and the decoded screen. Exit statuses as in
 [qemu-session.md](qemu-session.md): 0 pass, 1 fail, 2 something missing.

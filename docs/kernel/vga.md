@@ -31,9 +31,10 @@ Bit 7 (B) means blink by default. The 16 colours are the `Color` enum.
 | Item | Detail |
 |------|--------|
 | `Writer` | Holds the cursor (`row`, `column`), the current attribute and the buffer pointer |
-| `write_byte` | `\n` starts a new line, `\r` returns to column 0, printable ASCII is written at the cursor. Other bytes (control characters, UTF-8 parts) show as a block (0xFE) |
+| `write_byte` | `\n` starts a new line, `\r` returns to column 0, 0x08 (backspace) moves one cell back on the row and blanks it, printable ASCII is written at the cursor. Other bytes (control characters, UTF-8 parts) show as a block (0xFE) |
 | Wrapping | Writing past column 79 continues on the next row |
-| Scrolling | A new line on the last row copies rows 1–24 up by one and blanks row 24 |
+| Scrolling | Text uses rows 0–23 (`TEXT_ROWS` = 24). A new line on row 23 copies rows 1–23 up by one and blanks row 23; row 24 stays |
+| Status row | Row 24 (`STATUS_ROW`). `vga::status(format_args!(...))` writes the text right-aligned, black on light grey (`STATUS_ATTRIBUTE`), and blanks the rest of the row. `write_at` writes there without moving the cursor. The idle loop shows the uptime ([pit.md](pit.md)) |
 | `clear()` | Blanks the screen (spaces in the current attribute) and moves the cursor home. `vga::init()` calls it, removing the BIOS messages |
 | Volatile access | `read_volatile` / `write_volatile`. The compiler can't see that the video card reads this memory, and could otherwise drop "useless" writes |
 | `WRITER: SpinLock<Writer>` | The shared writer (see [spin-lock.md](spin-lock.md)) |

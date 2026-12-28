@@ -12,7 +12,7 @@ code comments refer to these numbers.
 | 4 | Test harness: kernel tests run inside QEMU, pass or fail via the exit code | done |
 | 5 | GDT: our own segment descriptors, ring 0 and ring 3 | done |
 | 6 | TSS, IDT and CPU exceptions (divide error, page fault, double fault, ...) | done |
-| 7 | Hardware interrupts: PIC, timer (PIT), keyboard | |
+| 7 | Hardware interrupts: PIC, timer (PIT), keyboard | done |
 | 7b | Optional: kernel command line (`help`, `time`, `uptime`, `clear`, `reboot`), typed on the keyboard or over COM1 | |
 | 8 | Physical memory: Multiboot memory map, frame allocator, reserved ranges | |
 | 9 | Paging, and moving the kernel to the higher half (0xC0000000) | |
