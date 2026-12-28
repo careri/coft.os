@@ -86,7 +86,11 @@ pub static MAIN: CpuShared<Tss> = CpuShared::new(Tss::empty());
 /// The double-fault task. Its EIP, ESP and CR3 are addresses known only at run time: `init`.
 pub static DOUBLE_FAULT: CpuShared<Tss> = CpuShared::new(Tss::empty());
 
-const DOUBLE_FAULT_STACK_SIZE: usize = 4096;
+/// 16 KiB, as the boot stack: formatting the panic message in a debug build (`core` at opt-level 0)
+/// measured 3288 bytes, too close to the 4 KiB first planned.
+pub const DOUBLE_FAULT_STACK_SIZE: usize = 16 * 1024;
+/// Written over the double-fault stack in `init`, so a test can see how deep the task went.
+const STACK_FILL: u8 = 0xA5;
 
 global_asm!(
     // The double-fault task starts here, on its own stack, each time. A task switch back to the
@@ -105,6 +109,7 @@ global_asm!(
 
     ".section .bss.double_fault_stack, \"aw\", @nobits",
     ".balign 16",
+    ".global double_fault_stack_bottom",
     "double_fault_stack_bottom:",
     ".skip {stack_size}",
     ".global double_fault_stack_top",
@@ -117,6 +122,17 @@ global_asm!(
 unsafe extern "C" {
     fn double_fault_entry();
     static double_fault_stack_top: u8;
+    static double_fault_stack_bottom: u8;
+}
+
+/// Bytes of the double-fault stack that have been written since `init`: from the top down to the
+/// lowest byte that is no longer `STACK_FILL`.
+#[cfg(test)]
+pub fn double_fault_stack_used() -> usize {
+    let bottom = &raw const double_fault_stack_bottom;
+    // SAFETY: the stack is DOUBLE_FAULT_STACK_SIZE bytes from `bottom`; the task is not running.
+    let stack = unsafe { core::slice::from_raw_parts(bottom, DOUBLE_FAULT_STACK_SIZE) };
+    DOUBLE_FAULT_STACK_SIZE - stack.iter().take_while(|&&byte| byte == STACK_FILL).count()
 }
 
 /// Fill both TSSs. Call before their descriptors are loaded (`gdt::init` does both).
@@ -126,8 +142,11 @@ pub fn init() {
     // write the real page directory into the double-fault TSS, or its task switch loads a wrong one.
     unsafe { asm!("mov {}, cr3", out(reg) cr3, options(nomem, nostack, preserves_flags)) };
 
-    // SAFETY: interrupts are off and the TSSs are not loaded yet: nothing else uses them.
+    // SAFETY: interrupts are off and the TSSs are not loaded yet: nothing else uses them, nor the
+    // double-fault stack.
     unsafe {
+        core::ptr::write_bytes((&raw const double_fault_stack_bottom).cast_mut(), STACK_FILL,
+                               DOUBLE_FAULT_STACK_SIZE);
         let main = &mut *MAIN.get();
         main.ss0 = KERNEL_DATA; // esp0 comes at step 12, with ring 3
 

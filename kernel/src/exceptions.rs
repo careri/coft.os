@@ -187,6 +187,49 @@ impl fmt::Display for Name {
     }
 }
 
+/// The panic message of an unexpected exception: name, error code, CR2 for a page fault, and the
+/// registers.
+pub struct Report<'a> {
+    pub frame: &'a Frame,
+    pub cr2: Option<u32>,
+}
+
+impl fmt::Display for Report<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(f, "CPU exception {}, error code {:#x}", Name(self.frame.vector), self.frame.error_code)?;
+        if let Some(address) = self.cr2 {
+            write!(f, ", address {address:#010x}")?;
+        }
+        write!(f, "\n{}", self.frame)
+    }
+}
+
+/// The panic message of a double fault, from the state the CPU saved in the main TSS.
+pub struct DoubleFaultReport {
+    pub eip: u32,
+    pub esp: u32,
+}
+
+impl fmt::Display for DoubleFaultReport {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(f, "CPU exception {} at EIP {:#010x}, ESP {:#010x}: the CPU could not deliver an \
+                   exception (a fault while delivering one)", Name(DOUBLE_FAULT as u32), self.eip, self.esp)
+    }
+}
+
+/// The one line printed when the handler is entered while it already runs. No frame: formatting
+/// it is what may have faulted.
+pub struct NestedReport {
+    pub vector: u32,
+    pub eip: u32,
+}
+
+impl fmt::Display for NestedReport {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(f, "NESTED EXCEPTION {} at EIP {:#010x}: halting", self.vector, self.eip)
+    }
+}
+
 /// How many exception handlers are running: more than one means the handler or the panic path
 /// faulted. Then the frame is not formatted again (that could fault again, without end).
 static DEPTH: AtomicU32 = AtomicU32::new(0);
@@ -196,8 +239,7 @@ pub static BREAKPOINTS: AtomicU32 = AtomicU32::new(0);
 /// Called by `exception_common` for every exception except the double fault.
 extern "C" fn exception_handler(frame: &mut Frame) {
     if DEPTH.fetch_add(1, Ordering::Relaxed) > 0 {
-        console::panic_print(format_args!(
-            "\nNESTED EXCEPTION {} at EIP {:#010x}: halting\n", frame.vector, frame.eip));
+        console::panic_print(format_args!("\n{}\n", NestedReport { vector: frame.vector, eip: frame.eip }));
         crate::halt_forever();
     }
 
@@ -217,11 +259,10 @@ extern "C" fn exception_handler(frame: &mut Frame) {
             let address: u32;
             // SAFETY: reading CR2, the address the page fault was about.
             unsafe { asm!("mov {}, cr2", out(reg) address, options(nomem, nostack, preserves_flags)) };
-            panic!("CPU exception {}, error code {:#x}, address {address:#010x}\n{frame}",
-                   Name(frame.vector), frame.error_code);
+            panic!("{}", Report { frame, cr2: Some(address) });
         }
         // Returning would run the faulting instruction again, and fault again.
-        _ => panic!("CPU exception {}, error code {:#x}\n{frame}", Name(frame.vector), frame.error_code),
+        _ => panic!("{}", Report { frame, cr2: None }),
     }
     DEPTH.fetch_sub(1, Ordering::Relaxed);
 }
@@ -232,13 +273,20 @@ pub extern "C" fn double_fault_task() {
     // SAFETY: the main task is suspended while this task runs: nothing else touches its TSS.
     let main = unsafe { &mut *crate::tss::MAIN.get() };
 
+    let report = DoubleFaultReport { eip: main.eip, esp: main.esp };
+
     #[cfg(test)]
     if expected::take(DOUBLE_FAULT as u32, &mut main.eip, 0) {
+        // Format the message here, on this task's own small stack, as the panic would: the test
+        // checks the text and how much of the stack it took.
+        // SAFETY: the main task (and so every test) is suspended while this task runs.
+        let text = unsafe { &mut *expected::DOUBLE_FAULT_TEXT.get() };
+        *text = crate::testing::Text::new();
+        let _ = fmt::Write::write_fmt(text, format_args!("panicked at {}:\n{report}", core::panic::Location::caller()));
         return; // `iretd` in the entry switches back to the main task, at the new EIP
     }
 
-    panic!("CPU exception {} at EIP {:#010x}, ESP {:#010x}: the CPU could not deliver an \
-            exception (a fault while delivering one)", Name(DOUBLE_FAULT as u32), main.eip, main.esp);
+    panic!("{report}");
 }
 
 /// Test support: let one exception through without a panic, and go on after the faulting
@@ -253,6 +301,9 @@ pub mod expected {
     static LENGTH: AtomicU32 = AtomicU32::new(0);
     pub static CAUGHT: AtomicU32 = AtomicU32::new(0);
     pub static ERROR_CODE: AtomicU32 = AtomicU32::new(0);
+    /// The double-fault message, formatted by the task itself in a test.
+    pub static DOUBLE_FAULT_TEXT: crate::sync::CpuShared<crate::testing::Text> =
+        crate::sync::CpuShared::new(crate::testing::Text::new());
 
     /// The next exception `vector` is counted, and execution resumes `length` bytes after the
     /// faulting instruction's start.
@@ -342,6 +393,61 @@ mod tests {
             idt::set_present(DIVIDE_ERROR as usize, true);
             assert_eq!(count, 1);
         }
+    }
+
+    /// A frame as after `mov ds, eax` with 0x38 at 0x101234.
+    fn sample_frame() -> Frame {
+        Frame {
+            es: 0x10, _es_high: 0, ds: 0x10, _ds_high: 0, edi: 7, esi: 6, ebp: 5, pusha_esp: 0x11DF00,
+            ebx: 4, edx: 3, ecx: 2, eax: 0x38, vector: 13, error_code: 0x38, eip: 0x101234, cs: 8,
+            eflags: 0x202,
+        }
+    }
+
+    fn text(value: impl fmt::Display) -> crate::testing::Text {
+        let mut text = crate::testing::Text::new();
+        fmt::Write::write_fmt(&mut text, format_args!("{value}")).unwrap();
+        text
+    }
+
+    #[test_case]
+    fn the_exception_message_names_it_and_shows_the_registers() {
+        let frame = sample_frame();
+        assert_eq!(text(Report { frame: &frame, cr2: None }).as_str(),
+            "CPU exception #GP general protection (13), error code 0x38\n\
+             EIP 0x00101234  CS 0x0008  EFLAGS 0x00000202  ESP 0x0011df14\n\
+             EAX 0x00000038  EBX 0x00000004  ECX 0x00000002  EDX 0x00000003\n\
+             ESI 0x00000006  EDI 0x00000007  EBP 0x00000005  DS 0x0010  ES 0x0010");
+    }
+
+    #[test_case]
+    fn the_page_fault_message_has_the_address() {
+        let frame = Frame { vector: 14, error_code: 2, ..sample_frame() };
+        let message = text(Report { frame: &frame, cr2: Some(0xC000_0000) });
+        assert!(message.as_str().starts_with(
+            "CPU exception #PF page fault (14), error code 0x2, address 0xc0000000\nEIP 0x00101234"),
+            "{}", message.as_str());
+    }
+
+    #[test_case]
+    fn the_nested_line_is_short() {
+        assert_eq!(text(NestedReport { vector: 13, eip: 0x101234 }).as_str(),
+                   "NESTED EXCEPTION 13 at EIP 0x00101234: halting");
+    }
+
+    #[test_case]
+    fn the_double_fault_task_formats_its_message_within_its_stack() {
+        idt::set_present(DIVIDE_ERROR as usize, false);
+        expect(DOUBLE_FAULT, 2);
+        let count = caught(divide_by_zero);
+        idt::set_present(DIVIDE_ERROR as usize, true);
+        assert_eq!(count, 1);
+        // SAFETY: the double-fault task is not running now.
+        let message = unsafe { &*expected::DOUBLE_FAULT_TEXT.get() };
+        assert!(message.as_str().contains("\nCPU exception #DF double fault (8) at EIP 0x"), "{}", message.as_str());
+        let used = crate::tss::double_fault_stack_used();
+        crate::serial_print!("({used} of {} stack bytes) ", crate::tss::DOUBLE_FAULT_STACK_SIZE);
+        assert!(used < crate::tss::DOUBLE_FAULT_STACK_SIZE * 3 / 4, "{used} bytes used");
     }
 
     #[test_case]

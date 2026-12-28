@@ -96,7 +96,7 @@ The count grows with each step; `cargo test` prints it.
 | `gdt` | The selectors loaded, the GDTR (`sgdt`), the packed descriptors, `descriptor` splitting base and limit, the TSS descriptors (base, limit, busy bit) |
 | `tss` | The task register, the double-fault task's entry, stack and selectors, no I/O bitmap |
 | `idt` | The IDTR (`sidt`), each exception gate leads to its stub, the double-fault task gate, vectors 32+ not present, `gate` splitting the offset |
-| `exceptions` | `int3` logged and goes on; #DE, #UD and #GP (with its error code) caught and resumed; a double fault, twice; exception names |
+| `exceptions` | `int3` logged and goes on; #DE, #UD and #GP (with its error code) caught and resumed; a double fault, twice; the exception, page-fault and nested messages; the double-fault task's message and its stack use; exception names |
 | `rtc` | `from_bcd`; `convert` in all four modes, BCD or binary × 24-hour or 12-hour (12 AM is 0, 12 PM is 12, 1 PM is 13); `Display` pads every field |
 | `vga` | Character and colour in a cell; wrapping at the end of a row; scrolling past the last row; a block for bytes outside printable ASCII |
 

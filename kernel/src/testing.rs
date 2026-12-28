@@ -69,13 +69,13 @@ pub fn panic(info: &PanicInfo) -> ! {
 
 /// A fixed-size text buffer, for tests that check formatted output without a heap.
 pub struct Text {
-    bytes: [u8; 128],
+    bytes: [u8; 512],
     length: usize,
 }
 
 impl Text {
-    pub fn new() -> Self {
-        Self { bytes: [0; 128], length: 0 }
+    pub const fn new() -> Self {
+        Self { bytes: [0; 512], length: 0 }
     }
 
     pub fn as_str(&self) -> &str {

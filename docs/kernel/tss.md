@@ -40,7 +40,7 @@ Selectors are 16 bits, each followed by 16 reserved bits. A compile-time check k
 | | Main (`MAIN`, selector 0x28) | Double fault (`DOUBLE_FAULT`, 0x30) |
 |---|---|---|
 | Loaded how | `ltr 0x28` in `gdt::init`: the task register names it | Never loaded directly: IDT vector 8 is a task gate to it |
-| Holds | The state of the interrupted code after a double fault (EIP, ESP, all registers) | The double-fault task: EIP = `double_fault_entry`, ESP = top of its own 4 KiB stack, CS 0x08, the data selectors 0x10, EFLAGS 0x2 (IF off), CR3, LDT 0 |
+| Holds | The state of the interrupted code after a double fault (EIP, ESP, all registers) | The double-fault task: EIP = `double_fault_entry`, ESP = top of its own 16 KiB stack, CS 0x08, the data selectors 0x10, EFLAGS 0x2 (IF off), CR3, LDT 0 |
 | Filled | `SS0` = 0x10 | In `tss::init`, at run time: EIP, ESP and CR3 are addresses, which Rust cannot turn into integers at compile time |
 
 ## A double fault, step by step

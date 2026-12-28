@@ -148,5 +148,12 @@ panicking.
 | `general_protection_is_caught_with_the_selector` | `mov ds, eax` with 0x38, beyond the GDT: error code 0x38, DS unchanged | 2 (`mov ds, ax` would be 3: a 0x66 prefix) |
 | `double_fault_is_caught_twice` | The #DE gate marked not present, then `div ecx`: #DE cannot be delivered (#NP), which is a double fault. The task sets the main TSS's saved EIP 2 bytes on and returns with `iretd`. Twice, so the second shows the task starts from the top again | 2 |
 
+The messages themselves are tested on a made-up frame: the exception report (name, error code,
+registers), the page-fault report with its address, and the one-line nested report. In the
+double-fault test the task also formats its own message, on its own stack, as a panic would. The
+stack is filled with 0xA5 in `tss::init`, and the test checks how much was overwritten: 3544 bytes
+in the debug build (`core` at opt-level 0), which is why the stack is 16 KiB, not the 4 KiB first
+planned.
+
 #PF cannot happen before paging; its handler is tested at step 9, together with a stack overflow
 into the guard page (the roadmap's original #DF test).
