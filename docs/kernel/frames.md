@@ -43,7 +43,8 @@ a 32-bit kernel without PAE cannot reach them.
 | Reserved range | Why |
 |----------------|-----|
 | 0 – 1 MiB | BIOS data, VGA memory, ROMs, and the MBI with its map (QEMU: 0x9000–0x95FF, inside an "available" entry) |
-| `__kernel_start` – `__kernel_end` | The kernel image, `.bss` included: the boot stack and these bitmaps. `kernel_range()` is the one place to convert these symbols when step 9 makes them virtual |
+| `__boot_start` – `__kernel_end` − 0xC0000000 | The kernel image, physical: the low `.multiboot`/`.boot`, then the high sections with `.bss` (guard page, boot stack, boot page tables, these bitmaps). `kernel_range()` is the one place that converts the high symbol |
+| 768 MiB – 4 GiB | RAM the direct map does not cover ([paging.md](paging.md)): the kernel could not reach those frames |
 | The MBI's own parts | The struct, the map, strings, ELF sections, modules ([multiboot.md](multiboot.md)) |
 
 Frame 0 is below 1 MiB, so never handed out.
@@ -60,11 +61,12 @@ not zeroed; the caller does that where it matters (page tables).
 | `frames::alloc()` | `Option<Frame>`; `None` when memory is full |
 | `frames::free(frame)` | Panics on a bad free |
 | `frames::counts()` | (free, total); total = frames with `usable` set |
-| `frames::summary(out)` | `frames: 7786 free of 7786 (30 MiB usable)` (the boot line) |
+| `frames::available_end()` | End of the highest available frame below 4 GiB: where `paging::init` ends the direct map |
+| `frames::summary(out)` | `frames: 7768 free of 7777 (30 MiB usable)` (the boot line; 9 frames hold the kernel page directory and tables) |
 | `frames::report(out)` | The summary and the memory map: the `mem` command ([command-line.md](command-line.md)) |
 
-Under QEMU `-m 32M`: 7904 available frames above 1 MiB, minus the kernel image (about 470 KiB,
-most of it the two bitmaps) and the strings after it: 7786.
+Under QEMU `-m 32M`: 7904 available frames above 1 MiB, minus the kernel image (about 500 KiB,
+most of it the two bitmaps) and the strings after it: 7777. `paging::init` then takes 9.
 
 The allocator is behind a `SpinLock` and never used from an interrupt handler. From step 9 not
 from an exception handler either: a page-fault handler that allocates could interrupt code holding
@@ -78,4 +80,4 @@ the lock.
 | `frames_come_lowest_first_until_none_are_left` | Lowest first, then `None`; a freed frame comes back |
 | `a_bad_free_is_refused` | Double free, a frame in a reserved entry, in a reserved range, past the words |
 | `fill_handles_partial_and_whole_words` | Bit ranges across word edges |
-| `the_real_allocator_never_returns_a_reserved_frame` | The real allocator: every frame taken, each checked against every reserved range and lying inside an available entry; then all given back. The list of taken frames lives in the frames themselves (each holds the previous one's address), so it needs no memory and proves every frame is writable RAM |
+| `the_real_allocator_never_returns_a_reserved_frame` | The real allocator: every frame taken, each checked against every reserved range and lying inside an available entry; then all given back. The list of taken frames lives in the frames themselves (each holds the previous one's address, written through the direct map), so it needs no memory and proves every frame is writable RAM |

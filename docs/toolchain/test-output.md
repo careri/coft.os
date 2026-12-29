@@ -13,7 +13,7 @@ cargo build && tools/test_output.py
 | Output | How the test reads it |
 |--------|------------------------|
 | COM1 | The session writes COM1 to a temporary file (`-serial file:`) and reads it after gdb is done |
-| Screen | gdb stops the kernel at `boot_done` (reached after `kmain` has printed, before `sti`: no timer interrupt changes the screen) and dumps the first 3 rows of VGA memory with `x/240hx 0xb8000`. Only dump lines starting with `0xb8…:` are parsed; each `u16` is decoded into character and attribute |
+| Screen | gdb stops the kernel at `boot_done` (reached after `kmain` has printed, before `sti`: no timer interrupt changes the screen) and dumps the first 3 rows of VGA memory with `x/240hx 0xc00b8000` (gdb reads virtual addresses: physical 0xB8000 through the direct map, step 9). Only dump lines starting with `0xc00b8…:` are parsed; each `u16` is decoded into character and attribute |
 
 ## Checks
 

@@ -47,7 +47,7 @@ connection, so an unread body is never read as the next request.
 | `registers` | `eax`..`gs` from the gdb stub |
 | `segments`, `cr0`, `halted` | Selector and base of each segment register, CR0 and the HLT flag, from the monitor's `info registers` |
 | `pc` | Linear PC = CS base + EIP. At reset this is 0xFFFFFFF0: CS is 0xF000 but its base is 0xFFFF0000, so the base comes from QEMU, not from CS × 16 |
-| `stack` | 8 words from SS base + ESP (monitor `xp`, physical) |
+| `stack` | 8 words from SS base + ESP (monitor `x`, virtual: through the current page tables, since ESP is 0xC01xxxxx from step 9) |
 | `warning` | Set when Start could not build the instruction map ("no instruction map, Step over steps: …"); the page shows it in the status line |
 | `rate` | Animate's steps per second (also kept while paused, for the slider) |
 | `kernel_sha256` | SHA-256 of the kernel file at Start. The page compares it with its own kernel and shows "kernel changed since Start: Reset to load it" after a rebuild |

@@ -2,7 +2,11 @@
 
 [`kernel/src/multiboot.rs`](../../kernel/src/multiboot.rs) reads the Multiboot information
 structure (MBI): the memory map, and what the loader put in memory. `_start` passes its physical
-address (EBX) to `kmain` ([boot.md](boot.md)); paging is off, so the address is read directly.
+address (EBX) to `kmain` ([boot.md](boot.md)). `frames::init` parses it before `paging::init`,
+through the boot mapping (physical 0–4 MiB at 0xC0000000, `phys_to_virt`), so every part read must
+lie below 4 MiB: anything above panics with "Multiboot data above 4 MiB". QEMU puts it all below
+1.5 MiB. Known limit: GRUB with an unstripped kernel probably puts the ELF section header table
+higher.
 
 | Abbreviation | Meaning |
 |--------------|---------|
@@ -72,7 +76,7 @@ No map (bit 6 clear): one available region of `mem_upper` KiB from 1 MiB (bit 0)
 
 | Test | Checks |
 |------|--------|
-| `the_memory_map_walks_by_the_size_field` | A fake MBI (in a buffer: paging is off, so its address is physical): an empty entry skipped, entries of `size` 20 and 24, a `size` 16 entry stops the walk (the map goes on past it, so only the `size` check can stop it) |
+| `the_memory_map_walks_by_the_size_field` | A fake MBI in a buffer on the boot stack; the parser takes physical addresses, so the base and every address written into it are `virt_to_phys` of the buffer: an empty entry skipped, entries of `size` 20 and 24, a `size` 16 entry stops the walk (the map goes on past it, so only the `size` check can stop it) |
 | `every_part_of_the_mbi_is_reserved` | The struct, map, command line, loader name, module table, module and its string, ELF headers and the loaded section; the unloaded section not |
 | `without_a_memory_map_mem_upper_is_used` | Flags 0x01: one region from 1 MiB |
 | `ranges_saturate_and_compare` | `Range::sized` saturates; `overlaps`, `contains` |

@@ -47,3 +47,28 @@ The memory map QEMU gives with `-m 32M` (the `mem` command prints it):
 | 0xFFFC0000–0xFFFFFFFF | reserved (the BIOS ROM's high alias) |
 
 See [frames.md](frames.md) for how the allocator turns this into free frames.
+
+## Virtual memory (from step 9)
+
+With paging on, every address the CPU uses is virtual ([paging.md](paging.md)). The low 3 GiB are
+for user programs (step 12) and empty now; the kernel lives in the high 1 GiB:
+
+```
+ 0xFFFFFFFF ┌──────────────────────────────┐
+            │ free: heap (step 10),        │
+            │ task stacks (step 11)        │
+            ├──────────────────────────────┤  0xC0000000 + end of RAM (32 MiB: ~0xC1FE0000)
+            │ direct map of physical RAM   │  phys_to_virt(p) = p + 0xC0000000
+            │   kernel .bss .data   RW     │  guard page below the boot stack: not mapped
+            │   kernel .rodata .text RO    │
+ 0xC0101000 │   (= physical 0x101000)      │
+            │ VGA 0xC00B8000, BIOS areas   │
+ 0xC0000000 ├──────────────────────────────┤
+            │ user space (step 12):        │  not mapped: any access is a page fault
+            │ nothing yet                  │
+ 0x00000000 └──────────────────────────────┘
+```
+
+Only during the first instructions of the boot is physical 0–4 MiB also mapped at 0 (the boot
+stub's identity mapping); `paging::init` drops it. The boot page directory and table (8 KiB in
+`.bss`) stay unused after that.

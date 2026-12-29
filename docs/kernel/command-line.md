@@ -90,7 +90,9 @@ buffer in the tests.
 | `echo TEXT` | `TEXT` | |
 | `halt` | `halted` | `power::halt()`: `cli`, then `hlt` for good. The visualiser shows "halted in kernel::halt_forever" |
 | `help` | `name     help text`, one line per command | From the table, so new commands appear by themselves |
-| `mem` | `frames: 7786 free of 7786 (30 MiB usable)`, then one line per memory map entry: `0x00100000-0x01fdffff available` | `frames::report` ([frames.md](frames.md)) |
+| `map ADDR` | `0xc00b8000 -> 0x000b8000 rw`, or `0x00100000 not mapped` | `paging::translate` ([paging.md](paging.md)); `0x` hex or decimal |
+| `mem` | `frames: 7768 free of 7777 (30 MiB usable)`, then one line per memory map entry: `0x00100000-0x01fdffff available` | `frames::report` ([frames.md](frames.md)) |
+| `peek ADDR` | `0xc00b8000: 0x0720073e` (the cells "> " after `clear`) | Reads 4 bytes. An unmapped address panics with the page-fault message, on purpose |
 | `reboot` | `rebooting` | `power::reboot()`, below. Under `run.py` QEMU exits (`-no-reboot`) |
 | `time` | `Time (RTC, UTC): 2026-12-28 12:00:00` | The boot line's format ([rtc.md](rtc.md)); `Time: RTC not ready` if the clock does not answer |
 | `uptime` | `uptime 123 s (12345 ticks)` | [pit.md](pit.md) |
@@ -108,7 +110,7 @@ fn uptime(_: &str, out: &mut dyn Write) -> fmt::Result {
 }
 ```
 
-Added so far: `mem` (step 8). Expected next: `ps` at step 11.
+Added so far: `mem` (step 8), `map` and `peek` (step 9). Expected next: `ps` at step 11.
 
 ## Reboot and halt: `power.rs`
 

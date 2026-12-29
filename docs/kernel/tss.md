@@ -41,7 +41,7 @@ Selectors are 16 bits, each followed by 16 reserved bits. A compile-time check k
 |---|---|---|
 | Loaded how | `ltr 0x28` in `gdt::init`: the task register names it | Never loaded directly: IDT vector 8 is a task gate to it |
 | Holds | The state of the interrupted code after a double fault (EIP, ESP, all registers) | The double-fault task: EIP = `double_fault_entry`, ESP = top of its own 16 KiB stack, CS 0x08, the data selectors 0x10, EFLAGS 0x2 (IF off), CR3, LDT 0 |
-| Filled | `SS0` = 0x10 | In `tss::init`, at run time: EIP, ESP and CR3 are addresses, which Rust cannot turn into integers at compile time |
+| Filled | `SS0` = 0x10; CR3 | In `tss::init`, at run time: EIP, ESP and CR3 are addresses, which Rust cannot turn into integers at compile time |
 
 ## A double fault, step by step
 
@@ -69,12 +69,20 @@ double fault inside the double-fault task is a triple fault. `iret` back clears 
 So the CPU writes the GDT. At step 9 the GDT must be on a writable page, whatever the rest of the
 kernel's read-only data does.
 
-## For step 9
+## CR3 in both TSSs (step 9)
 
-| Step 9 must | Why |
-|-------------|-----|
-| Write the page directory into the #DF TSS's CR3 | The task switch loads CR3 from the TSS: the 0 read at step 6 (paging off) would be wrong |
-| Keep the GDT writable | The busy bit, above |
+A hardware task switch loads CR3 from the TSS it switches *to*, and never saves CR3 into the one it
+leaves. Both directions matter:
+
+| Switch | CR3 loaded from |
+|--------|-----------------|
+| #DF: main → double-fault task | `DOUBLE_FAULT.cr3` |
+| The test hook's `iretd`: double-fault task → main | `MAIN.cr3` |
+
+`tss::init` writes the boot page directory into both; `paging::init` calls `tss::set_cr3` with the
+kernel's own. Left at 0, the return would load a page directory at address 0 and triple fault.
+Step 12: every CR3 change must update the running task's TSS too. The GDT stays writable (its
+`CpuShared` static is in `.bss`), so the CPU can set the busy bit; a paging test checks its page.
 
 ## Checks
 

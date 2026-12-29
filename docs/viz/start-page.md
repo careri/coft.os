@@ -38,7 +38,7 @@ Exit status: 0 written, 2 missing kernel, JSON or binutils tool.
 |-------|---------|--------|
 | Boot phases | Reset vector → SeaBIOS → option ROMs → Multiboot loader → kernel, with measured instruction counts (log-scale bars) | — |
 | Physical addresses | Fixed PC regions plus the kernel image; not to scale | — |
-| Kernel image | Sections to scale from `__kernel_start` to `__kernel_end`, alignment padding hatched; the decoded Multiboot header | A section lists its symbols with sizes |
+| Kernel image | Sections to scale from `__kernel_start` to `__kernel_end` (the high part; the low `.multiboot`/`.boot`, about 100 bytes, are left off the bar), alignment padding hatched; the decoded Multiboot header | A section lists its symbols with sizes |
 | Call graph | Tree from `_start`: direct calls and tail jumps from the static disassembly; indirect calls marked | Toggle, expand/collapse all, search, hide library-only branches |
 | Disassembly (right) | Instructions of the chosen function, its callers | Call and jump targets open that function; a click on a row's address or background (or Enter on the address) opens the instruction details below it |
 

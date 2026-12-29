@@ -22,7 +22,7 @@ Everything needed to compile the kernel and boot it in an emulator (step 0 in
 | [`.cargo/config.toml`](../../.cargo/config.toml) | Makes cargo use the target, build `core` from source, and boot via `run.py` | [cargo-config.md](cargo-config.md) |
 | [`Cargo.toml`](../../Cargo.toml), [`Cargo.lock`](../../Cargo.lock) | The workspace | [workspace.md](workspace.md) |
 | [`run.py`](../../run.py) | Checks a kernel ELF, then boots it in QEMU | [run-py.md](run-py.md) |
-| [`tools/check_elf.py`](../../tools/check_elf.py) | Checks the kernel ELF: 32-bit, loaded at 1 MiB, entry `_start`, Multiboot header, 486 instructions only | [check-elf.md](check-elf.md) |
+| [`tools/check_elf.py`](../../tools/check_elf.py) | Checks the kernel ELF: 32-bit, loaded at 1 MiB, entry `_start`, the higher-half layout, Multiboot header, 486 instructions only | [check-elf.md](check-elf.md) |
 | [`tools/test_run.py`](../../tools/test_run.py) | Unit tests for `run.py`: QEMU options, test mode | [run-py.md](run-py.md#unit-tests) |
 | [`tools/test_check_elf.py`](../../tools/test_check_elf.py) | Unit tests for `check_elf.py` | [check-elf.md](check-elf.md#unit-tests) |
 | [`tools/qemu_session.py`](../../tools/qemu_session.py) | Shared by the boot tests: start QEMU paused, run gdb, read COM1, always stop QEMU | [qemu-session.md](qemu-session.md) |
@@ -31,6 +31,7 @@ Everything needed to compile the kernel and boot it in an emulator (step 0 in
 | [`tools/test_output.py`](../../tools/test_output.py) | Boots in QEMU, checks `kmain`'s lines on COM1 and in VGA memory | [test-output.md](test-output.md) |
 | [`tools/test_keyboard.py`](../../tools/test_keyboard.py) | Boots in QEMU, types keys through the monitor, checks the answer and the uptime | [test-keyboard.md](test-keyboard.md) |
 | [`tools/test_command_line.py`](../../tools/test_command_line.py) | Boots in QEMU, types commands over COM1 and the keyboard, checks the answers, `reboot` and `halt` | [test-command-line.md](test-command-line.md) |
+| [`tools/test_paging.py`](../../tools/test_paging.py) | Boots in QEMU: the kernel runs high, a stack overflow into the guard page gives a logged #DF, `peek` of an unmapped page a logged #PF | [test-paging.md](test-paging.md) |
 | [`tools/viz/`](../../tools/viz) | The boot visualiser: start page, recorded replay, live control of QEMU | [visualiser.md](visualiser.md) |
 | [`.gitignore`](../../.gitignore) | Keeps `target/` (build output), `tmp/` (local notes) and `__pycache__/` out of git | — |
 

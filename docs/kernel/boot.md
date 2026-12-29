@@ -2,7 +2,8 @@
 
 [`kernel/src/boot.rs`](../../kernel/src/boot.rs) holds the two things a bootloader needs to start
 the kernel: a **Multiboot header** that tells the loader "this is a kernel, load me", and **`_start`**,
-a few lines of assembly that run first and hand over to Rust.
+a few lines of assembly that run first, turn paging on (step 9) and hand over to Rust in the higher
+half ([paging.md](paging.md)).
 
 ## From power-on to `kmain`
 
@@ -22,9 +23,11 @@ sequenceDiagram
     L->>L: load the ELF segments at their physical addresses (1 MiB), zero .bss
     L->>L: build the Multiboot info (memory map) in low memory
     L->>S: jump to the ELF entry point<br/>32-bit protected mode, paging off, interrupts off<br/>EAX = 0x2BADB002, EBX = info address
+    S->>S: boot page table: physical 0-4 MiB at 0 and at 0xC0000000<br/>CR3, CR0.PG and CR0.WP on
+    S->>S: jmp ecx to _start_high (0xC01xxxxx)
     S->>S: ESP = boot_stack_top, clear EFLAGS, align, push EBX, push EAX
     S->>K: call kmain(magic, multiboot_info)
-    K->>K: check magic, then halt (for now)
+    K->>K: check magic, frames, paging::init (the kernel's own page directory), ...
 ```
 
 ## The Multiboot 1 header
@@ -56,7 +59,7 @@ ELF headers; the optional address fields (flag bit 16) are not needed.
 | What | State | Consequence |
 |------|-------|-------------|
 | CPU mode | 32-bit protected mode, ring 0 | Rust code can run once there is a stack |
-| Paging | Off: addresses are physical | The kernel runs at 1 MiB, where it was linked |
+| Paging | Off: addresses are physical | `_start` runs at its physical address (`.boot`, linked low) and turns paging on before using any high address |
 | Interrupts | Off (`IF` = 0) | Nothing interrupts us until we turn them on at step 7 |
 | `EAX` | `0x2BADB002` | Proves a Multiboot loader started us |
 | `EBX` | Physical address of the Multiboot info | Memory map and modules, parsed at step 8 |
@@ -65,6 +68,10 @@ ELF headers; the optional address fields (flag bit 16) are not needed.
 | `EFLAGS` | Only `IF` = 0 and `VM` = 0 are defined | `_start` clears all flags |
 
 ## `_start`, line by line
+
+`_start` (section `.boot`, physical) first enables paging; the table is in
+[paging.md](paging.md#turning-paging-on-the-boot-stub). It keeps EAX and EBX for `kmain` and ends
+with `mov ecx, offset _start_high; jmp ecx`. `_start_high` (in `.text`, 0xC01xxxxx) then:
 
 | Instruction | Why |
 |-------------|-----|
@@ -80,16 +87,17 @@ ELF headers; the optional address fields (flag bit 16) are not needed.
 | Item | Detail |
 |------|--------|
 | `global_asm!` | The assembly lives in a Rust file. Rust's inline assembly uses Intel syntax |
-| `const` operands | `{magic}`, `{flags}`, `{checksum}`, `{stack_size}` are filled in from Rust constants, so the numbers live in one place |
+| `const` operands | `{magic}`, `{flags}`, `{checksum}`, `{stack_size}`, `{base}` (0xC0000000), `{pte_flags}`, `{high_pde}`, `{cr0_bits}` are filled in from Rust constants, so the numbers live in one place |
 | `.type _start, @function` | Marks `_start` as a function in the symbol table, so gdb and `objdump` treat it as code |
 | `sym crate::kmain` | Inserts the (mangled) symbol name of `kmain`, so it needs no `#[no_mangle]` |
-| `.section .bss.boot_stack, "aw", @nobits` | The stack takes no space in the file; the loader zeroes it |
+| `.section .bss.boot_stack, "aw", @nobits` | The stack takes no space in the file; the loader zeroes it. `linker.ld` puts it right above the guard page |
+| `.section .bss.boot_paging` | The boot page directory and table, 4 KiB aligned, zeroed by the loader |
 | `kmain(magic, multiboot_info)` | `extern "C"`, so the stack arguments pushed by `_start` line up. Halts if `magic` is wrong |
 
 ## Checking it
 
 | Check | Command |
 |-------|---------|
-| Header and entry point in the ELF | `readelf -SW target/i486-os/debug/kernel` shows `.multiboot` at 0x100000; [`tools/check_elf.py`](../toolchain/check-elf.md) |
+| Header and entry point in the ELF | `readelf -SW target/i486-os/debug/kernel` shows `.multiboot` at 0x100000, `.boot` after it, `.text` at 0xC0101000; [`tools/check_elf.py`](../toolchain/check-elf.md) |
 | It boots and `kmain` gets the right arguments | [`tools/test_boot.py`](../toolchain/test-boot.md) |
 | By hand | `cargo run -- --gdb`, then `gdb target/i486-os/debug/kernel -ex 'target remote :1234' -ex 'break kernel::kmain' -ex c` |

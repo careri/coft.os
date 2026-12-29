@@ -6,7 +6,7 @@ buffer.
 ## VGA text mode
 
 At boot the BIOS leaves the video card in text mode 3: 80 columns × 25 rows. The card draws the
-screen from memory at physical address **0xB8000** (see [memory-map.md](memory-map.md)), many
+screen from memory at physical address **0xB8000** (virtual 0xC00B8000 from step 9) (see [memory-map.md](memory-map.md)), many
 times a second. Writing to that memory changes the screen; no I/O ports are needed.
 
 Each cell is 2 bytes (one `u16`), row by row: cell (row, column) is at `0xB8000 + 2 × (row × 80 + column)`.
@@ -48,5 +48,7 @@ The blinking cursor is drawn by the card at the cell in CRTC registers 0x0E (hig
 once per `print!`, not per byte. `status()` does not move it, and a writer on a test buffer never
 touches it.
 
-From step 9 the buffer moves to virtual 0xC00B8000 (the higher half); only the `BUFFER` constant
-changes. `WRITER` and the panic fallback `Writer::for_panic()` both use it.
+From step 9 `BUFFER` is virtual 0xC00B8000: physical 0xB8000 through the direct map
+([paging.md](paging.md)), also mapped by the boot page table from `kmain`'s first line. `WRITER`
+and the panic fallback `Writer::for_panic()` both use it. Tools that read the screen through gdb
+use 0xC00B8000; the QEMU monitor's `xp` reads physical 0xB8000.

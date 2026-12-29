@@ -24,6 +24,7 @@ Prints one `ok` or `FAIL` line per check (with up to 10 offending lines).
 | ELF32 i386 executable | `readelf -h` shows `ELF32`, `Intel 80386`, type `EXEC` | QEMU's Multiboot loader only takes 32-bit ELF |
 | Loaded at 0x100000 | The first `LOAD` segment's physical address is 1 MiB | Matches the linker script; below 1 MiB is BIOS and VGA memory |
 | Entry point is `_start` | The ELF entry address equals the `_start` symbol | The CPU must start in our code, not in some other function |
+| Higher half | Low `LOAD` segments (below 0xC0000000: `.multiboot`, `.boot`) have VMA = LMA, one holds the entry; every high one has VMA = LMA + 0xC0000000 | The loader loads by LMA and jumps to the entry with paging off; the boot stub only maps 0xC0000000 + physical ([paging.md](../kernel/paging.md)) |
 | Multiboot 1 header | Magic `0x1BADB002` at a 4-byte aligned offset in the first 8 KiB of the file, and magic + flags + checksum = 0 | Otherwise QEMU refuses the kernel; this finds it without booting |
 | 486 instructions only, no FPU | See the table below | The target says `cpu: i486` and soft float, and QEMU's `-cpu 486` does not trap everything a 486 lacks |
 

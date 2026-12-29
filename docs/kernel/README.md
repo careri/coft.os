@@ -8,9 +8,9 @@ The kernel binary itself, step by step (see [steps.md](../steps.md)).
 |------|---------|-----|
 | [`kernel/Cargo.toml`](../../kernel/Cargo.toml) | Declares the `kernel` crate: one binary; `cargo test` runs its tests in QEMU | [cargo-toml.md](cargo-toml.md) |
 | [`kernel/build.rs`](../../kernel/build.rs) | Hands the linker script to the linker, rejects unplaced sections | [linker-script.md](linker-script.md#how-the-script-reaches-the-linker) |
-| [`kernel/linker.ld`](../../kernel/linker.ld) | Memory layout: sections at 1 MiB, 4 KiB aligned | [linker-script.md](linker-script.md) |
+| [`kernel/linker.ld`](../../kernel/linker.ld) | Memory layout: `.multiboot`/`.boot` at 1 MiB, the rest linked at 0xC0101000 and loaded at 1 MiB, the guard page | [linker-script.md](linker-script.md) |
 | [`kernel/src/main.rs`](../../kernel/src/main.rs) | `no_std`/`no_main`, `kmain`, `boot_done`, the idle loop, panic handler, test harness attributes | [freestanding.md](freestanding.md), [console.md](console.md), [interrupts.md](interrupts.md#turning-interrupts-on-the-idle-loop) |
-| [`kernel/src/boot.rs`](../../kernel/src/boot.rs) | Multiboot 1 header, boot stack, asm `_start` that calls `kmain` | [boot.md](boot.md) |
+| [`kernel/src/boot.rs`](../../kernel/src/boot.rs) | Multiboot 1 header, boot stack, asm `_start` that turns paging on and jumps to `_start_high`, which calls `kmain` | [boot.md](boot.md) |
 | [`kernel/src/gdt.rs`](../../kernel/src/gdt.rs) | Our GDT: flat kernel and user segments, TSS slots; loads every segment register | [gdt.md](gdt.md) |
 | [`kernel/src/tss.rs`](../../kernel/src/tss.rs) | The main TSS and the double-fault task (its own stack and entry) | [tss.md](tss.md) |
 | [`kernel/src/idt.rs`](../../kernel/src/idt.rs) | The IDT: interrupt gates for exceptions and IRQs, a task gate for the double fault | [interrupts.md](interrupts.md) |
@@ -25,6 +25,7 @@ The kernel binary itself, step by step (see [steps.md](../steps.md)).
 | [`kernel/src/power.rs`](../../kernel/src/power.rs) | `reboot` (8042 reset line, triple-fault fallback), `halt` | [command-line.md](command-line.md#reboot-and-halt-powerrs) |
 | [`kernel/src/multiboot.rs`](../../kernel/src/multiboot.rs) | The Multiboot information: memory map, reserved ranges, modules | [multiboot.md](multiboot.md) |
 | [`kernel/src/frames.rs`](../../kernel/src/frames.rs) | The frame allocator: 4 KiB frames from a bitmap, `alloc`/`free`, the `mem` report | [frames.md](frames.md) |
+| [`kernel/src/paging.rs`](../../kernel/src/paging.rs) | Paging: the kernel page directory, the direct map, read-only code, the guard page, `map`/`unmap`/`translate` | [paging.md](paging.md) |
 | [`kernel/src/port.rs`](../../kernel/src/port.rs) | `inb`/`outb`: I/O port access | [ports.md](ports.md) |
 | [`kernel/src/sync.rs`](../../kernel/src/sync.rs) | `SpinLock<T>` for global state; `CpuShared<T>` for tables the CPU writes (GDT, IDT, TSS) | [spin-lock.md](spin-lock.md) |
 | [`kernel/src/serial.rs`](../../kernel/src/serial.rs) | COM1 (16550 UART): sending, `serial_println!`, receiving on IRQ4 | [serial.md](serial.md) |
@@ -56,4 +57,5 @@ The kernel binary itself, step by step (see [steps.md](../steps.md)).
 | [command-line.md](command-line.md) | The kernel command line: keys from both inputs, the editor, the commands, reboot and halt | 7b |
 | [multiboot.md](multiboot.md) | Reading the Multiboot information: flags, the memory map, what must stay reserved | 8 |
 | [frames.md](frames.md) | The physical frame allocator: two bitmaps, "used wins", lowest first | 8 |
+| [paging.md](paging.md) | Paging and the higher half: low and high half, two-level tables, the boot stub, the direct map, page faults | 9 |
 | [testing.md](testing.md) | `cargo test`: kernel tests inside QEMU, pass or fail through the exit code | 4 |

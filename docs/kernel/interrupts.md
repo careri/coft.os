@@ -166,8 +166,11 @@ stack is filled with 0xA5 in `tss::init`, and the test checks how much was overw
 in the debug build (`core` at opt-level 0), which is why the stack is 16 KiB, not the 4 KiB first
 planned.
 
-#PF cannot happen before paging; its handler is tested at step 9, together with a stack overflow
-into the guard page (the roadmap's original #DF test).
+From step 9 the #PF message decodes its error code (`... address 0x00100000 (read, not present,
+kernel)`), and the test hook also keeps CR2 (`expected::CR2`). The page-fault tests are in
+[paging.md](paging.md#tests); a stack overflow into the guard page gives a logged #DF
+([test_paging.py](../toolchain/test-paging.md)). The double-fault task's `iretd` back loads CR3
+from the main TSS, so both TSSs hold the kernel page directory ([tss.md](tss.md)).
 
 ## Hardware interrupts: the 8259 PICs
 

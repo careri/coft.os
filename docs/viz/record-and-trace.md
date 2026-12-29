@@ -28,7 +28,7 @@ flowchart LR
 
 | Run | QEMU options (through [`run.py`](../toolchain/run-py.md)) | Ends | Writes to `target/viz/record/` |
 |-----|-------------------------------------|------|-------------------|
-| Kernel | `--exec-log trace.log --one-insn --dfilter <__kernel_start>+<size>` | gdb breakpoint at `kernel::boot_done`, then reads the VGA screen | `trace.log`, `com1.txt`, `vga.json` (2000 cells), `meta.json` (QEMU version, stop reason, breakpoint address, SHA-256 of the kernel file), `facts.json` (elfinfo's facts about the booted kernel) |
+| Kernel | `--exec-log trace.log --one-insn --dfilter <__boot_start>+<size>,<__kernel_start>+<size>` (both kernel ranges) | gdb breakpoint at `kernel::boot_done`, then reads the VGA screen | `trace.log`, `com1.txt`, `vga.json` (2000 cells), `meta.json` (QEMU version, stop reason, breakpoint address, SHA-256 of the kernel file), `facts.json` (elfinfo's facts about the booted kernel) |
 | Firmware (`--firmware`) | `--exec-log <named pipe>`: per translation block, no filter | Same breakpoint, then reads 3 bytes at each 2 KiB step in 0xC0000–0xDFFFF | `firmware.json`: block counts per 512 bytes of PC, option ROMs (`55 AA`, size), the last firmware PC before the kernel |
 
 | Option | Meaning |
