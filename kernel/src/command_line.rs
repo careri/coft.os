@@ -10,7 +10,7 @@ use core::sync::atomic::Ordering;
 
 use crate::console::{self, Console};
 use crate::input::Key;
-use crate::{pit, power, rtc, vga};
+use crate::{frames, pit, power, rtc, vga};
 
 pub const PROMPT: &str = "> ";
 /// The prompt and the line fit one screen row, so Backspace never has to go up a row.
@@ -112,6 +112,7 @@ pub static COMMANDS: &[Command] = &[
     Command { name: "echo", help: "echo TEXT: print TEXT", run: echo },
     Command { name: "halt", help: "stop the CPU", run: halt },
     Command { name: "help", help: "list the commands", run: help },
+    Command { name: "mem", help: "free frames and the memory map", run: mem },
     Command { name: "reboot", help: "restart the machine", run: reboot },
     Command { name: "time", help: "the date and time from the RTC, UTC", run: time },
     Command { name: "uptime", help: "seconds and timer ticks since boot", run: uptime },
@@ -160,6 +161,10 @@ fn help(_: &str, out: &mut dyn Write) -> fmt::Result {
         writeln!(out, "{:<8} {}", command.name, command.help)?;
     }
     Ok(())
+}
+
+fn mem(_: &str, out: &mut dyn Write) -> fmt::Result {
+    frames::report(out)
 }
 
 fn reboot(_: &str, out: &mut dyn Write) -> fmt::Result {
@@ -256,5 +261,6 @@ mod tests {
         let help = run("help");
         assert_eq!(help.as_str().lines().count(), COMMANDS.len());
         assert!(help.as_str().contains("reboot   restart the machine\n"));
+        assert!(run("mem").as_str().starts_with("frames: "));
     }
 }

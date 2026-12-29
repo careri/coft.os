@@ -13,9 +13,11 @@
 mod boot;
 mod command_line;
 mod console;
+mod frames;
 mod interrupts;
 mod irq;
 mod keyboard;
+mod multiboot;
 mod pic;
 mod pit;
 mod gdt;
@@ -53,12 +55,15 @@ pub extern "C" fn kmain(magic: u32, multiboot_info: u32) -> ! {
     keyboard::init(); // after pic::init, before `sti`: see keyboard::init
     serial::enable_receive(); // the same, for COM1
 
-    #[cfg(test)]
-    test_main(); // runs every #[test_case], then exits QEMU
-
     if magic != boot::BOOTLOADER_MAGIC {
         panic!("not started by a Multiboot loader: EAX = {magic:#010x}, expected {:#010x}", boot::BOOTLOADER_MAGIC);
     }
+    // SAFETY: the magic proves EBX is the loader's MBI; paging is off. Before the tests, so they
+    // see the real allocator.
+    unsafe { frames::init(multiboot_info) };
+
+    #[cfg(test)]
+    test_main(); // runs every #[test_case], then exits QEMU
 
     println!("Hello from kmain");
     println!("Multiboot info at {multiboot_info:#010x}");
@@ -66,6 +71,8 @@ pub extern "C" fn kmain(magic: u32, multiboot_info: u32) -> ! {
         Some(now) => println!("Time (RTC, UTC): {now}"),
         None => println!("Time: RTC not ready"),
     }
+    // After the rows `test_output.py` reads (0-2).
+    let _ = frames::summary(&mut console::Console);
     serial_println!("(this line goes to COM1 only)");
 
     boot_done();

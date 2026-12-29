@@ -6,7 +6,7 @@
 Boots the kernel in QEMU with COM1 on a Unix socket (`run.py --serial-socket`, logged to a file)
 and the QEMU monitor on another. gdb runs it to `kernel::boot_done` and detaches. Then, after the
 first prompt:
-  * over COM1: `echo hello world`, `time`, `uptime`, `help`, an unknown command, a line edited
+  * over COM1: `echo hello world`, `time`, `uptime`, `help`, `mem`, an unknown command, a line edited
     with Backspace, a line dropped with Ctrl-C, an arrow key (ignored), each answer checked as
     whole lines between the echoed line and the next prompt
   * on the keyboard (monitor `sendkey`): `echo k`
@@ -27,7 +27,9 @@ from qemu_session import QemuSession, SessionError, kernel_path, main_wrapper
 PROMPT = "\n> "
 TIME_LINE = re.compile(r"Time \(RTC, UTC\): (\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)")
 UPTIME_LINE = re.compile(r"uptime \d+ s \(\d+ ticks\)")
-COMMANDS = ["clear", "echo", "halt", "help", "reboot", "time", "uptime"]
+COMMANDS = ["clear", "echo", "halt", "help", "mem", "reboot", "time", "uptime"]
+MEM_SUMMARY = re.compile(r"frames: (\d+) free of (\d+) \((\d+) MiB usable\)")
+MEM_REGION = re.compile(r"0x[0-9a-f]{8}-0x[0-9a-f]{8} (available|reserved|ACPI reclaimable|ACPI NVS|bad)")
 TIME_SLACK = 10
 EFLAGS_IF = 0x200
 
@@ -82,6 +84,7 @@ def test() -> int:
         host_now = datetime.now(timezone.utc)
         results["uptime"] = answer(session, typed(session, "uptime\r"))
         results["help"] = answer(session, typed(session, "help\r"))
+        results["mem"] = answer(session, typed(session, "mem\r"))
         results["nope"] = answer(session, typed(session, "nope\r"))
         results["backspace"] = answer(session, typed(session, "echx\x7fo k\r"))
         results["arrow"] = answer(session, typed(session, "\x1b[Aecho up\r"))
@@ -110,6 +113,10 @@ def test() -> int:
             kernel_now is not None and abs((host_now - kernel_now).total_seconds()) <= TIME_SLACK,
         "uptime: seconds and ticks": len(results["uptime"]) == 1 and bool(UPTIME_LINE.fullmatch(results["uptime"][0])),
         "help: every command, in order": [line.split()[0] for line in results["help"] if line] == COMMANDS,
+        "mem: summary, then the memory map with an available entry at 1 MiB":
+            bool(results["mem"]) and bool(MEM_SUMMARY.fullmatch(results["mem"][0]))
+            and all(MEM_REGION.fullmatch(line) for line in results["mem"][1:])
+            and any(line.startswith("0x00100000-") and line.endswith("available") for line in results["mem"][1:]),
         "unknown command": results["nope"] == ["unknown command: nope (try help)"],
         "Backspace edits the line": results["backspace"] == ["k"],
         "an arrow key is ignored": results["arrow"] == ["up"],
