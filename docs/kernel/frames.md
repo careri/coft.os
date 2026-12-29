@@ -63,13 +63,14 @@ not zeroed; the caller does that where it matters (page tables).
 | `frames::counts()` | (free, total); total = frames with `usable` set |
 | `frames::available_end()` | End of the highest available frame below 4 GiB: where `paging::init` ends the direct map |
 | (all public functions) | Take the lock with interrupts off (`sync::without_interrupts`, [heap.md](heap.md#locking-interrupts-off)) |
-| `frames::summary(out)` | `frames: 7768 free of 7777 (30 MiB usable)` (the boot line; 9 frames hold the kernel page directory and tables) |
+| `frames::summary(out)` | `frames: 7739 free of 7769 (30 MiB usable)` (the boot line; 30 frames already used: 9 for the kernel page directory and tables, 20 for the heap's 4 page tables and first 16 pages, 1 for the task stack window's page table) |
 | `frames::report(out)` | The summary and the memory map: the `mem` command ([command-line.md](command-line.md)) |
 
 Under QEMU `-m 32M`: 7904 available frames above 1 MiB, minus the kernel image (about 500 KiB,
-most of it the two bitmaps) and the strings after it: 7777. `paging::init` then takes 9.
+most of it the two bitmaps) and the strings after it: 7769. `paging::init` then takes 9, `heap::init` 20, `tasks::init` 1.
 
-The allocator is behind a `SpinLock` and never used from an interrupt handler. From step 9 not
+The allocator is behind a `SpinLock` and never used from an interrupt handler. Task stacks
+(step 11) are its first user that gives frames back. From step 9 not
 from an exception handler either: a page-fault handler that allocates could interrupt code holding
 the lock.
 

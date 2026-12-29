@@ -17,7 +17,7 @@ pieces; the heap cuts pages into pieces of any size.
 
 ```
  0xFFFFFFFF ┌──────────────────────────────┐
-            │ (free: task stacks, step 11) │
+            │ task stacks (step 11)        │
  0xF1000000 ├──────────────────────────────┤  START + LIMIT
             │ not mapped yet               │  a write past the mapped end is a page fault
             ├──────────────────────────────┤  mapped end (grows up, whole pages)

@@ -35,7 +35,7 @@ flowchart LR
 |-----------|--------------|-----------------|
 | One CPU, no interrupts | The lock is never contended | Steps 3–6 |
 | An interrupt handler takes a lock the interrupted code holds | The handler spins forever: the holder can't run until the handler returns | From step 7. Fix: take such locks with interrupts disabled |
-| A task switch while a lock is held, then the next task takes it | The same, with a task instead of a handler | From step 11. The heap, `frames` and `paging` locks are already taken with interrupts off (below) |
+| A task switch while a lock is held, then the next task takes it | With IF = 1 the waiter spins until the next tick switches back to the holder: at most one slice lost. With IF = 0 it waits forever | From step 11. The scheduler, heap, `frames` and `paging` locks are taken with interrupts off, so no switch happens while they are held. Rule: never wait for a plain lock with interrupts off unless every holder has them off too ([tasks.md](tasks.md#locks-and-tasks)) |
 | A panic while a lock is held | The holder never releases it | Handled in the panic path with `try_lock` |
 
 ## `without_interrupts`

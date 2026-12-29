@@ -203,12 +203,14 @@ Ports: master 0x20 (command) and 0x21 (data, the mask), slave 0xA0 and 0xA1.
 | 1 | A spurious IRQ7 or IRQ15? Count it in `SPURIOUS` and return | [Below](#spurious-irqs) |
 | 2 | EOI | First, not last: from step 11 the timer handler may switch to another task and come back much later. IF stays 0 until `iret`, so no new interrupt comes in between |
 | 3 | `COUNTS[irq]` + 1 | Per-line counts, for tests and debugging |
-| 4 | IRQ0: `pit::tick()`; IRQ1: `keyboard::interrupt()`; IRQ4: `serial::interrupt()` | The device's own work |
+| 4 | IRQ0: `pit::tick()`, then `tasks::preempt()`; IRQ1: `keyboard::interrupt()`; IRQ4: `serial::interrupt()` | The device's own work. `preempt` may switch to another task: the handler, with its frame on this task's stack, goes on when this task runs again ([tasks.md](tasks.md)) |
 
-**Interrupt handlers never take a lock.** On one CPU, a handler waiting for a lock that the
-interrupted code holds waits forever. So the handlers only touch atomics (the tick count, the
-counters) and the lock-free ring buffers of the keyboard and COM1. All printing happens in the idle loop, never in
-a handler.
+**Interrupt handlers take no lock that code with interrupts on may hold.** On one CPU, a handler
+waiting for a lock that the interrupted code holds waits forever. So the handlers only touch
+atomics (the tick count, the counters) and the lock-free ring buffers of the keyboard and COM1.
+All printing happens in the idle loop, never in a handler. The one lock (step 11): the timer's
+`tasks::preempt` takes the scheduler lock, which every other holder takes with interrupts off, so
+the handler never finds it taken.
 
 ### Spurious IRQs
 
@@ -228,7 +230,8 @@ marker function where the tools stop: [test-boot.md](../toolchain/test-boot.md))
 loop:
     cli
     look: has the uptime second changed? is a scancode waiting?
-    nothing: sti; hlt         (sleep until the next interrupt)
+    nothing: another task ready? sti; yield_now   (step 11)
+             else sti; hlt    (sleep until the next interrupt)
     else:    sti; show the uptime on the status row, hand the keys to the command line
 ```
 

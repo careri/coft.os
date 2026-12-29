@@ -55,7 +55,9 @@ for user programs (step 12) and empty now; the kernel lives in the high 1 GiB:
 
 ```
  0xFFFFFFFF ┌──────────────────────────────┐
-            │ free: task stacks (step 11)  │
+            │ free                         │
+ 0xF1200000 ├──────────────────────────────┤
+            │ task stacks (step 11)        │  64 slots × 32 KiB: 16 KiB guard + 16 KiB stack (tasks.md)
  0xF1000000 ├──────────────────────────────┤
             │ kernel heap (step 10)        │  grows up from 64 KiB, at most 16 MiB (heap.md)
  0xF0000000 ├──────────────────────────────┤  0xC0000000 + 768 MiB: the direct map never goes past
