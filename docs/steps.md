@@ -18,8 +18,8 @@ code comments refer to these numbers.
 | 9 | Paging, and moving the kernel to the higher half (0xC0000000) | done |
 | 10 | Kernel heap: `Box`, `Vec`, `String` | done |
 | 11 | Kernel tasks: context switch, round-robin scheduler | done |
-| 12 | User mode (ring 3) and syscalls (`int 0x80`) | |
-| 13 | Programs and files: ramdisk, ELF loader, blocking syscalls | |
+| 12 | User mode (ring 3) and syscalls (`int 0x80`); user programs as Multiboot modules, a minimal ELF loader | done |
+| 13 | Programs and files: ramdisk, a page directory per process, blocking syscalls | |
 | 14 | Shell, running in ring 3 | |
 | 15 | Optional: our own two-stage bootloader instead of Multiboot | |
 

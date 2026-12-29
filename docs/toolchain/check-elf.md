@@ -7,6 +7,7 @@ before every boot, so `cargo run` never boots a kernel that fails it.
 ```sh
 tools/check_elf.py                                  # target/i486-os/debug/kernel
 tools/check_elf.py target/i486-os/release/kernel
+tools/check_elf.py --user target/user/i486-os/debug/hello …   # user programs (step 12)
 ```
 
 Prints one `ok` or `FAIL` line per check (with up to 10 offending lines).
@@ -16,6 +17,18 @@ Prints one `ok` or `FAIL` line per check (with up to 10 offending lines).
 | 0 | All checks pass |
 | 1 | A check failed |
 | 2 | The kernel file or a tool (`readelf`, `nm`, `objdump`) is missing; one line says which |
+
+## User programs (`--user`)
+
+Each file is a user program ([user programs](../user/README.md)); each line starts with its name
+(`ok    hello: …`). `run.py` runs this on every program before each boot.
+
+| Check | Passes when |
+|-------|-------------|
+| ELF32 i386 executable | As for the kernel |
+| Entry point is `_start` | As for the kernel |
+| Loaded inside 0x400000–0x800000 | Every `LOAD` segment lies in the program window, as the kernel's ELF loader requires ([elf.md](../kernel/elf.md)) |
+| 486 instructions only, no FPU | As for the kernel |
 
 ## Checks
 
@@ -53,7 +66,7 @@ Only the mnemonic is matched (after prefixes such as `lock` or `rep`), so a symb
 
 [`tools/test_check_elf.py`](../../tools/test_check_elf.py) tests the instruction filter and the
 Multiboot check on hand-made input (valid and bad headers, each instruction class, symbol names in
-call operands):
+call operands), the higher-half layout, and the user program window (`window_errors`):
 
 ```sh
 tools/test_check_elf.py

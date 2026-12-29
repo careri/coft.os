@@ -1,0 +1,39 @@
+# User mode test: `test_user.py`
+
+[`tools/test_user.py`](../../tools/test_user.py) checks step 12 from outside: user programs run in
+ring 3, call the kernel, and die alone ([user-mode.md](../kernel/user-mode.md)).
+
+```sh
+tools/test_user.py [path/to/kernel]
+```
+
+## How it works
+
+One boot with COM1 on a socket (run.py builds the programs and loads them as modules), run to
+`kernel::boot_done`, then to the prompt. Over COM1:
+
+| # | Typed | Expected |
+|---|-------|----------|
+| 1 | `run` | The five programs with their sizes |
+| 2 | `run hello`, `uptime` | `hello from ring 3`, `hello exited (18)` |
+| 3 | `run badptr`, `uptime` | `badptr exited (-14)` and nothing printed |
+| 4 | `run cli`, `uptime` | `cli killed: CPU exception #GP general protection (13)` |
+| 5 | `run port`, `uptime` | `port killed: CPU exception #GP general protection (13)` |
+| 6 | `run kmem`, `uptime` | `kmem killed: CPU exception #PF page fault (14), error code 0x5, address 0xc0100000 (read, protection, user)` |
+| 7 | `ps` | Only kmain |
+
+A program runs in its own task, so its lines arrive after the prompt; they are found by pattern
+anywhere in the COM1 text, not by position.
+
+## Checks
+
+| Check | Passes when |
+|-------|-------------|
+| `run` lists | hello, badptr, cli, port, kmem, in that order |
+| hello printed its line | `hello from ring 3` on a line of its own (perhaps after the prompt) |
+| badptr printed nothing | Its exit line came, its text did not |
+| Each program ended | Its last line (table above) came, and `uptime` answered after it: the kernel goes on |
+| `ps` after | Only kmain: every program task was reaped |
+
+Exits 0 if all checks pass, 1 if a check fails, 2 if the kernel or a tool is missing. Takes about
+5 s.

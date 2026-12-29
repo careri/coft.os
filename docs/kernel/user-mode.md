@@ -1,0 +1,144 @@
+# User mode and syscalls
+
+Step 12. A user program runs in ring 3: it cannot touch kernel memory, cannot run privileged
+instructions, and asks the kernel for services with `int 0x80`. A bad program dies alone; the
+kernel goes on. Code: [`user.rs`](../../kernel/src/user.rs), [`syscall.rs`](../../kernel/src/syscall.rs),
+[`elf.rs`](../../kernel/src/elf.rs) ([elf.md](elf.md)); the programs are the
+[`user/` crate](../user/README.md).
+
+## Privilege rings
+
+The x86 has four privilege levels, rings 0 (most) to 3 (least). This OS uses two: ring 0 for the
+kernel, ring 3 for user programs (rings 1 and 2 stay unused, as in most OSes).
+
+| Name | What it is |
+|------|------------|
+| CPL | Current privilege level: the low two bits of CS. Ring 0 while the kernel runs, 3 in a program |
+| DPL | Descriptor privilege level: in each GDT and IDT entry. A segment or gate with DPL 0 is out of reach of ring 3 |
+| RPL | Requested privilege level: the low two bits of a selector (`0x1B` = GDT entry 3, RPL 3) |
+
+What ring 3 may not do (each is a #GP, or a #PF for memory):
+
+| Forbidden | Why it faults |
+|-----------|---------------|
+| `cli`, `sti`, `hlt`, `lgdt`, `mov cr3`, … | Privileged instructions: CPL must be 0 (`cli`/`sti` need CPL ≤ IOPL, and IOPL is 0) |
+| `in`, `out` | CPL > IOPL and the TSS has no I/O permission bitmap (`iomap_base` = 104, the limit) |
+| Read or write kernel memory | Kernel pages have U/S = 0 ([paging.md](paging.md)): a #PF with the "user" bit |
+| `int 3`, `int 0x21`, … | Their gates have DPL 0: only 0x80 has DPL 3 |
+| Load a kernel segment | DPL 0 data segment: #GP |
+
+The GDT's user segments (step 5, [gdt.md](gdt.md)) are flat like the kernel's, DPL 3:
+`USER_CODE` = 0x1B, `USER_DATA` = 0x23. Paging, not segmentation, keeps the kernel safe.
+
+## The U/S bit
+
+Every page directory and page table entry has a U/S bit. Ring 3 may touch a page only if both its
+PDE and its PTE have it. The kernel's pages never do; user pages always do. Writes also need R/W
+in both. The 486 checks this on every access, reads included.
+
+## Memory: one program at a time
+
+| Range | What |
+|-------|------|
+| 0x00400000–0x007FFFFF | The program: its ELF `PT_LOAD` segments, U/S = 1, writable only where the ELF says (`.data`, `.bss`) |
+| 0xBFFFF000–0xBFFFFFFF | The user stack: one page, writable. ESP starts at 0xBFFFFFFC, so at `_start` ESP + 4 is 16-aligned, as after a `call` |
+| 0xC0000000 up | The kernel, U/S = 0 |
+
+The kernel's own page directory is used; the low 3 GiB were empty since step 9. Both user page
+tables are reserved by `user::init` with U/S in their PDE and stay for good, so the free frame
+count is the same before and after a program. All programs use the same addresses, so only one
+runs at a time: `run` while one runs answers `a user program is running`. Step 13 gives each
+process its own page directory.
+
+## Running a program
+
+```mermaid
+flowchart TD
+    run["command `run hello`"] --> spawn["tasks::spawn(name, user_entry, index)"]
+    spawn --> entry["user_entry (ring 0, the task's kernel stack):<br/>ELF segments from 0x00400000, stack page at 0xBFFFF000"]
+    entry --> iret["enter_user: DS ES FS GS = 0x23, registers zeroed,<br/>iret to 0x1B:entry, SS:ESP = 0x23:0xBFFFFFFC, IF = 1"]
+    iret --> prog["program (ring 3)"]
+    prog -->|"int 0x80"| sys["syscall::dispatch on the task's kernel stack"]
+    sys -->|"write"| prog
+    sys -->|"exit"| done["free the user pages, print, tasks::exit"]
+    prog -->|"#GP, #PF, …"| kill["user::kill"] --> done
+```
+
+| Part | How |
+|------|-----|
+| Task | An ordinary kernel task; its name is the program's (`ps` shows it) |
+| Loading | `user_entry` reads the module (a Multiboot module, [multiboot.md](multiboot.md)), checks it ([elf.md](elf.md)), maps fresh zeroed frames and copies the file bytes through the direct map (CR0.WP: the kernel cannot write a read-only page itself) |
+| `enter_user` | Pushes SS, ESP, EFLAGS (0x202), CS, EIP and runs `iret`. The CS it pops has RPL 3, so the CPU drops to ring 3 and also pops SS:ESP. General registers are zeroed first, so no kernel address leaks |
+| Never returns | An interrupt from ring 3 starts at `esp0`, the top of this kernel stack, and overwrites what `user_entry` and `task_entry` left there |
+| Busy flag | Set by `run` before `spawn`; cleared once the pages are freed, or when `spawn` fails |
+
+## Entering the kernel from ring 3
+
+| Step | What happens |
+|------|--------------|
+| 1 | The CPU loads SS:ESP from `ss0:esp0` of the TSS: the task's kernel stack top. `tasks::schedule` sets `esp0` before every switch ([tss.md](tss.md), [tasks.md](tasks.md)) |
+| 2 | It pushes the user SS and ESP, then EFLAGS, CS, EIP (and an error code for some exceptions) |
+| 3 | The stub and `interrupt_common` save the registers and DS, ES, FS, GS, and load the kernel's ([interrupts.md](interrupts.md)) |
+| 4 | `Frame::from_user()` (CS & 3 == 3) tells the handler where it came from; `Frame::esp()` reads the user ESP from the word after EFLAGS |
+
+An interrupt or trap gate clears TF and NT on entry, so a program that sets NT with `popfd` cannot
+turn the kernel's `iret` into a task switch.
+
+## Syscalls
+
+`int 0x80` goes through a trap gate with DPL 3 (type 0xEF): ring 3 may use it, and interrupts stay
+on, so a syscall runs as kernel code of the calling task and can be preempted.
+
+| Register | In | Out |
+|----------|----|-----|
+| EAX | Number | Result: ≥ 0, or −errno |
+| EBX, ECX, EDX | Arguments 1–3 | Unchanged |
+
+| # | Name | Arguments | Result |
+|---|------|-----------|--------|
+| 0 | `exit` | EBX = status | Does not return: pages freed, `NAME exited (STATUS)` printed, the task exits. From ring 0: −ENOSYS |
+| 1 | `write` | EBX = buffer, ECX = length | Bytes printed to the screen and COM1; −EFAULT (bad buffer), −EINVAL (length > 4096) |
+| other | | | −ENOSYS (38) |
+
+**The pointer check** (`user::check_range`): the range does not wrap, ends at or below
+0xC0000000, and every page in it has PRESENT | U/S in both its PDE and its PTE
+(`paging::user_page`). The whole range is checked before anything is printed. Then `write` copies
+256 bytes at a time into a kernel buffer and prints. With one page directory and no `munmap` the
+pages cannot vanish between the check and the copy; step 13 must look at this again.
+
+## Killing a faulting program
+
+Order in `interrupt_handler`:
+
+| Vectors | Go to |
+|---------|-------|
+| 32–47 | `irq::handle` |
+| 0x80 | `syscall::dispatch` |
+| Anything else from ring 3, except NMI | `user::kill` |
+| The rest (ring 0) | The ring 0 path: nested check, test hook, panic |
+
+`user::kill` reads CR2 first (for a #PF), then turns interrupts on, prints
+`NAME killed: CPU exception #GP general protection (13), error code 0x0` and the registers, frees
+the user pages and calls `tasks::exit` from inside the handler. The frame lies on the task's
+kernel stack, which a later `schedule` reaps.
+
+**Rule:** a handler for an exception from ring 3 turns interrupts on before it prints or frees.
+The frame is from CPL 3, so no IRQ is in service and nothing is nested; but another task may have
+been preempted while holding the console lock, and must get to run.
+
+A #DB from ring 3 (the program set TF) kills it too. NMI is never a program's fault: it takes the
+ring 0 path. A double fault goes to its task gate as before and stops the machine.
+
+## The test programs
+
+| Program | Does | Ends |
+|---------|------|------|
+| `hello` | `write("hello from ring 3\n")`, returns the result | `hello exited (18)` |
+| `badptr` | `write` from 0xC0100000 (kernel memory), 16 bytes | `badptr exited (-14)`, nothing printed |
+| `cli` | `cli` | `killed: … #GP general protection (13)` |
+| `port` | `in al, 0x60` | `killed: … #GP general protection (13)` |
+| `kmem` | Reads a byte at 0xC0100000 | `killed: … #PF page fault (14), error code 0x5, address 0xc0100000 (read, protection, user)` |
+
+Kernel tests in `user.rs` run each and check the exit (`user::LAST_EXIT`), that the pages are
+unmapped, that the free frame count is back, and that FS and GS are the kernel's after. From
+outside: [test-user.md](../toolchain/test-user.md).

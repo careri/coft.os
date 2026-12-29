@@ -19,10 +19,10 @@ memory. The timer switches between them, so a busy task cannot stop the rest.
 
 | Part | What |
 |------|------|
-| `Task` | `id`, `name`, `state` (ready, running, exited), saved `esp`, `ticks` (timer ticks while it ran, for `ps`) |
+| `Task` | `id`, `name`, `state` (ready, running, exited), saved `esp`, `ticks` (timer ticks while it ran, for `ps`), `stack_top` (step 12: its `esp0`) |
 | Table | 64 slots of `Option<Task>` in `SCHEDULER`. A slot never moves: its index is also the task's stack slot |
 | Task 0 | `kmain` on the boot stack. `tasks::init` (after `heap::init`) makes it the running task; its idle loop is the command line |
-| `spawn(name, entry)` | Takes a free slot, maps its stack (4 frames), builds the first frame, adds the task as ready. Errors: too many tasks, out of memory (pages mapped so far are freed again) |
+| `spawn(name, entry, arg)` | Starts `entry(arg)` (`extern "C" fn(usize)`; step 12 passes a user program's index). Takes a free slot, maps its stack (4 frames), builds the first frame, adds the task as ready. Errors: too many tasks, out of memory (pages mapped so far are freed again) |
 | `yield_now()` | Switch to the next ready task; this one stays ready |
 | `exit()` | Mark this task exited and switch away; never returns. A task whose function returns exits |
 
@@ -72,13 +72,14 @@ task uses 572 bytes of its 16 KiB stack (test `a_task_that_never_yields_is_preem
    task_entry   the return address of `ret`
    EBP  0
    EBX  entry   the task's function
-   ESI  0
+   ESI  arg     its argument
    EDI  0       ◄─ esp = top − 24
 ```
 
 `task_entry` does `popfd` (the first EFLAGS: a new task starts with interrupts on, even though the
-switch to it ran with them off), `call ebx`, then `call exit`. After `popfd`, ESP is the slot top,
-so at the entry of the task's function ESP + 4 is 16-aligned.
+switch to it ran with them off), `sub esp, 12; push esi` (the argument), `call ebx`, then
+`call exit`. After `popfd`, ESP is the slot top; with the 12 bytes of padding and the argument, at
+the entry of the task's function ESP + 4 is 16-aligned, as cdecl wants.
 
 Tests start their tasks with IF = 0 (`spawn_with(.., FLAGS_NO_IF)`): the tests run with interrupts
 off, a timer interrupt is always pending, and with IF = 1 it would switch at once and decide the
@@ -93,14 +94,14 @@ flowchart TD
     preempt -- yes --> schedule
     yield["yield_now"] --> schedule
     exit["exit"] --> schedule
-    schedule["schedule (interrupts off):<br/>1. reap exited tasks<br/>2. choose the next ready one<br/>3. states, current, slice"] --> switch["switch_stacks"]
+    schedule["schedule (interrupts off):<br/>1. reap exited tasks<br/>2. choose the next ready one<br/>3. states, current, slice, esp0"] --> switch["switch_stacks"]
 ```
 
 | Rule | Why |
 |------|-----|
 | Round robin: the next ready slot after the current one, wrapping; the current task again if none | Simple and fair |
 | `schedule` runs with interrupts off | Nothing can run between choosing and switching |
-| Everything is changed before `switch_stacks`, nothing after | A task that runs for the first time returns into `task_entry`, not into `schedule`: code after the switch would be skipped for it (step 12 adds `esp0` and CR3 here) |
+| Everything is changed before `switch_stacks`, nothing after | A task that runs for the first time returns into `task_entry`, not into `schedule`: code after the switch would be skipped for it. Step 12 sets the TSS's `esp0` here, so an interrupt from ring 3 lands on the new task's kernel stack (step 13 adds CR3) |
 | Reap at the start of `schedule` | Frees stacks of exited tasks other than the running one: a task never frees the stack it runs on |
 | The lock guard is dropped before `switch_stacks` | The other task must be able to take it. With interrupts off and a static table, the pointer to the old task's `esp` stays valid |
 | `preempt` does nothing before `tasks::init` | The timer runs from step 7 |
@@ -148,6 +149,7 @@ flowchart TD
 | `an_exited_task_gives_its_stack_back` | 4 frames taken by `spawn`, all back after the reap; the stack no longer translates |
 | `a_task_stack_has_a_guard_below_it` | The lowest stack page is mapped, the 16 KiB below it are not |
 | `spawn_refuses_more_than_max_tasks` | 63 spawns fill the table, the next gives `TooManyTasks` and adds nothing; every stack frame comes back after the reap. Out of frames in `spawn` is not tested (the real allocator would have to run out) |
+| `schedule_sets_esp0_and_passes_the_argument` | A task sees `esp0` = its own stack top and gets its argument (0x1234); back on task 0, `esp0` is the boot stack top |
 | `the_report_lists_kmain` | `ps` has a `  0  running … kmain` line (not the tick column: its width changes) |
 | [`test_tasks.py`](../toolchain/test-tasks.md) | In QEMU: `count 20` interleaves, `ps` during and after, the uptime keeps growing for 10 s |
 
@@ -155,5 +157,4 @@ flowchart TD
 
 | Step | Change |
 |------|--------|
-| 12 | Each switch sets the TSS's `esp0` (and CR3 per process, in both TSSs): before `switch_stacks` |
 | 13 | A blocked state and wait queues; locks for the RTC and PIT ports |

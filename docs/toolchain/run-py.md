@@ -7,6 +7,7 @@ loaded.
 |-------|--------------|
 | 0. Tools | Exits with status 2 and one line if `qemu-system-i386` is missing |
 | 1. Check | Runs [`tools/check_elf.py`](check-elf.md). If it fails, prints the result and exits with its status without booting. QEMU can't be relied on to catch instructions a 486 lacks (see below), so the static check always runs first |
+| 1b. User programs | Step 12: `cargo build -q -p user --target-dir target/user` (`$CARGO`, else `cargo` on the PATH, else `~/.cargo/bin/cargo`), then `check_elf.py --user` on each. The programs are the `[[bin]]` names in `user/Cargo.toml`. A failed build or check: exit 2 without booting. `--no-user` skips this phase ([user programs](#user-programs)) |
 | 2. Boot | Prints the full QEMU command line to stderr, then *replaces itself* with QEMU (`os.execvp`). Whoever started `run.py` (cargo, a test script) then owns QEMU directly: stopping that process stops QEMU, and QEMU's exit status is the status. In [test mode](#test-mode) it runs QEMU as a child instead |
 
 ## Usage
@@ -19,6 +20,7 @@ loaded.
 | `./run.py <kernel> --gdb-socket <path>` | The same, on a Unix socket; the visualiser's [rsp.py](../viz/rsp.md) uses this |
 | `./run.py <kernel> --monitor-socket <path>` | The QEMU monitor on a Unix socket, for a script: [`test_keyboard.py`](test-keyboard.md) types keys with `sendkey` and reads the screen with `xp`. The machine is not paused |
 | `./run.py <kernel> --serial-file <log> --serial-socket <path>` | COM1 also on a Unix socket, to type into the kernel's command line; the log file still gets everything COM1 writes. [`test_command_line.py`](test-command-line.md) uses it |
+| `./run.py <kernel> --no-user` | Boot without building or loading the user programs (`run` then answers `no user programs`) |
 | `./run.py <kernel> --trace` | Log every interrupt and CPU reset to stderr |
 | `./run.py <kernel> --serial-file <path>` | COM1 to a file instead of the terminal (the tests use this) |
 | `./run.py <kernel-HASH>`, `./run.py <kernel> --test [--timeout S]` | [Test mode](#test-mode): pass or fail |
@@ -52,6 +54,15 @@ run, and QEMU exits with 33 or 35 as its own status. So `cargo test -- --gdb` wa
 visualiser's `server.py target/.../kernel-HASH` can drive it. `--test` together with a debug option
 is an error.
 
+## User programs
+
+The [`user/` crate](../user/README.md) is built in its own target directory, `target/user`: a
+`cargo test` that runs `run.py` holds the lock on `target/`, and a nested build there would wait
+for it forever. Cargo's own cache makes the build quick when nothing changed (about 0.1 s). Every
+program ELF goes to QEMU as one `-initrd a,b,c` argument: QEMU's Multiboot loader loads each file
+as a module, with its path as the module string ([multiboot.md](../kernel/multiboot.md#module-names)).
+A path containing `,` is refused (it is the separator).
+
 ## QEMU options it uses
 
 | Option | Meaning |
@@ -59,6 +70,7 @@ is an error.
 | `-cpu 486` | Emulate a 486. **Not a complete check**: QEMU 10.2 raises #UD (invalid opcode) for `cmov`, `cmpxchg8b` and SSE, but runs `rdtsc`, `cpuid`, MMX, long `nop` and x87 (its 486 has an FPU). That is why `check_elf.py` runs first |
 | `-m 32M` | 32 MiB of RAM, plenty for this OS and small enough to keep memory maps readable |
 | `-kernel <elf>` | QEMU's built-in Multiboot 1 loader: reads the Multiboot header, loads the 32-bit ELF at its physical address, and jumps to it in protected mode (see [boot.md](../kernel/boot.md)) |
+| `-initrd <a>,<b>,…` | (step 12, unless `--no-user`) The user programs, as Multiboot modules |
 | `-nic none` | No network card. QEMU adds an e1000 by default, whose boot ROM runs before the kernel; the OS has no network driver |
 | `-no-reboot` | On a triple fault, exit instead of rebooting in a loop. QEMU exits with status 0, so a status of 0 alone never means success (test mode checks the `isa-debug-exit` value instead) |
 | `-no-shutdown` | (`--gdb`, `--gdb-socket`, `--trace`) Together with `-no-reboot`: on a triple fault, stop the CPU but keep QEMU running, so gdb and the monitor can still inspect the machine |
@@ -96,7 +108,9 @@ In gdb: `break kernel::kmain`, `continue`, `stepi`, `info registers`, `x/8i $eip
 
 ## Unit tests
 
-[`tools/test_run.py`](../../tools/test_run.py) (26 tests, no QEMU): the gdb stub, monitor and
+[`tools/test_run.py`](../../tools/test_run.py) (29 tests, no QEMU): the user programs (`-initrd`
+from the module list, the `,` refusal, the names from `user/Cargo.toml`, a mocked build in
+`main`), the gdb stub, monitor and
 serial socket options and their refusals, the exec log options, and test mode: which file names count as a test build, the QEMU
 options, the refused debug options, the status → pass/fail mapping, and `run_test` on a stand-in
 command that exits 33 or 35 or sleeps past the timeout; SIGTERM to a runner stops its child; a

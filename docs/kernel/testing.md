@@ -33,7 +33,7 @@ flowchart LR
 |------|-------|--------------|
 | `test = true` | [`kernel/Cargo.toml`](../../kernel/Cargo.toml) | `cargo test` builds the kernel binary a second time, with `cfg(test)` |
 | `custom_test_frameworks` | [`main.rs`](../../kernel/src/main.rs), only with `cfg(test)` | A nightly feature: the compiler collects every `#[test_case]` function and passes them to `testing::run`, through a generated `test_main()`. `reexport_test_harness_main` gives that function its name |
-| `test_main()` call | `kmain`, after the console, interrupt tables, PIC, timer, keyboard, the Multiboot magic check, `frames::init`, `paging::init` and `heap::init` | Tests run with a working console, the real frame allocator, the kernel's own page directory (no low mapping) and the heap. `test_main()` never returns, so the rest of `kmain` does not run in a test build |
+| `test_main()` call | `kmain`, after the console, interrupt tables, PIC, timer, keyboard, the Multiboot magic check, `frames::init`, `paging::init`, `heap::init`, `tasks::init` and `user::init` | Tests run with a working console, the real frame allocator, the kernel's own page directory (no low mapping) and the heap. `test_main()` never returns, so the rest of `kmain` does not run in a test build |
 | `run` | [`testing.rs`](../../kernel/src/testing.rs) | Prints `running N tests`, then each test's full path (`core::any::type_name`) and `ok`, all to COM1. Then exits QEMU with *Success* |
 | Panic handler | `testing::panic`, used instead of the normal one in a test build | A failed `assert!` panics: it prints `[failed]` and the message, then exits QEMU with *Failed* |
 | `exit_qemu` | `testing.rs` | Writes the code to I/O port 0xF4, QEMU's `isa-debug-exit` device. QEMU then exits with status (code << 1) \| 1 |
@@ -106,13 +106,16 @@ The count grows with each step; `cargo test` prints it.
 | `ring` | The ring buffer's order, wrap and full case |
 | `input` | COM1 bytes to keys: characters, CR LF as one Enter, control bytes, arrows, other sequences skipped, a lone ESC after 2 ticks |
 | `serial` | A byte received in loopback raises IRQ4 and lands in the input |
-| `command_line` | The editor (echo, Backspace, Ctrl-C, a full line, ignored keys); splitting name and arguments; the table sorted and found; the answers of `echo`, `time`, `uptime`, `help`, `mem` and an unknown command |
+| `command_line` | The editor (echo, Backspace, Ctrl-C, a full line, ignored keys); splitting name and arguments; the table sorted and found; the answers of `echo`, `time`, `uptime`, `help` (lines counted as written: it no longer fits a 512-byte `Text`), `mem` and an unknown command |
 | `vga` (step 7b) | `clear_text` keeps the status row; the hardware cursor follows `print!` |
 | `multiboot` | A fake MBI: the map walked by `size`, every reserved part found, the `mem_upper` fallback, `Range` arithmetic |
 | `frames` | A fake map: reserved and partial frames kept out, the words used, lowest first, bad frees refused, `fill`; the real allocator never returns a reserved frame |
 | `heap` | The bump allocator; the free list (alignment, reuse, coalescing, splitting, full, a 200-block pattern); `Box`/`Vec`/`String`; growth by pages, also for an alignment above a page; a request over the limit |
 | `sync` | `without_interrupts` restores IF, nested too |
 | `tasks` | The first frame; spawn, run, exit, reap; yielding tasks take turns; a task that never yields is preempted (stack depth printed); the stack comes back; the guard below a stack; at most 64 tasks; `ps`. Test tasks start with IF = 0 and do not print ([tasks.md](tasks.md)) |
+| `elf` | A hand-made ELF file read; each bad field refused with its own error ([elf.md](elf.md)) |
+| `user` | The module list is the five programs; `check_range`; each program run to its end: hello exits 18 and every page and frame comes back, FS and GS are the kernel's after, badptr −14, cli and port #GP, kmem #PF; `run` refuses a second program. Program output appears between the test lines ([user-mode.md](user-mode.md)) |
+| `syscall` | An unknown number and `exit` from ring 0 give −ENOSYS; `write` gives −EINVAL and −EFAULT |
 | `paging` | Paging and WP on; the kernel high; the low mapping gone (#PF, CR2); code and constants read-only (#PF error 3); data and the GDT writable; the direct map; the guard page; `map`/`unmap` with `invlpg`; both TSSs' CR3 |
 
 Checked: a deliberately failing `assert_eq!` makes `cargo test` fail with the panic message and

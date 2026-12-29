@@ -20,7 +20,7 @@ The 4 GiB of virtual addresses are split at 0xC0000000:
 
 | Half | Range | Who | Flag |
 |------|-------|-----|------|
-| Low (user space) | 0x00000000 – 0xBFFFFFFF, 3 GiB | User programs from step 12, each with its own. Empty now: any access is a #PF | U/S = 1 from step 12 |
+| Low (user space) | 0x00000000 – 0xBFFFFFFF, 3 GiB | One user program at a time from step 12 (its own page directory from step 13): the program from 0x00400000, its stack page at 0xBFFFF000; the rest is a #PF ([user-mode.md](user-mode.md)) | U/S = 1 |
 | High (kernel space, the higher half) | 0xC0000000 – 0xFFFFFFFF, 1 GiB | The kernel, the same in every address space | U/S = 0: ring 0 only |
 
 So on a system call or an interrupt the kernel is already mapped, whichever program runs. Linux
@@ -102,13 +102,15 @@ Now about 0.7 million.
 | `translate(v)` | Walks the current PD: `Some((physical, flags))` (P, R/W, U/S) or `None` |
 | `map(v, frame, flags)` | Maps one page outside the direct map; allocates a PT if needed. `AlreadyMapped`, `DirectMap` errors |
 | `unmap(v)` | Removes the mapping, `invlpg` drops the TLB entry; returns the frame (not freed) |
-| `reserve_tables(start, end)` | Allocates the PTs for a range now, so its PDEs never change later; the heap reserves its window this way ([heap.md](heap.md)) |
+| `reserve_tables(start, end, flags)` | Allocates the PTs for a range now, so its PDEs never change later and the free frame count does not move when pages come and go; `unmap` keeps a PT. The heap and task stacks reserve their windows this way (`flags` 0); `user::init` the two user ranges with `USER`, so their PDEs have U/S ([heap.md](heap.md), [user-mode.md](user-mode.md)) |
+| `user_page(v, writable)` | Whether ring 3 may access the page: PRESENT and U/S (and R/W if `writable`) in both its PDE and its PTE. The syscall pointer check uses it |
+| `direct_end()` | Physical end of the direct map (the ELF loader checks a module lies below it) |
 | `cr3()` | The current PD |
 
 `map`, `unmap`, `reserve_tables` take the paging lock with interrupts off (`sync::without_interrupts`,
 [heap.md](heap.md#locking-interrupts-off)). The heap (step 10) is the first user of `map`.
 
-Open for step 12: a PT that `map` adds to the kernel half exists only in the kernel PD. Each
+Open for step 13: a PT that `map` adds to the kernel half exists only in the kernel PD. Each
 process's PD needs it too: either create all 256 kernel PTs up front (1 MiB) or copy PDEs 768–1023
 on each change.
 

@@ -69,8 +69,14 @@ No map (bit 6 clear): one available region of `mem_upper` KiB from 1 MiB (bit 0)
 |------|---------|---------|
 | `Info::regions()` | a copy, at most 32 entries (more are counted in `dropped_regions`) | `mem`; after step 9 the MBI may not be mapped |
 | `Info::reserved()` | a copy, at most 48 ranges; more panics (a frame that must stay could be handed out) | the frame allocator |
-| `Info::modules()` | a copy, at most 8 | step 13 (the ramdisk) |
+| `Info::modules()` | a copy, at most 8: each module's range and name | the user programs (step 12, `frames::modules`, [user-mode.md](user-mode.md)); the ramdisk (step 13) |
 | `memory_map(addr)` | an iterator over the MBI itself, every entry | building the bitmap, so no entry is lost even past 32 |
+
+## Module names
+
+QEMU's `-initrd a,b,c` loads each file as a module, with its path as the module string. `Info`
+keeps the name: the last path part, up to the first space, at most 32 bytes
+(`target/user/i486-os/debug/hello` → `hello`). `run NAME` finds a program by it.
 
 ## Tests
 

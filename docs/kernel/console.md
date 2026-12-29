@@ -68,5 +68,6 @@ not started by a Multiboot loader: EAX = 0x00000000, expected 0x2badb002
 | Item | Use |
 |------|-----|
 | `console::erase()` | The command line's Backspace on both outputs: on screen 0x08 (one cell back, blanked); on COM1 `\x08 \x08` (back, overwrite with a space, back: what a terminal expects) |
+| `console::write_bytes(bytes)` | A user program's `write` (step 12): raw bytes on both outputs; outside printable ASCII a block on screen; `\n` as `\r\n` on COM1 |
 | `console::Console` | `print!` as a `fmt::Write`: commands write their answer to a `&mut dyn Write`, which is `Console` on the real command line and a text buffer in the tests |
 | The hardware cursor | `_print` moves the blinking cursor once per `print!`, after the text ([vga.md](vga.md)) |

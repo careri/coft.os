@@ -27,8 +27,8 @@ programs. Paging (step 9) does the real memory protection. Linux does the same.
 | 0 | 0x00 | Null. Required; loading it is allowed, using it faults | — | — |
 | 1 | 0x08 | Kernel code: ring 0, execute and read | 0x9B | now: CS |
 | 2 | 0x10 | Kernel data: ring 0, read and write | 0x93 | now: DS, ES, FS, GS, SS |
-| 3 | 0x1B | User code: ring 3 | 0xFB | step 12 |
-| 4 | 0x23 | User data: ring 3 | 0xF3 | step 12 |
+| 3 | 0x1B | User code: ring 3 | 0xFB | step 12: CS of a user program (`iret` in `user::enter_user`) |
+| 4 | 0x23 | User data: ring 3 | 0xF3 | step 12: its DS, ES, FS, GS, SS ([user-mode.md](user-mode.md)) |
 | 5 | 0x28 | Main TSS: base `tss::MAIN`, limit 103, byte granularity | 0x89 (0x8B once busy) | step 6: `ltr` |
 | 6 | 0x30 | Double-fault TSS: base `tss::DOUBLE_FAULT`, limit 103 | 0x89 | step 6: IDT vector 8's task gate ([tss.md](tss.md)) |
 

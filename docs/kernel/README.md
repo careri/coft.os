@@ -13,8 +13,8 @@ The kernel binary itself, step by step (see [steps.md](../steps.md)).
 | [`kernel/src/boot.rs`](../../kernel/src/boot.rs) | Multiboot 1 header, boot stack, asm `_start` that turns paging on and jumps to `_start_high`, which calls `kmain` | [boot.md](boot.md) |
 | [`kernel/src/gdt.rs`](../../kernel/src/gdt.rs) | Our GDT: flat kernel and user segments, TSS slots; loads every segment register | [gdt.md](gdt.md) |
 | [`kernel/src/tss.rs`](../../kernel/src/tss.rs) | The main TSS and the double-fault task (its own stack and entry) | [tss.md](tss.md) |
-| [`kernel/src/idt.rs`](../../kernel/src/idt.rs) | The IDT: interrupt gates for exceptions and IRQs, a task gate for the double fault | [interrupts.md](interrupts.md) |
-| [`kernel/src/interrupts.rs`](../../kernel/src/interrupts.rs) | Interrupt stubs 0–47, the frame, the Rust handler, the double-fault task, the test hook | [interrupts.md](interrupts.md) |
+| [`kernel/src/idt.rs`](../../kernel/src/idt.rs) | The IDT: interrupt gates for exceptions and IRQs, a task gate for the double fault, the ring 3 trap gate 0x80 | [interrupts.md](interrupts.md) |
+| [`kernel/src/interrupts.rs`](../../kernel/src/interrupts.rs) | Interrupt stubs 0–47 and 0x80, the frame (ring 0 and ring 3), the Rust handler, the double-fault task, the test hook | [interrupts.md](interrupts.md) |
 | [`kernel/src/pic.rs`](../../kernel/src/pic.rs) | The 8259 PICs: remap to 32–47, mask, EOI, spurious IRQs | [interrupts.md](interrupts.md#hardware-interrupts-the-8259-pics) |
 | [`kernel/src/irq.rs`](../../kernel/src/irq.rs) | IRQ dispatch: EOI, counts, the timer and keyboard handlers | [interrupts.md](interrupts.md#the-irq-handler-irqhandle) |
 | [`kernel/src/pit.rs`](../../kernel/src/pit.rs) | The timer: 100 Hz, the tick count, the uptime | [pit.md](pit.md) |
@@ -28,6 +28,9 @@ The kernel binary itself, step by step (see [steps.md](../steps.md)).
 | [`kernel/src/paging.rs`](../../kernel/src/paging.rs) | Paging: the kernel page directory, the direct map, read-only code, the guard page, `map`/`unmap`/`translate` | [paging.md](paging.md) |
 | [`kernel/src/heap.rs`](../../kernel/src/heap.rs), [`heap/free_list.rs`](../../kernel/src/heap/free_list.rs), [`heap/bump.rs`](../../kernel/src/heap/bump.rs) | The kernel heap: the window at 0xF0000000, the global allocator, growth; the free list; the bump allocator (tests only) | [heap.md](heap.md) |
 | [`kernel/src/tasks.rs`](../../kernel/src/tasks.rs) | Kernel tasks: the table, `switch_stacks`, `task_entry`, spawn/yield/exit, the round-robin scheduler, `ps` | [tasks.md](tasks.md) |
+| [`kernel/src/user.rs`](../../kernel/src/user.rs) | User programs: load from a module, enter ring 3 (`iret`), exit, kill on an exception, free; `check_range`; `run` | [user-mode.md](user-mode.md) |
+| [`kernel/src/syscall.rs`](../../kernel/src/syscall.rs) | `int 0x80`: `exit`, `write` | [user-mode.md](user-mode.md#syscalls) |
+| [`kernel/src/elf.rs`](../../kernel/src/elf.rs) | Checks a user program's ELF, lists its `PT_LOAD` segments | [elf.md](elf.md) |
 | [`kernel/src/port.rs`](../../kernel/src/port.rs) | `inb`/`outb`: I/O port access | [ports.md](ports.md) |
 | [`kernel/src/sync.rs`](../../kernel/src/sync.rs) | `SpinLock<T>` for global state; `without_interrupts`; `CpuShared<T>` for tables the CPU writes (GDT, IDT, TSS) | [spin-lock.md](spin-lock.md) |
 | [`kernel/src/serial.rs`](../../kernel/src/serial.rs) | COM1 (16550 UART): sending, `serial_println!`, receiving on IRQ4 | [serial.md](serial.md) |
@@ -62,4 +65,6 @@ The kernel binary itself, step by step (see [steps.md](../steps.md)).
 | [paging.md](paging.md) | Paging and the higher half: low and high half, two-level tables, the boot stub, the direct map, page faults | 9 |
 | [heap.md](heap.md) | The kernel heap: the window, the free list (first fit, split, coalesce), growth, the bump allocator, interrupts off while locked | 10 |
 | [tasks.md](tasks.md) | Kernel tasks: the context switch, a new task's first frame, the scheduler, stacks with guards, locks and tasks | 11 |
+| [user-mode.md](user-mode.md) | Privilege rings, the U/S bit, entering ring 3 with `iret`, `esp0`, syscalls and the pointer check, killing a faulting program | 12 |
+| [elf.md](elf.md) | The minimal ELF loader: checks and loading | 12 |
 | [testing.md](testing.md) | `cargo test`: kernel tests inside QEMU, pass or fail through the exit code | 4 |

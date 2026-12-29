@@ -7,7 +7,7 @@ A Task State Segment (TSS) is a 104-byte block in memory that the CPU itself rea
 
 | Use | When | This kernel |
 |-----|------|-------------|
-| Stack switch | An interrupt or exception arrives while ring 3 runs: the CPU loads the ring 0 stack from `SS0:ESP0` of the current TSS | From step 12 (user mode). `SS0` = 0x10 now; `ESP0` is set per task then |
+| Stack switch | An interrupt or exception arrives while ring 3 runs: the CPU loads the ring 0 stack from `SS0:ESP0` of the current TSS | Step 12 ([user-mode.md](user-mode.md)): `SS0` = 0x10; `ESP0` = the running task's kernel stack top, written by `tasks::schedule` (`tss::set_esp0`) before every switch, with interrupts off ([tasks.md](tasks.md)). Task 0's is the boot stack top |
 | Hardware task switch | A task gate, or a far `jmp`/`call` to a TSS selector: the CPU saves every register into the current TSS and loads every register from the other | Only for the double fault |
 | I/O permissions | Ring 3 `in`/`out` are checked against a bitmap at `iomap_base` | No bitmap (`iomap_base` = 104, beyond the limit): ring 3 gets no ports |
 
@@ -81,7 +81,8 @@ leaves. Both directions matter:
 
 `tss::init` writes the boot page directory into both; `paging::init` calls `tss::set_cr3` with the
 kernel's own. Left at 0, the return would load a page directory at address 0 and triple fault.
-Step 12: every CR3 change must update the running task's TSS too. The GDT stays writable (its
+Every CR3 change must update the main TSS too; step 12 keeps one page directory, so CR3 does not
+change yet (step 13: a page directory per process). The GDT stays writable (its
 `CpuShared` static is in `.bss`), so the CPU can set the busy bit; a paging test checks its page.
 
 ## Checks

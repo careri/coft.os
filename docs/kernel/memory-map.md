@@ -7,6 +7,8 @@ Where things are in the first megabytes of a PC's physical memory, and where the
  RAM top    ┌──────────────────────────────┐  32 MiB with run.py's -m 32M
             │ free memory                  │  handed out by the frame allocator (step 8)
             │ cmdline, loader name strings │  QEMU puts them here; reserved
+            │ modules (user programs)      │  step 12: run.py's -initrd; reserved. Must stay small:
+            │                              │  paging::init needs frames below 4 MiB
  ~kernel end├──────────────────────────────┤  __kernel_end
             │ .bss  (boot stack, bitmaps)  │
             │ .data                        │
@@ -51,7 +53,7 @@ See [frames.md](frames.md) for how the allocator turns this into free frames.
 ## Virtual memory (from step 9)
 
 With paging on, every address the CPU uses is virtual ([paging.md](paging.md)). The low 3 GiB are
-for user programs (step 12) and empty now; the kernel lives in the high 1 GiB:
+for the user program (step 12, [user-mode.md](user-mode.md)); the kernel lives in the high 1 GiB:
 
 ```
  0xFFFFFFFF ┌──────────────────────────────┐
@@ -69,8 +71,13 @@ for user programs (step 12) and empty now; the kernel lives in the high 1 GiB:
  0xC0101000 │   (= physical 0x101000)      │
             │ VGA 0xC00B8000, BIOS areas   │
  0xC0000000 ├──────────────────────────────┤
-            │ user space (step 12):        │  not mapped: any access is a page fault
-            │ nothing yet                  │
+            │ user stack page              │  0xBFFFF000, U/S RW, while a program runs (step 12)
+ 0xBFFFF000 ├──────────────────────────────┤
+            │ not mapped                   │  any access is a page fault
+ 0x00800000 ├──────────────────────────────┤
+            │ user program (step 12)       │  its ELF segments, U/S; one page table
+ 0x00400000 ├──────────────────────────────┤
+            │ not mapped                   │  null pointers fault
  0x00000000 └──────────────────────────────┘
 ```
 
