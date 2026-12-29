@@ -9,7 +9,8 @@ the gdb Remote Serial Protocol (rsp.py). Step over, Step out and Run to continue
 breakpoint, which is removed at the next stop. Step out finds the return address with a static pass
 over the function's code (stackdelta.py). On each stop the server reads the registers, the CS base and HLT flag
 (`info registers`), the VGA screen (`xp`, physical) and COM1, and pushes them to every open page
-over Server-Sent Events.
+over Server-Sent Events. While running, the same is read and pushed at each halt check (every
+HALT_POLL seconds), with `sampled_at`, so the page follows a kernel that never stops.
 
     GET  /             the page (built from the kernel and target/viz/boot.json, live controls on)
     GET  /api/state    the current state as JSON
@@ -510,7 +511,10 @@ class Live:
                         stuck = info["halted"] and not registers["eflags"] & IF
                         if not stuck and pc not in self.temporary:
                             # Running, or idling until an interrupt, and no breakpoint reached
-                            # meanwhile: invisible to the guest.
+                            # meanwhile: invisible to the guest. The page gets what the target
+                            # looks like now, so it follows a running kernel once a second.
+                            self.publish({**self._read("running", None), "note": self.state.get("note"),
+                                          "sampled_at": time.time()})
                             self.polling = False
                             gdb.cont()
                             check_at = time.monotonic() + HALT_POLL
@@ -582,6 +586,10 @@ class Live:
         return CodeMap(facts), None
 
     def _snapshot(self, status: str, stop: str) -> None:
+        self.publish(self._read(status, stop))
+
+    def _read(self, status: str, stop: str | None) -> dict:
+        """The target's state; it must be stopped (paused, or stopped for a halt check)."""
         gdb = self.gdb
         registers = gdb.registers()
         info = parse_info_registers(gdb.monitor("info registers"))
@@ -594,7 +602,7 @@ class Live:
         top = (info["segments"]["ss"]["base"] + registers["esp"]) & 0xFFFFFFFF
         words = parse_xp(gdb.monitor(f"x /{STACK_WORDS}wx {top:#x}"), 4)
         stack = [{"address": top + 4 * i, "value": words.get(top + 4 * i)} for i in range(STACK_WORDS)]
-        self.publish({
+        return {
             "status": status, "stop": stop, "note": None,
             "registers": registers, "segments": info["segments"], "halted": info["halted"],
             "cr0": info["cr0"], "pc": pc, "stack": stack,
@@ -603,7 +611,7 @@ class Live:
             "kernel_sha256": self.kernel_sha256,
             "warning": self.code_problem,
             "rate": self.rate,
-        })
+        }
 
 
 class PageCache:

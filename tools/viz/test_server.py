@@ -622,6 +622,22 @@ class HaltDetection(unittest.TestCase):
         wait_for(live, "paused")
         self.assertIsNone(live.state["note"])
 
+    def test_running_state_is_sampled_at_each_check(self):
+        live, gdb = self.running()
+        q = live.subscribe()
+        self.addCleanup(live.unsubscribe, q)
+        time.sleep(0.3)
+        self.assertEqual(live.state["status"], "running")
+        self.assertIn("sampled_at", live.state)
+        self.assertIn("registers", live.state)
+        samples = []
+        while not q.empty():
+            samples.append(q.get_nowait())
+        self.assertGreaterEqual(sum(1 for s in samples if s.get("sampled_at")), 2)
+        live.control("pause")
+        wait_for(live, "paused")
+        self.assertNotIn("sampled_at", live.state)
+
     def test_halted_pauses_with_the_function(self):
         live, _ = self.running(halt_at=0xFFF0)
         wait_for(live, "paused")

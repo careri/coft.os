@@ -87,8 +87,11 @@ Temporary breakpoints are removed at the next stop (also after Pause) and forgot
 Reset, so a later Run never stops at an old target.
 
 One action runs at a time (a lock); the animate thread takes the same lock for each step, so an action waits at most one step. Any failure inside Start closes that QEMU again and sets
-`exited`, so a later Start never makes a second QEMU. While the state is not `paused` the page greys
-the registers, stack and screen: they are from the last stop. A waiter from before a Stop or Reset sees a newer generation
+`exited`, so a later Start never makes a second QEMU. While running, each halt check (every second)
+also reads the registers, stack, screen and COM1 and pushes them with `sampled_at`, so the page
+follows a kernel that never stops (since step 7 it idles with interrupts on); the status line shows
+"refreshed" and the time. Otherwise, while the state is not `paused`, the page greys the
+registers, stack and screen: they are from the last stop. A waiter from before a Stop or Reset sees a newer generation
 number and quits without publishing. If the connection breaks, the state becomes `exited` and
 Start works again.
 

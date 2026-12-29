@@ -94,6 +94,9 @@ function initLive() {
     if (state.status === "paused" && state.stop) parts.push(`(${state.stop})`);
     if (state.status === "animating") parts.push(`at ${state.rate}/s`);
     if (state.halted) parts.push("· CPU halted (hlt)");
+    // While running the server samples the target once a second (halt check).
+    const sampled = state.status === "running" && state.sampled_at;
+    if (sampled) parts.push(`· refreshed ${new Date(state.sampled_at * 1000).toLocaleTimeString()}`);
     // The running QEMU loaded the kernel as it was at Start; the page follows the file on disk.
     if (state.kernel_sha256 && state.kernel_sha256 !== FACTS.kernel.sha256) {
       parts.push("· kernel changed since Start: Reset to load it");
@@ -106,9 +109,11 @@ function initLive() {
     liveState = state.status === "paused" ? state : null;
     const body = document.getElementById("live-body");
     body.hidden = !state.registers;
-    // Registers, stack and screen are from the last stop: greyed while not paused.
-    body.classList.toggle("stale", state.status !== "paused");
-    body.title = state.status === "paused" ? "" : "values from the last stop";
+    // Registers, stack and screen: greyed while they are from the last stop. While running they
+    // come from the latest sample (at most a second old), so they stay bright.
+    body.classList.toggle("stale", state.status !== "paused" && !sampled);
+    body.title = state.status === "paused" ? "" : sampled ? "sampled while running, once a second"
+                                                         : "values from the last stop";
     if (!state.registers) { marker.hidden = true; return; }
     const r = state.registers, seg = state.segments;
     const protectedMode = (state.cr0 & 1) === 1;
