@@ -91,7 +91,7 @@ buffer in the tests.
 | `halt` | `halted` | `power::halt()`: `cli`, then `hlt` for good. The visualiser shows "halted in kernel::halt_forever" |
 | `help` | `name     help text`, one line per command | From the table, so new commands appear by themselves |
 | `map ADDR` | `0xc00b8000 -> 0x000b8000 rw`, or `0x00100000 not mapped` | `paging::translate` ([paging.md](paging.md)); `0x` hex or decimal |
-| `mem` | `frames: 7768 free of 7777 (30 MiB usable)`, then one line per memory map entry: `0x00100000-0x01fdffff available` | `frames::report` ([frames.md](frames.md)) |
+| `mem` | `frames: 7768 free of 7777 (30 MiB usable)`, then one line per memory map entry: `0x00100000-0x01fdffff available`, then `heap: 64 KiB mapped, 0 bytes used, 1 free blocks, largest 65536 bytes` | `frames::report` ([frames.md](frames.md)), `heap::report` ([heap.md](heap.md)) |
 | `peek ADDR` | `0xc00b8000: 0x0720073e` (the cells "> " after `clear`) | Reads 4 bytes. An unmapped address panics with the page-fault message, on purpose |
 | `reboot` | `rebooting` | `power::reboot()`, below. Under `run.py` QEMU exits (`-no-reboot`) |
 | `time` | `Time (RTC, UTC): 2026-12-28 12:00:00` | The boot line's format ([rtc.md](rtc.md)); `Time: RTC not ready` if the clock does not answer |
@@ -110,7 +110,7 @@ fn uptime(_: &str, out: &mut dyn Write) -> fmt::Result {
 }
 ```
 
-Added so far: `mem` (step 8), `map` and `peek` (step 9). Expected next: `ps` at step 11.
+Added so far: `mem` (step 8, its heap line step 10), `map` and `peek` (step 9). Expected next: `ps` at step 11.
 
 ## Reboot and halt: `power.rs`
 
@@ -132,5 +132,5 @@ Added so far: `mem` (step 8), `map` and `peek` (step 9). Expected next: `ps` at 
 | `command_line::the_editor_echoes_erases_and_submits`, `ctrl_c_drops_the_line`, `a_full_line_takes_no_more` | The editor table |
 | `command_line::lines_split_into_name_and_arguments` | Splitting, empty and blank lines |
 | `command_line::the_table_is_sorted_and_found` | Names in order, each found, an unknown one not |
-| `command_line::commands_answer` | `echo`, `time`, `uptime`, `help`, `mem`, an unknown command, into a text buffer |
+| `command_line::commands_answer` | `echo`, `time`, `uptime`, `help`, `mem` (with its heap line), an unknown command, into a text buffer |
 | [`test_command_line.py`](../toolchain/test-command-line.md) | In QEMU: commands over COM1 (`mem` included) and the keyboard, `reboot`, `halt` |

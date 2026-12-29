@@ -102,7 +102,11 @@ Now about 0.7 million.
 | `translate(v)` | Walks the current PD: `Some((physical, flags))` (P, R/W, U/S) or `None` |
 | `map(v, frame, flags)` | Maps one page outside the direct map; allocates a PT if needed. `AlreadyMapped`, `DirectMap` errors |
 | `unmap(v)` | Removes the mapping, `invlpg` drops the TLB entry; returns the frame (not freed) |
+| `reserve_tables(start, end)` | Allocates the PTs for a range now, so its PDEs never change later; the heap reserves its window this way ([heap.md](heap.md)) |
 | `cr3()` | The current PD |
+
+`map`, `unmap`, `reserve_tables` take the paging lock with interrupts off (`sync::without_interrupts`,
+[heap.md](heap.md#locking-interrupts-off)). The heap (step 10) is the first user of `map`.
 
 Open for step 12: a PT that `map` adds to the kernel half exists only in the kernel PD. Each
 process's PD needs it too: either create all 256 kernel PTs up front (1 MiB) or copy PDEs 768–1023
@@ -144,6 +148,6 @@ stack: a fault while delivering a fault is a double fault, which runs on its own
 | `data_and_the_cpu_tables_are_writable` | A `.bss` static and the GDT's page (the CPU writes the TSS busy bit) |
 | `the_direct_map_covers_ram_and_vga` | 0xC00B8000 → 0xB8000; the first and last frame; nothing past the end |
 | `the_guard_page_is_not_mapped` | Not present, the stack page above it is |
-| `a_mapped_page_works_until_unmapped` | `map`, write, read back through the direct map, `unmap`, then a read faults (`invlpg` worked) |
+| `a_mapped_page_works_until_unmapped` | At 0xFF000000, above the heap window: `map`, write, read back through the direct map, `unmap`, then a read faults (`invlpg` worked) |
 | `both_tss_load_the_kernel_directory` | `MAIN.cr3` = `DOUBLE_FAULT.cr3` = CR3 |
 | [`test_paging.py`](../toolchain/test-paging.md) | In QEMU: guard page → logged #DF, `peek` → logged #PF, `map` |

@@ -16,7 +16,7 @@ code comments refer to these numbers.
 | 7b | Optional: kernel command line (`help`, `time`, `uptime`, `clear`, `echo`, `reboot`, `halt`), typed on the keyboard or over COM1 | done |
 | 8 | Physical memory: Multiboot memory map, frame allocator, reserved ranges | done |
 | 9 | Paging, and moving the kernel to the higher half (0xC0000000) | done |
-| 10 | Kernel heap: `Box`, `Vec`, `String` | |
+| 10 | Kernel heap: `Box`, `Vec`, `String` | done |
 | 11 | Kernel tasks: context switch, round-robin scheduler | |
 | 12 | User mode (ring 3) and syscalls (`int 0x80`) | |
 | 13 | Programs and files: ramdisk, ELF loader, blocking syscalls | |

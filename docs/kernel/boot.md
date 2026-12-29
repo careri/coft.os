@@ -27,7 +27,7 @@ sequenceDiagram
     S->>S: jmp ecx to _start_high (0xC01xxxxx)
     S->>S: ESP = boot_stack_top, clear EFLAGS, align, push EBX, push EAX
     S->>K: call kmain(magic, multiboot_info)
-    K->>K: check magic, frames, paging::init (the kernel's own page directory), ...
+    K->>K: check magic, frames, paging::init (the kernel's own page directory), heap::init, ...
 ```
 
 ## The Multiboot 1 header

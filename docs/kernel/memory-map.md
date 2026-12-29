@@ -55,8 +55,11 @@ for user programs (step 12) and empty now; the kernel lives in the high 1 GiB:
 
 ```
  0xFFFFFFFF ┌──────────────────────────────┐
-            │ free: heap (step 10),        │
-            │ task stacks (step 11)        │
+            │ free: task stacks (step 11)  │
+ 0xF1000000 ├──────────────────────────────┤
+            │ kernel heap (step 10)        │  grows up from 64 KiB, at most 16 MiB (heap.md)
+ 0xF0000000 ├──────────────────────────────┤  0xC0000000 + 768 MiB: the direct map never goes past
+            │ (unused with less RAM)       │
             ├──────────────────────────────┤  0xC0000000 + end of RAM (32 MiB: ~0xC1FE0000)
             │ direct map of physical RAM   │  phys_to_virt(p) = p + 0xC0000000
             │   kernel .bss .data   RW     │  guard page below the boot stack: not mapped

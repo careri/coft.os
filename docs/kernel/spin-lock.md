@@ -35,7 +35,24 @@ flowchart LR
 |-----------|--------------|-----------------|
 | One CPU, no interrupts | The lock is never contended | Steps 3–6 |
 | An interrupt handler takes a lock the interrupted code holds | The handler spins forever: the holder can't run until the handler returns | From step 7. Fix: take such locks with interrupts disabled |
+| A task switch while a lock is held, then the next task takes it | The same, with a task instead of a handler | From step 11. The heap, `frames` and `paging` locks are already taken with interrupts off (below) |
 | A panic while a lock is held | The holder never releases it | Handled in the panic path with `try_lock` |
+
+## `without_interrupts`
+
+`sync::without_interrupts(f)` (step 10) runs `f` with interrupts off and turns them back on only if
+they were on before, so it nests:
+
+```rust
+let flags: u32;
+asm!("pushfd", "pop {}", "cli", out(reg) flags); // EFLAGS into a register, ESP unchanged
+let result = f();
+if flags & (1 << 9) != 0 { asm!("sti") }        // IF was set: set it again
+```
+
+EFLAGS goes into a variable, not onto the stack for the length of `f`: an `asm!` block must leave
+ESP as it found it, because the compiler may address locals relative to ESP. Used by the heap,
+`frames` and `paging` for their locks ([heap.md](heap.md#locking-interrupts-off)).
 
 The crate `spin` offers the same thing. This one is written out because it is small and shows how
 a lock is built from one atomic instruction.

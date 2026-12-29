@@ -26,8 +26,9 @@ The kernel binary itself, step by step (see [steps.md](../steps.md)).
 | [`kernel/src/multiboot.rs`](../../kernel/src/multiboot.rs) | The Multiboot information: memory map, reserved ranges, modules | [multiboot.md](multiboot.md) |
 | [`kernel/src/frames.rs`](../../kernel/src/frames.rs) | The frame allocator: 4 KiB frames from a bitmap, `alloc`/`free`, the `mem` report | [frames.md](frames.md) |
 | [`kernel/src/paging.rs`](../../kernel/src/paging.rs) | Paging: the kernel page directory, the direct map, read-only code, the guard page, `map`/`unmap`/`translate` | [paging.md](paging.md) |
+| [`kernel/src/heap.rs`](../../kernel/src/heap.rs), [`heap/free_list.rs`](../../kernel/src/heap/free_list.rs), [`heap/bump.rs`](../../kernel/src/heap/bump.rs) | The kernel heap: the window at 0xF0000000, the global allocator, growth; the free list; the bump allocator (tests only) | [heap.md](heap.md) |
 | [`kernel/src/port.rs`](../../kernel/src/port.rs) | `inb`/`outb`: I/O port access | [ports.md](ports.md) |
-| [`kernel/src/sync.rs`](../../kernel/src/sync.rs) | `SpinLock<T>` for global state; `CpuShared<T>` for tables the CPU writes (GDT, IDT, TSS) | [spin-lock.md](spin-lock.md) |
+| [`kernel/src/sync.rs`](../../kernel/src/sync.rs) | `SpinLock<T>` for global state; `without_interrupts`; `CpuShared<T>` for tables the CPU writes (GDT, IDT, TSS) | [spin-lock.md](spin-lock.md) |
 | [`kernel/src/serial.rs`](../../kernel/src/serial.rs) | COM1 (16550 UART): sending, `serial_println!`, receiving on IRQ4 | [serial.md](serial.md) |
 | [`kernel/src/vga.rs`](../../kernel/src/vga.rs) | VGA text screen: cursor, wrapping, scrolling, colours | [vga.md](vga.md) |
 | [`kernel/src/rtc.rs`](../../kernel/src/rtc.rs) | CMOS real-time clock: the date and time | [rtc.md](rtc.md) |
@@ -58,4 +59,5 @@ The kernel binary itself, step by step (see [steps.md](../steps.md)).
 | [multiboot.md](multiboot.md) | Reading the Multiboot information: flags, the memory map, what must stay reserved | 8 |
 | [frames.md](frames.md) | The physical frame allocator: two bitmaps, "used wins", lowest first | 8 |
 | [paging.md](paging.md) | Paging and the higher half: low and high half, two-level tables, the boot stub, the direct map, page faults | 9 |
+| [heap.md](heap.md) | The kernel heap: the window, the free list (first fit, split, coalesce), growth, the bump allocator, interrupts off while locked | 10 |
 | [testing.md](testing.md) | `cargo test`: kernel tests inside QEMU, pass or fail through the exit code | 4 |

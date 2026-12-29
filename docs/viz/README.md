@@ -28,7 +28,7 @@ addresses with the kernel's own ranges: the low boot stub `__boot_start`..`__boo
 | SeaBIOS, 32-bit | 0xE0000–0xEFFFF, and a copy near the top of RAM | ~5 500 000 |
 | Option ROMs | VGA BIOS at 0xC0000 | ~300 000 (with the loader) |
 | Multiboot loader | `multiboot_dma.bin`, a 1 KiB option ROM at 0xCA000 | copies the kernel to 1 MiB, then jumps to `_start` |
-| Kernel | `__boot_start`..`__boot_end`, `__kernel_start`..`__kernel_end` | ~2 100 000 in the debug build (step 9): the VGA screen clear ~740 000, `paging::init` ~680 000, `frames::init` ~310 000 |
+| Kernel | `__boot_start`..`__boot_end`, `__kernel_start`..`__kernel_end` | ~2 250 000 in the debug build (step 10): the VGA screen clear ~740 000, `paging::init` ~680 000, `frames::init` ~310 000, `heap::init` ~77 000 |
 
 Option ROMs are found by their header: the bytes `55 AA` and a size byte (× 512). SeaBIOS chooses
 their addresses at boot, so the tools read the headers instead of assuming addresses.

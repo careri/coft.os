@@ -62,6 +62,7 @@ not zeroed; the caller does that where it matters (page tables).
 | `frames::free(frame)` | Panics on a bad free |
 | `frames::counts()` | (free, total); total = frames with `usable` set |
 | `frames::available_end()` | End of the highest available frame below 4 GiB: where `paging::init` ends the direct map |
+| (all public functions) | Take the lock with interrupts off (`sync::without_interrupts`, [heap.md](heap.md#locking-interrupts-off)) |
 | `frames::summary(out)` | `frames: 7768 free of 7777 (30 MiB usable)` (the boot line; 9 frames hold the kernel page directory and tables) |
 | `frames::report(out)` | The summary and the memory map: the `mem` command ([command-line.md](command-line.md)) |
 
