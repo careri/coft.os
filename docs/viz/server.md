@@ -48,7 +48,7 @@ connection, so an unread body is never read as the next request.
 | `segments`, `cr0`, `halted` | Selector and base of each segment register, CR0 and the HLT flag, from the monitor's `info registers` |
 | `pc` | Linear PC = CS base + EIP. At reset this is 0xFFFFFFF0: CS is 0xF000 but its base is 0xFFFF0000, so the base comes from QEMU, not from CS × 16 |
 | `stack` | 8 words from SS base + ESP (monitor `x`, virtual: through the current page tables, since ESP is 0xC01xxxxx from step 9) |
-| `warning` | Set when Start could not build the instruction map ("no instruction map, Step over steps: …"); the page shows it in the status line |
+| `warning` | Set when Start could not build the instruction map ("no instruction map, Step over steps: …"); the page shows it as a note under the status row |
 | `rate` | Animate's steps per second (also kept while paused, for the slider) |
 | `kernel_sha256` | SHA-256 of the kernel file at Start. The page compares it with its own kernel and shows "kernel changed since Start: Reset to load it" after a rebuild |
 | `vga`, `com1` | The 2000 VGA cells (monitor `xp` at 0xB8000, physical, so it keeps working once paging maps the kernel high) and COM1 so far |
@@ -89,8 +89,8 @@ Reset, so a later Run never stops at an old target.
 One action runs at a time (a lock); the animate thread takes the same lock for each step, so an action waits at most one step. Any failure inside Start closes that QEMU again and sets
 `exited`, so a later Start never makes a second QEMU. While running, each halt check (every second)
 also reads the registers, stack, screen and COM1 and pushes them with `sampled_at`, so the page
-follows a kernel that never stops (since step 7 it idles with interrupts on); the status line shows
-"refreshed" and the time. Otherwise, while the state is not `paused`, the page greys the
+follows a kernel that never stops (since step 7 it idles with interrupts on); the status row shows
+`Refreshed` and the time. Otherwise, while the state is not `paused`, the page greys the
 registers, stack and screen: they are from the last stop. A waiter from before a Stop or Reset sees a newer generation
 number and quits without publishing. If the connection breaks, the state becomes `exited` and
 Start works again.
@@ -112,7 +112,9 @@ The server listens on 127.0.0.1 only, but any web page in the browser can send r
 ## The page
 
 `static/live.js` draws the buttons and sends each as a `POST /api/control`; the state comes back
-over `/api/events`. Buttons that do not fit the state are disabled (the server checks again).
+over `/api/events`. The buttons sit in four labelled rows: Session (Start, Reset, Stop), Run (Run,
+Pause, Run to `_start`), Step (Step, Step over, Step out) and Animate (button and slider). Buttons
+that do not fit the state are disabled and drawn faded (the server checks again).
 
 | Button | Sends | Enabled when |
 |--------|-------|--------------|
@@ -124,14 +126,17 @@ over `/api/events`. Buttons that do not fit the state are disabled (the server c
 | Reset, Stop | `reset`, `stop` | paused, running, animating |
 | "Run to this function" (disassembly panel header, live page only) | `run_to` with the shown function's entry | paused |
 
-The status line shows the state ("animating at 20/s", the stop reason, the note). While paused
-outside the kernel, a hint next to Animate says to Run to `_start` first: from the reset vector the
-firmware is millions of instructions, hours at 50 steps a second. A refused action (409) shows its
-reason next to the status, for example why Step out cannot work here.
+Under the buttons, a status row of fields: `QEMU` (the state with the stop reason, or "animating at
+20/s"), `CPU` ("halted (hlt)" or "executing") and, while running, `Refreshed` (the time of the last
+sample). Notes follow, each on its own line starting with "note:": the server's note, the
+instruction-map warning, "kernel changed since Start", and, while paused outside the kernel, the
+hint to Run to `_start` first (from the reset vector the firmware is millions of instructions,
+hours at 50 steps a second). A refused action (409) shows its reason on the last line, for example
+why Step out cannot work here.
 
 ## Tests
 
-`tools/viz/test_server.py` (67 tests, no QEMU): `info registers` and `xp` parsing; the `Live`
+`tools/viz/test_server.py` (68 tests, no QEMU): `info registers` and `xp` parsing; the `Live`
 state machine with a fake session and gdb stub (start at the reset vector, refused actions, step,
 run + pause, a step that does not end, reset and stop, a lost connection, any failure in Start,
 the kernel hash, listeners); temporary breakpoints (Step over a call and anything else, no

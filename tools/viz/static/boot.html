@@ -25,25 +25,38 @@
     <section id="live" hidden>
       <h2>Live QEMU</h2>
       <p class="muted">A real QEMU, driven by <code>tools/viz/server.py</code>. Start stops it at the reset vector, before the BIOS.</p>
-      <div class="controls">
-        <button id="live-start" title="Launch QEMU, paused at the reset vector">Start</button>
-        <button id="live-run" title="Continue">▶ Run</button>
-        <button id="live-pause" title="Pause">⏸ Pause</button>
-        <button id="live-step" title="One instruction">Step</button>
-        <button id="live-step_over" title="Step, but run a call to its end">Step over</button>
-        <button id="live-step_out" title="Run until the current function returns">Step out</button>
-        <button id="live-run_to_start" title="Run to the kernel's entry point, skipping the firmware">Run to <code>_start</code></button>
-        <button id="live-animate" title="Step again and again at the rate on the slider">Animate</button>
-        <label class="rate" title="Animate: steps per second">
-          <input id="live-rate" type="range" min="1" max="50" value="10"> <span id="live-rate-value" class="mono">10/s</span>
-        </label>
-        <span id="live-animate-hint" class="muted" hidden>outside the kernel: Run to <code>_start</code> first (the firmware is millions of steps)</span>
-        <button id="live-reset" title="Stop QEMU and start it again">Reset</button>
-        <button id="live-stop" title="Terminate QEMU">Stop</button>
+      <div class="live-controls">
+        <span class="group-label muted">Session</span>
+        <div class="group">
+          <button id="live-start" title="Launch QEMU, paused at the reset vector">Start</button>
+          <button id="live-reset" title="Stop QEMU and start it again">Reset</button>
+          <button id="live-stop" title="Terminate QEMU">Stop</button>
+        </div>
+        <span class="group-label muted">Run</span>
+        <div class="group">
+          <button id="live-run" title="Continue">▶ Run</button>
+          <button id="live-pause" title="Pause">⏸ Pause</button>
+          <button id="live-run_to_start" title="Run to the kernel's entry point, skipping the firmware">Run to <code>_start</code></button>
+        </div>
+        <span class="group-label muted">Step</span>
+        <div class="group">
+          <button id="live-step" title="One instruction">Step</button>
+          <button id="live-step_over" title="Step, but run a call to its end">Step over</button>
+          <button id="live-step_out" title="Run until the current function returns">Step out</button>
+        </div>
+        <span class="group-label muted">Animate</span>
+        <div class="group">
+          <button id="live-animate" title="Step again and again at the rate on the slider">Animate</button>
+          <label class="rate" title="Animate: steps per second">
+            <input id="live-rate" type="range" min="1" max="50" value="10"> <span id="live-rate-value" class="mono">10/s</span>
+          </label>
+        </div>
       </div>
-      <div class="controls">
-        <span id="live-status" class="mono"></span>
-        <span id="live-error" class="error"></span>
+      <dl id="live-status" class="live-status"></dl>
+      <div id="live-notes" class="live-notes">
+        <div id="live-animate-hint" class="muted" hidden>note: outside the kernel: Run to <code>_start</code> first (the firmware is millions of steps)</div>
+        <div id="live-note" class="muted" hidden></div>
+        <div id="live-error" class="error"></div>
       </div>
       <div id="live-body" hidden>
         <div id="live-position" class="mono"></div>

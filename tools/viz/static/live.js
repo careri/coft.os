@@ -40,6 +40,11 @@ function initLive() {
   });
   let rateFromServer = false;  // the slider takes the server's rate once, then it is the user's
   const status = document.getElementById("live-status");
+  const noteLine = document.getElementById("live-note");
+  // The status row: label/value pairs.
+  function showStatus(fields) {
+    status.replaceChildren(...fields.map(([name, value]) => el("div", {}, el("dt", {}, name), el("dd", {}, value))));
+  }
   const error = document.getElementById("live-error");
   const marker = el("div", {class: "pc-marker live"});
   marker.hidden = true;
@@ -90,19 +95,25 @@ function initLive() {
     const outside = !inKernel(state.pc);
     animateHint.hidden = !(state.status === "paused" && outside);
     document.querySelectorAll(".run-to-fn").forEach((b) => { b.disabled = !liveCanRunTo(); });
-    const parts = [state.status];
-    if (state.status === "paused" && state.stop) parts.push(`(${state.stop})`);
-    if (state.status === "animating") parts.push(`at ${state.rate}/s`);
-    if (state.halted) parts.push("· CPU halted (hlt)");
     // While running the server samples the target once a second (halt check).
     const sampled = state.status === "running" && state.sampled_at;
-    if (sampled) parts.push(`· refreshed ${new Date(state.sampled_at * 1000).toLocaleTimeString()}`);
+    let qemu = state.status;
+    if (state.status === "paused" && state.stop) qemu += ` (${state.stop})`;
+    if (state.status === "animating") qemu += ` at ${state.rate}/s`;
+    const fields = [["QEMU", qemu]];
+    if (state.registers) fields.push(["CPU", state.halted ? "halted (hlt)" : "executing"]);
+    if (sampled) fields.push(["Refreshed", new Date(state.sampled_at * 1000).toLocaleTimeString()]);
+    showStatus(fields);
+    // Notes, each on its own line under the fields.
+    const notes = [];
     // The running QEMU loaded the kernel as it was at Start; the page follows the file on disk.
     if (state.kernel_sha256 && state.kernel_sha256 !== FACTS.kernel.sha256) {
-      parts.push("· kernel changed since Start: Reset to load it");
+      notes.push("kernel changed since Start: Reset to load it");
     }
-    if (state.warning) parts.push("· " + state.warning);
-    status.textContent = "QEMU: " + parts.join(" ") + (state.note ? " · " + state.note : "");
+    if (state.warning) notes.push(state.warning);
+    if (state.note) notes.push(state.note);
+    noteLine.replaceChildren(...notes.map((n) => el("div", {}, "note: " + n)));
+    noteLine.hidden = notes.length === 0;
 
     // The details box shows register values only while paused: they are the values before the
     // instruction at the PC runs. While running they are from the last stop.
@@ -152,7 +163,7 @@ function initLive() {
   // EventSource reconnects by itself after a server restart or a network error.
   const events = new EventSource("/api/events");
   events.onmessage = (event) => render(JSON.parse(event.data));
-  events.onerror = () => { status.textContent = "QEMU: server not reachable, retrying…"; };
+  events.onerror = () => { showStatus([["QEMU", "server not reachable, retrying…"]]); };
   render(last);
 }
 
