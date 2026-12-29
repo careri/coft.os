@@ -70,6 +70,11 @@ struct Paging {
 
 static PAGING: SpinLock<Option<Paging>> = SpinLock::new(None);
 
+/// Whether the paging lock is held (`tasks::schedule` checks that it is not).
+pub fn locked() -> bool {
+    PAGING.is_locked()
+}
+
 /// Every public function after `init` goes through here: the lock is held with interrupts off
 /// (`sync`).
 fn with<T>(action: impl FnOnce(&Paging) -> T) -> T {
@@ -220,7 +225,6 @@ pub fn map(virtual_address: u32, frame: Frame, flags: u32) -> Result<(), MapErro
 }
 
 /// Remove the mapping of the page at `virtual_address`; returns the frame it mapped (not freed).
-#[allow(dead_code, reason = "used by the tests; the heap never shrinks; first kernel user: step 11 (stacks)")]
 pub fn unmap(virtual_address: u32) -> Result<Frame, MapError> {
     with(|paging| unmap_locked(paging, virtual_address))
 }

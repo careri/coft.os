@@ -1,8 +1,11 @@
 //! Hardware interrupt dispatch (step 7): IRQ n arrives as vector 32 + n (see `pic.rs`).
 //!
-//! **Interrupt handlers never take a lock.** On one CPU, a handler that waits for a lock the
-//! interrupted code holds would wait forever. So the handlers here only touch atomics (the tick
-//! count) and the lock-free ring buffers of the keyboard and COM1; all printing happens in `kmain`'s idle loop.
+//! **Interrupt handlers take no lock that code with interrupts on may hold.** On one CPU, a handler
+//! that waits for a lock the interrupted code holds would wait forever. So the handlers here touch
+//! atomics (the tick count) and the lock-free ring buffers of the keyboard and COM1; all printing
+//! happens in `kmain`'s idle loop. The one lock, from step 11: the timer calls `tasks::preempt`,
+//! which takes the scheduler lock. Every other holder has interrupts off, so the handler can never
+//! find it taken.
 
 use core::sync::atomic::{AtomicU32, Ordering};
 
@@ -28,7 +31,10 @@ pub fn handle(irq: u32) {
     pic::eoi(irq);
     COUNTS[irq as usize].fetch_add(1, Ordering::Relaxed);
     match irq {
-        pic::TIMER => pit::tick(),
+        pic::TIMER => {
+            pit::tick();
+            crate::tasks::preempt(); // may switch tasks: this handler resumes when this task runs again
+        }
         pic::KEYBOARD => keyboard::interrupt(),
         pic::COM1 => serial::interrupt(),
         _ => {} // masked; if one comes anyway, it is counted and acknowledged, nothing else

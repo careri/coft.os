@@ -6,11 +6,11 @@
 //! 3 shell of step 14 replaces all this as the user interface.
 
 use core::fmt::{self, Write};
-use core::sync::atomic::Ordering;
+use core::sync::atomic::{AtomicU32, Ordering};
 
 use crate::console::{self, Console};
 use crate::input::Key;
-use crate::{frames, heap, paging, pit, power, rtc, vga};
+use crate::{frames, heap, paging, pit, power, rtc, tasks, vga};
 
 pub const PROMPT: &str = "> ";
 /// The prompt and the line fit one screen row, so Backspace never has to go up a row.
@@ -109,12 +109,14 @@ pub struct Command {
 /// Every command, sorted by name (`help` lists them in this order).
 pub static COMMANDS: &[Command] = &[
     Command { name: "clear", help: "clear the screen", run: clear },
+    Command { name: "count", help: "count [N]: two tasks print a 1..N and b 1..N, switched by the timer", run: count },
     Command { name: "echo", help: "echo TEXT: print TEXT", run: echo },
     Command { name: "halt", help: "stop the CPU", run: halt },
     Command { name: "help", help: "list the commands", run: help },
     Command { name: "map", help: "map ADDR: where a virtual address goes", run: map },
     Command { name: "mem", help: "free frames, the memory map and the heap", run: mem },
     Command { name: "peek", help: "peek ADDR: read 4 bytes (unmapped: page fault)", run: peek },
+    Command { name: "ps", help: "list the tasks", run: ps },
     Command { name: "reboot", help: "restart the machine", run: reboot },
     Command { name: "time", help: "the date and time from the RTC, UTC", run: time },
     Command { name: "uptime", help: "seconds and timer ticks since boot", run: uptime },
@@ -172,6 +174,47 @@ fn parse_address(text: &str) -> Option<u32> {
         Some(hex) => u32::from_str_radix(hex, 16).ok(),
         None => text.parse().ok(),
     }
+}
+
+fn ps(_: &str, out: &mut dyn Write) -> fmt::Result {
+    tasks::report(out)
+}
+
+/// Lines each `count` task prints.
+static COUNT_TO: AtomicU32 = AtomicU32::new(5);
+/// Ticks between two lines: 0.3 s.
+const COUNT_PAUSE: u32 = 30;
+
+/// The two `count` tasks never yield: they busy-wait between lines with interrupts on, so only
+/// the timer (preemption) lets the other one, and the command line, run.
+fn count_task(letter: char) {
+    for n in 1..=COUNT_TO.load(Ordering::Relaxed) {
+        crate::println!("{letter} {n}");
+        let start = pit::TICKS.load(Ordering::Relaxed);
+        while pit::TICKS.load(Ordering::Relaxed).wrapping_sub(start) < COUNT_PAUSE {
+            core::hint::spin_loop();
+        }
+    }
+}
+
+extern "C" fn count_a() {
+    count_task('a');
+}
+
+extern "C" fn count_b() {
+    count_task('b');
+}
+
+fn count(args: &str, out: &mut dyn Write) -> fmt::Result {
+    let lines = if args.trim().is_empty() { Some(5) } else { args.trim().parse().ok().filter(|&n| n > 0 && n <= 1000) };
+    let Some(lines) = lines else { return writeln!(out, "usage: count [N], N from 1 to 1000") };
+    COUNT_TO.store(lines, Ordering::Relaxed);
+    for (name, entry) in [("count-a", count_a as extern "C" fn()), ("count-b", count_b)] {
+        if let Err(error) = tasks::spawn(name, entry) {
+            return writeln!(out, "count: {error}");
+        }
+    }
+    Ok(())
 }
 
 fn map(args: &str, out: &mut dyn Write) -> fmt::Result {
@@ -293,6 +336,9 @@ mod tests {
         let help = run("help");
         assert_eq!(help.as_str().lines().count(), COMMANDS.len());
         assert!(help.as_str().contains("reboot   restart the machine\n"));
+        let ps = run("ps");
+        assert!(ps.as_str().lines().any(|line| line.ends_with("  kmain")), "{}", ps.as_str());
+        assert_eq!(run("count x").as_str(), "usage: count [N], N from 1 to 1000\n");
         let mem = run("mem");
         assert!(mem.as_str().starts_with("frames: "));
         assert!(mem.as_str().lines().any(|line| line.starts_with("heap: ") && line.contains(" KiB mapped, ")), "{}", mem.as_str());

@@ -81,6 +81,11 @@ impl Heap {
 
 static HEAP: SpinLock<Option<Heap>> = SpinLock::new(None);
 
+/// Whether the heap lock is held (`tasks::schedule` checks that it is not).
+pub fn locked() -> bool {
+    HEAP.is_locked()
+}
+
 fn with<T>(action: impl FnOnce(&mut Heap) -> T) -> Option<T> {
     without_interrupts(|| HEAP.lock().as_mut().map(action))
 }

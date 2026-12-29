@@ -34,6 +34,7 @@ mod ring;
 mod rtc;
 mod serial;
 mod sync;
+mod tasks;
 #[cfg(test)]
 mod testing;
 mod tss;
@@ -68,6 +69,7 @@ pub extern "C" fn kmain(magic: u32, multiboot_info: u32) -> ! {
     unsafe { frames::init(multiboot_info) };
     let direct_end = paging::init(); // the low identity mapping is gone from here on
     heap::init();
+    tasks::init(); // kmain becomes task 0
 
     #[cfg(test)]
     test_main(); // runs every #[test_case], then exits QEMU
@@ -121,7 +123,13 @@ fn idle() -> ! {
         // the `hlt`, so the timeout needs no timer of its own.
         let held = serial.poll(tick);
         if scancode.is_none() && byte.is_none() && held.is_none() && second == shown {
-            unsafe { asm!("sti", "hlt", options(nomem, nostack)) };
+            if tasks::others_ready() {
+                // Other tasks have work: give them the CPU instead of sleeping (step 11).
+                unsafe { asm!("sti", options(nomem, nostack)) };
+                tasks::yield_now();
+            } else {
+                unsafe { asm!("sti", "hlt", options(nomem, nostack)) };
+            }
             continue;
         }
         unsafe { asm!("sti", options(nomem, nostack)) };

@@ -42,6 +42,11 @@ impl<T> SpinLock<T> {
         SpinLockGuard { lock: self }
     }
 
+    /// Whether someone holds it now (for `debug_assert`s: the answer can change at once).
+    pub fn is_locked(&self) -> bool {
+        self.locked.load(Ordering::Relaxed)
+    }
+
     /// Take the lock if it is free, without waiting.
     pub fn try_lock(&self) -> Option<SpinLockGuard<'_, T>> {
         if self.locked.swap(true, Ordering::Acquire) {

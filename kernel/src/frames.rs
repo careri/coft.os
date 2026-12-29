@@ -191,6 +191,11 @@ struct Memory {
 
 static MEMORY: SpinLock<Option<Memory>> = SpinLock::new(None);
 
+/// Whether the frames lock is held (`tasks::schedule` checks that it is not).
+pub fn locked() -> bool {
+    MEMORY.is_locked()
+}
+
 /// The bitmaps, sized for 4 GiB (128 KiB each, in `.bss`, so part of the reserved kernel image).
 /// Only [`init`] touches them, once, and hands them to the [`Bitmap`] behind [`MEMORY`].
 static mut USED: [u32; MAX_WORDS] = [0; MAX_WORDS];
@@ -256,7 +261,6 @@ pub fn alloc() -> Option<Frame> {
 }
 
 /// Give a frame back. A frame that was never handed out, or is freed twice, is a kernel bug.
-#[allow(dead_code, reason = "used by the tests; the heap never gives pages back; first kernel user: step 11")]
 pub fn free(frame: Frame) {
     if let Err(error) = with(|memory| memory.bitmap.free_checked(frame)) {
         panic!("frames::free({:#010x}): {error:?}", frame.address());
