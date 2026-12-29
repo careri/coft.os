@@ -2,6 +2,7 @@
 """Check that a kernel ELF is what Multiboot and a 486 expect.
 
     tools/check_elf.py [path/to/kernel]     (default: target/i486-os/debug/kernel)
+    tools/check_elf.py --user PROGRAM...    user programs (step 12)
 
 Checks:
   * 32-bit x86 executable (ELF32, Intel 80386, type EXEC)
@@ -11,6 +12,10 @@ Checks:
     of them holds the entry point; every high one is linked at its load address + 0xC0000000
   * a valid Multiboot 1 header: in the first 8 KiB, 4-byte aligned, checksum correct
   * no instructions a 486 lacks (Pentium and later, MMX/SSE) and no x87 FPU use (soft float)
+
+With --user, each file is a user program instead: ELF32 i386 executable, entry `_start`, every
+LOAD segment inside the program window 0x00400000-0x00800000 (the kernel's ELF loader refuses
+anything else), and the same 486 check.
 
 QEMU's -cpu 486 does not trap all of these instructions (rdtsc, cpuid, MMX, x87 and long nop
 run fine), so this static check is the only reliable one. run.py runs it before every boot.
@@ -29,6 +34,7 @@ LOAD_ADDRESS = 0x100000
 KERNEL_BASE = 0xC0000000  # kernel/linker.ld
 MULTIBOOT_MAGIC = 0x1BADB002
 MULTIBOOT_SEARCH = 8192
+PROGRAM_START, PROGRAM_END = 0x00400000, 0x00800000  # kernel/src/elf.rs
 
 # Mnemonics a 486 does not have (Pentium and later, MMX/SSE housekeeping, AMD extensions).
 # `tzcnt` is deliberately missing: it is encoded as `rep bsf` (F3 0F BC). A 486 ignores the `rep`
@@ -123,6 +129,21 @@ def check_entry(kernel: Path) -> list[str]:
     return []
 
 
+def window_errors(loads: list[tuple[int, int]]) -> list[str]:
+    """`loads`: (virtual address, memory size) per LOAD segment."""
+    if not loads:
+        return ["no LOAD segment"]
+    return [f"LOAD segment {vaddr:#x}-{vaddr + size:#x} outside {PROGRAM_START:#x}-{PROGRAM_END:#x}"
+            for vaddr, size in loads if vaddr < PROGRAM_START or vaddr + size > PROGRAM_END]
+
+
+def check_window(program: Path) -> list[str]:
+    segments = run("readelf", "-lW", str(program))
+    loads = [(int(v, 16), int(m, 16)) for v, m in re.findall(
+        r"^\s*LOAD\s+0x[0-9a-f]+\s+0x([0-9a-f]+)\s+0x[0-9a-f]+\s+0x[0-9a-f]+\s+0x([0-9a-f]+)", segments, re.M)]
+    return window_errors(loads)
+
+
 def check_multiboot(kernel: Path) -> list[str]:
     """The loader scans the first 8 KiB of the file, at 4-byte steps, for magic/flags/checksum."""
     data = kernel.read_bytes()[:MULTIBOOT_SEARCH]
@@ -174,32 +195,57 @@ def check_instructions(kernel: Path) -> list[str]:
     return errors
 
 
-def main() -> int:
-    kernel = Path(sys.argv[1]) if len(sys.argv) > 1 else DEFAULT_KERNEL
-    if not kernel.is_file():
-        print(f"check_elf.py: no such file: {kernel}", file=sys.stderr)
-        return 2
+KERNEL_CHECKS = {
+    "ELF32 i386 executable": check_header,
+    f"loaded at {LOAD_ADDRESS:#x}": check_load_address,
+    "entry point is _start": check_entry,
+    "higher half: low boot segment, the rest at +0xC0000000": check_higher_half,
+    "Multiboot 1 header": check_multiboot,
+    "486 instructions only, no FPU": check_instructions,
+}
 
-    checks = {
-        "ELF32 i386 executable": check_header,
-        f"loaded at {LOAD_ADDRESS:#x}": check_load_address,
-        "entry point is _start": check_entry,
-        "higher half: low boot segment, the rest at +0xC0000000": check_higher_half,
-        "Multiboot 1 header": check_multiboot,
-        "486 instructions only, no FPU": check_instructions,
-    }
+USER_CHECKS = {
+    "ELF32 i386 executable": check_header,
+    "entry point is _start": check_entry,
+    f"loaded inside {PROGRAM_START:#x}-{PROGRAM_END:#x}": check_window,
+    "486 instructions only, no FPU": check_instructions,
+}
+
+
+def run_checks(path: Path, checks: dict, prefix: str = "") -> int:
+    """Print one line per check. Returns 0 if all pass, 1 if one fails, 2 if a tool is missing."""
     failed = False
     for name, check in checks.items():
         try:
-            errors = check(kernel)
+            errors = check(path)
         except ToolMissing as error:
             print(f"check_elf.py: {error}", file=sys.stderr)
             return 2
-        print(f"{'FAIL' if errors else 'ok  '}  {name}")
+        print(f"{'FAIL' if errors else 'ok  '}  {prefix}{name}")
         for error in errors[:10]:
             print(f"        {error}")
         failed |= bool(errors)
     return 1 if failed else 0
+
+
+def main() -> int:
+    args = sys.argv[1:]
+    user = bool(args) and args[0] == "--user"
+    paths = [Path(arg) for arg in args[1:]] if user else [Path(args[0]) if args else DEFAULT_KERNEL]
+    if user and not paths:
+        print("check_elf.py: --user needs at least one program", file=sys.stderr)
+        return 2
+    for path in paths:
+        if not path.is_file():
+            print(f"check_elf.py: no such file: {path}", file=sys.stderr)
+            return 2
+    result = 0
+    for path in paths:
+        code = run_checks(path, USER_CHECKS if user else KERNEL_CHECKS, f"{path.name}: " if user else "")
+        if code == 2:
+            return 2
+        result = max(result, code)
+    return result
 
 
 if __name__ == "__main__":

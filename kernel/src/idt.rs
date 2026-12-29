@@ -22,6 +22,8 @@ const LIMIT: u16 = (VECTORS * size_of::<u64>() - 1) as u16;
 /// Gate types (the byte at bits 40–47): P (present) | DPL 0 | type.
 pub const INTERRUPT_GATE: u8 = 0x8E;
 pub const TASK_GATE: u8 = 0x85;
+/// P | DPL 3 | 32-bit trap gate: ring 3 may use it (`int 0x80`), and IF stays as it was (step 12).
+pub const USER_TRAP_GATE: u8 = 0xEF;
 #[cfg(test)]
 const PRESENT: u64 = 1 << 47;
 
@@ -59,6 +61,8 @@ pub fn init() {
     }
     // The double fault runs as its own task, on its own stack (see tss.rs).
     table[interrupts::DOUBLE_FAULT as usize] = gate(0, DOUBLE_FAULT_TSS, TASK_GATE);
+    // The syscall (step 12).
+    table[interrupts::SYSCALL as usize] = gate(interrupts::syscall_stub_address(), KERNEL_CODE, USER_TRAP_GATE);
 
     let pointer = Pointer { limit: LIMIT, base: IDT.get() as u32 };
     // SAFETY: the table holds valid gates for 0–31 and not-present ones above.
@@ -123,8 +127,15 @@ mod tests {
 
     #[test_case]
     fn vectors_above_the_irqs_are_not_present() {
-        assert_eq!(entry(48) & PRESENT, 0);
-        assert_eq!(entry(255) & PRESENT, 0);
+        for vector in [48, 0x7F, 0x81, 255] {
+            assert_eq!(entry(vector) & PRESENT, 0, "vector {vector:#x}");
+        }
+    }
+
+    #[test_case]
+    fn the_syscall_gate_is_a_ring_3_trap_gate() {
+        assert_eq!(entry(0x80), gate(interrupts::syscall_stub_address(), KERNEL_CODE, USER_TRAP_GATE));
+        assert_eq!((entry(0x80) >> 45) & 3, 3, "DPL 3");
     }
 
     #[test_case]

@@ -93,7 +93,7 @@ fn with<T>(action: impl FnOnce(&mut Heap) -> T) -> Option<T> {
 /// Reserve the page tables of the window and map the first pages. Once, by `kmain`, after
 /// `paging::init`; before it every allocation fails (and the `alloc` crate panics).
 pub fn init() {
-    paging::reserve_tables(START as u32, (START + LIMIT) as u32);
+    paging::reserve_tables(START as u32, (START + LIMIT) as u32, 0);
     let mut heap = Heap { list: FreeList::new(), mapped_end: START };
     assert!(heap.grow(INITIAL), "heap: no frames for the first {INITIAL} bytes");
     let mut slot = HEAP.lock();

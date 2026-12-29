@@ -1,6 +1,9 @@
 [workspace]
 resolver = "3"
-members = ["kernel"]
+members = ["kernel", "user"]
+# `cargo build`, `cargo run`, `cargo test` mean the kernel; `run.py` builds the user programs
+# (`cargo build -p user`, in their own target directory).
+default-members = ["kernel"]
 
 [profile.dev]
 panic = "abort"

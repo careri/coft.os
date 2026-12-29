@@ -13,8 +13,13 @@
 //!  error code               by the CPU (8, 10–14, 17) or 0 by the stub
 //!  vector                   by the stub
 //!  EAX ECX EDX EBX ESP EBP ESI EDI   pusha
-//!  DS, ES                   push ds, push es      <- ESP = &Frame
+//!  DS, ES, FS, GS           push ds … push gs     <- ESP = &Frame
 //! ```
+//!
+//! From ring 3 (step 12) the CPU first switches to the task's kernel stack (`esp0` in the TSS) and
+//! pushes the user SS and ESP above EFLAGS; [`Frame::esp`] reads them then.
+//!
+//! Vector 0x80 is the syscall: a trap gate ring 3 may use (step 12), with its own stub.
 //!
 //! The double fault (8) does not come here: its gate is a task gate (see `tss.rs`), and the task
 //! runs [`double_fault_task`].
@@ -102,6 +107,31 @@ stubs!(
 
 /// Stubs for vectors 0–47: the exceptions and the 16 hardware interrupts.
 pub const STUBS: usize = 48;
+/// The syscall vector (step 12): `int 0x80`, as on Linux.
+pub const SYSCALL: u32 = 0x80;
+/// Non-maskable interrupt: hardware trouble, never a user program's fault.
+const NMI: u32 = 2;
+
+// The syscall's stub: no error code from the CPU, then the vector, as the others.
+global_asm!(
+    ".section .text.syscall_stub, \"ax\"",
+    ".global syscall_stub",
+    ".type syscall_stub, @function",
+    "syscall_stub:",
+    "    push 0",
+    "    push 0x80",
+    "    jmp interrupt_common",
+    ".size syscall_stub, . - syscall_stub",
+);
+
+unsafe extern "C" {
+    fn syscall_stub();
+}
+
+/// The address of the syscall stub, for the IDT.
+pub fn syscall_stub_address() -> u32 {
+    syscall_stub as unsafe extern "C" fn() as usize as u32
+}
 /// The first hardware interrupt vector: the PIC delivers IRQ n as vector 32 + n.
 pub const IRQ_BASE: u32 = 32;
 
@@ -115,13 +145,19 @@ global_asm!(
     "    pusha",
     "    pushl %ds",
     "    pushl %es",
+    "    pushl %fs",             // FS and GS too (step 12): a user program may leave its own there
+    "    pushl %gs",
     "    movl ${data}, %eax",   // EAX is saved: load the kernel's data segments
     "    movl %eax, %ds",
     "    movl %eax, %es",
+    "    movl %eax, %fs",
+    "    movl %eax, %gs",
     "    cld",                   // Rust expects DF = 0; `iret` restores the interrupted EFLAGS
     "    pushl %esp",            // the argument: &mut Frame
     "    call {handler}",
     "    addl $4, %esp",
+    "    popl %gs",
+    "    popl %fs",
     "    popl %es",
     "    popl %ds",
     "    popa",
@@ -143,10 +179,14 @@ pub fn stubs() -> [u32; STUBS] {
     unsafe { interrupt_stub_table }
 }
 
-/// The stack as the stubs leave it (see the module docs). `push ds` and `push es` store 16 bits;
+/// The stack as the stubs leave it (see the module docs). `push ds` … `push gs` store 16 bits;
 /// the upper half of each slot is undefined.
 #[repr(C)]
 pub struct Frame {
+    pub gs: u16,
+    _gs_high: u16,
+    pub fs: u16,
+    _fs_high: u16,
     pub es: u16,
     _es_high: u16,
     pub ds: u16,
@@ -169,9 +209,22 @@ pub struct Frame {
 }
 
 impl Frame {
-    /// The interrupted code's ESP (an exception in ring 0 pushes no SS:ESP).
+    /// Whether the interrupted code ran in ring 3 (the RPL of the saved CS).
+    pub fn from_user(&self) -> bool {
+        self.cs & 3 == 3
+    }
+
+    /// The interrupted code's ESP. From ring 0 the CPU pushes no SS:ESP: the ESP before the
+    /// interrupt is right above the frame. From ring 3 it pushed the user's ESP and SS after
+    /// EFLAGS; those two words exist only then (above a ring 0 frame at a stack top nothing may
+    /// be mapped), so they are read through a pointer.
     pub fn esp(&self) -> u32 {
-        self.pusha_esp + 20
+        if self.from_user() {
+            // SAFETY: a frame from ring 3 has the user ESP right after EFLAGS.
+            unsafe { (&raw const self.eflags).add(1).read() }
+        } else {
+            self.pusha_esp + 20
+        }
     }
 }
 
@@ -258,9 +311,19 @@ pub static BREAKPOINTS: AtomicU32 = AtomicU32::new(0);
 extern "C" fn interrupt_handler(frame: &mut Frame) {
     // Hardware interrupts first: they are not exceptions, and must not count as a nested one (a
     // fault inside an IRQ handler then still gets the full report).
-    if frame.vector >= IRQ_BASE {
+    if (IRQ_BASE..IRQ_BASE + 16).contains(&frame.vector) {
         crate::irq::handle(frame.vector - IRQ_BASE);
         return;
+    }
+    // A syscall (step 12): through a trap gate, so interrupts are on.
+    if frame.vector == SYSCALL {
+        crate::syscall::dispatch(frame);
+        return;
+    }
+    // An exception in a user program kills that program, not the kernel. Never returns. NMI is
+    // not the program's fault: it takes the ring 0 path below.
+    if frame.from_user() && frame.vector != NMI {
+        crate::user::kill(frame);
     }
     if DEPTH.fetch_add(1, Ordering::Relaxed) > 0 {
         console::panic_print(format_args!("\n{}\n", NestedReport { vector: frame.vector, eip: frame.eip }));
@@ -433,7 +496,7 @@ mod tests {
     /// A frame as after `mov ds, eax` with 0x38 at 0x101234.
     fn sample_frame() -> Frame {
         Frame {
-            es: 0x10, _es_high: 0, ds: 0x10, _ds_high: 0, edi: 7, esi: 6, ebp: 5, pusha_esp: 0x11DF00,
+            gs: 0x10, _gs_high: 0, fs: 0x10, _fs_high: 0, es: 0x10, _es_high: 0, ds: 0x10, _ds_high: 0, edi: 7, esi: 6, ebp: 5, pusha_esp: 0x11DF00,
             ebx: 4, edx: 3, ecx: 2, eax: 0x38, vector: 13, error_code: 0x38, eip: 0x101234, cs: 8,
             eflags: 0x202,
         }
@@ -462,6 +525,21 @@ mod tests {
         assert!(message.as_str().starts_with(
             "CPU exception #PF page fault (14), error code 0x2, address 0xc0000000 (write, not present, kernel)\nEIP 0x00101234"),
             "{}", message.as_str());
+    }
+
+    #[test_case]
+    fn a_ring_3_frame_has_the_user_esp() {
+        // As the CPU leaves it from ring 3: the frame, then the user ESP and SS.
+        #[repr(C)]
+        struct WithUserStack {
+            frame: Frame,
+            esp: u32,
+            ss: u32,
+        }
+        let user = WithUserStack { frame: Frame { cs: 0x1B, ..sample_frame() }, esp: 0xBFFF_FFF0, ss: 0x23 };
+        assert!(user.frame.from_user());
+        assert_eq!(user.frame.esp(), 0xBFFF_FFF0);
+        assert!(!sample_frame().from_user());
     }
 
     #[test_case]

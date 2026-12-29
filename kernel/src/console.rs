@@ -48,6 +48,25 @@ pub fn panic_print(args: fmt::Arguments) {
     }
 }
 
+/// Raw bytes on both outputs: a user program's `write` (step 12). Bytes outside printable ASCII
+/// show as a block on screen; COM1 gets "\r\n" for "\n", as `print!` gives it.
+pub fn write_bytes(bytes: &[u8]) {
+    {
+        let mut screen = vga::WRITER.lock();
+        for &byte in bytes {
+            screen.write_byte(byte);
+        }
+        screen.update_cursor();
+    }
+    let mut port = serial::COM1_PORT.lock();
+    for &byte in bytes {
+        if byte == b'\n' {
+            port.write_byte(b'\r');
+        }
+        port.write_byte(byte);
+    }
+}
+
 /// Erase the character left of the cursor on both outputs: the command line's Backspace.
 pub fn erase() {
     {

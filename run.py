@@ -29,6 +29,11 @@ A debug option (--gdb, --gdb-socket, --monitor-socket, --trace, --exec-log, --se
 mode off, so a failing test kernel can be debugged: it boots as usual, the tests run, and QEMU
 exits with 33 or 35 as its own status. `--test` with a debug option is an error.
 
+User programs (step 12): before booting, run.py builds the `user` crate (`cargo build -p user`, in
+its own target directory target/user, so it never waits for the lock of a running `cargo test`)
+and passes every program ELF to QEMU with `-initrd a,b,…`: QEMU's Multiboot loader puts each in
+memory as a module, which the kernel's `run NAME` loads. --no-user boots without them.
+
 Before booting, tools/check_elf.py must pass: QEMU's -cpu 486 does not trap every instruction a
 486 lacks, so the static check is the only reliable one.
 
@@ -37,6 +42,7 @@ The QEMU monitor is on Ctrl-A C when headless; in the window, use Ctrl+Alt+2.
 
 import argparse
 import os
+import tomllib
 import re
 import shutil
 import signal
@@ -52,7 +58,34 @@ SOCKET_PATH_MAX = 107               # bytes in a Unix socket path (sun_path is 1
 TEST_PASSED = 33                    # QEMU's status after the kernel writes 0x10 to DEBUG_EXIT_PORT
 TEST_FAILED = 35                    # ... after 0x11 (a test panicked)
 TEST_TIMEOUT = 60                   # seconds
+USER_CRATE = ROOT / "user"
+USER_TARGET = ROOT / "target" / "user"           # its own target directory: no lock shared with cargo test
+USER_PROGRAMS_DIR = USER_TARGET / "i486-os" / "debug"
 DEBUG_OPTIONS = "--gdb, --gdb-socket, --monitor-socket, --trace, --exec-log, --serial-file, --serial-socket"
+
+
+def user_program_names() -> list[str]:
+    """The `[[bin]]` names in user/Cargo.toml, in their order."""
+    manifest = tomllib.loads((USER_CRATE / "Cargo.toml").read_text())
+    return [binary["name"] for binary in manifest.get("bin", [])]
+
+
+def user_programs() -> list[str]:
+    """Build the user programs, check them (`check_elf.py --user`) and return their ELF paths.
+    Raises RuntimeError if the build or a check fails or a program is missing."""
+    cargo = os.environ.get("CARGO") or shutil.which("cargo") or str(Path.home() / ".cargo/bin/cargo")
+    build = subprocess.run([cargo, "build", "-q", "-p", "user", "--target-dir", str(USER_TARGET)],
+                           cwd=ROOT, capture_output=True, text=True)
+    if build.returncode != 0:
+        raise RuntimeError("building the user programs failed:\n" + build.stdout + build.stderr)
+    paths = [str(USER_PROGRAMS_DIR / name) for name in user_program_names()]
+    missing = [path for path in paths if not os.path.isfile(path)]
+    if missing:
+        raise RuntimeError("user programs missing after the build: " + ", ".join(missing))
+    check = subprocess.run([str(ROOT / "tools/check_elf.py"), "--user", *paths], capture_output=True, text=True)
+    if check.returncode != 0:
+        raise RuntimeError("user program ELF check failed:\n" + check.stdout + check.stderr)
+    return paths
 
 
 def is_test_kernel(path: str) -> bool:
@@ -76,7 +109,8 @@ def test_verdict(status: int | None, timeout: float) -> tuple[int, str]:
 def qemu_args(kernel: str, gdb: bool, trace: bool, headless: bool, serial_file: str | None = None,
               exec_log: str | None = None, one_insn: bool = False, dfilter: str | None = None,
               gdb_socket: str | None = None, test: bool = False,
-              monitor_socket: str | None = None, serial_socket: str | None = None) -> list[str]:
+              monitor_socket: str | None = None, serial_socket: str | None = None,
+              modules: list[str] | None = None) -> list[str]:
     args = [
         QEMU,
         "-cpu", "486",
@@ -86,6 +120,10 @@ def qemu_args(kernel: str, gdb: bool, trace: bool, headless: bool, serial_file: 
         "-no-reboot",
         "-device", f"isa-debug-exit,iobase={DEBUG_EXIT_PORT},iosize=0x04",
     ]
+    if modules:
+        if any("," in path for path in modules):
+            raise ValueError("a user program path must not contain ',' (the -initrd separator)")
+        args += ["-initrd", ",".join(modules)]
     if headless or test:
         args += ["-display", "none"]
     if test and (gdb or gdb_socket or monitor_socket or trace or exec_log or serial_file or serial_socket):
@@ -165,6 +203,7 @@ def main() -> int:
                         help="test mode even if the file name has no cargo test hash")
     parser.add_argument("--timeout", type=float, default=TEST_TIMEOUT, metavar="SECONDS",
                         help=f"test mode: fail after this long (default {TEST_TIMEOUT})")
+    parser.add_argument("--no-user", action="store_true", help="do not build or load the user programs")
     opts = parser.parse_args()
 
     if not shutil.which(QEMU):
@@ -193,9 +232,14 @@ def main() -> int:
     # A debug option on a test build: boot it as usual, so gdb (or the visualiser) can drive it.
     test = opts.test or (is_test_kernel(opts.kernel) and not debugging)
     try:
+        modules = [] if opts.no_user else user_programs()
+    except RuntimeError as error:
+        print(f"run.py: {error}", file=sys.stderr)
+        return 2
+    try:
         args = qemu_args(opts.kernel, opts.gdb, opts.trace, opts.headless, opts.serial_file,
                          opts.exec_log, opts.one_insn, opts.dfilter, opts.gdb_socket, test,
-                         opts.monitor_socket, opts.serial_socket)
+                         opts.monitor_socket, opts.serial_socket, modules)
     except ValueError as error:
         parser.error(str(error))
     print(" ".join(args), file=sys.stderr)

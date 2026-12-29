@@ -255,6 +255,17 @@ pub fn available_end() -> u64 {
     })
 }
 
+/// The Multiboot modules (the user programs, step 12): a copy, and how many there are. A copy,
+/// not a `Vec`: the heap may take this lock when it grows.
+pub fn modules() -> ([multiboot::Module; multiboot::MAX_MODULES], usize) {
+    with(|memory| {
+        let modules = memory.info.modules();
+        let mut copy = [multiboot::Module::EMPTY; multiboot::MAX_MODULES];
+        copy[..modules.len()].copy_from_slice(modules);
+        (copy, modules.len())
+    })
+}
+
 /// A free frame, not zeroed; `None` when memory is full.
 pub fn alloc() -> Option<Frame> {
     with(|memory| memory.bitmap.alloc())

@@ -123,3 +123,12 @@ global_asm!(
     cr0_bits = const CR0_PG_WP,
     kmain = sym crate::kmain,
 );
+
+unsafe extern "C" {
+    static boot_stack_top: u8;
+}
+
+/// Top of the boot stack: task 0's kernel stack (its `esp0`, step 12).
+pub fn stack_top() -> u32 {
+    &raw const boot_stack_top as u32
+}

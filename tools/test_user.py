@@ -1,0 +1,74 @@
+#!/usr/bin/env python3
+"""User mode test (step 12): programs run in ring 3, call the kernel, and die alone.
+
+    tools/test_user.py [path/to/kernel]     (default: target/i486-os/debug/kernel)
+
+Boots the kernel (run.py builds the user programs and loads them as Multiboot modules) with COM1
+on a socket, runs it to `kernel::boot_done`, waits for the prompt, then types over COM1:
+  * `run` (the program list)
+  * `run hello`: prints `hello from ring 3`, then `hello exited (18)` (what `write` returned)
+  * `run badptr`: `write` with a kernel pointer, `badptr exited (-14)` (-EFAULT)
+  * `run cli`, `run port`: a privileged instruction, killed by #GP
+  * `run kmem`: reads kernel memory, killed by #PF (read, protection, user)
+  * after each, `uptime` (the kernel goes on); at the end `ps` (only kmain)
+
+Program lines arrive after the prompt (the program runs in its own task), so they are matched by
+pattern anywhere in the COM1 text, never by position.
+
+Exits 0 if all checks pass, 1 if a check fails, 2 if the kernel or a tool is missing.
+"""
+
+import re
+import sys
+
+from qemu_session import QemuSession, kernel_path, main_wrapper
+from test_command_line import answer, boot, check, typed
+from test_tasks import ps_names, uptime
+
+PROGRAMS = ["hello", "badptr", "cli", "port", "kmem"]
+# What ends each program, after the optional prompt the line may follow.
+ENDS = {
+    "hello": r"hello exited \(18\)",
+    "badptr": r"badptr exited \(-14\)",
+    "cli": r"cli killed: CPU exception #GP general protection \(13\)",
+    "port": r"port killed: CPU exception #GP general protection \(13\)",
+    "kmem": r"kmem killed: CPU exception #PF page fault \(14\), error code 0x5, "
+            r"address 0xc0100000 \(read, protection, user\)",
+}
+LISTED = re.compile(r"^(\w+)\s+\d+ bytes$", re.MULTILINE)
+
+
+def run_program(session: QemuSession, name: str) -> tuple[str, int | None]:
+    """Type `run NAME`, wait for its last line; returns the COM1 text since then and the uptime."""
+    start = len(session.serial_output())
+    answer(session, typed(session, f"run {name}\r"))
+    pattern = re.compile(rf"^(?:> )?{ENDS[name]}", re.MULTILINE)
+    text = session.wait_for_serial(lambda text: pattern.search(text[start:]), ENDS[name], timeout=10)[start:]
+    return text, uptime(session)
+
+
+def test() -> int:
+    kernel = kernel_path(sys.argv)
+    with QemuSession(kernel, serial_socket=True) as session:
+        boot(session)
+        listed = [m.group(1) for m in LISTED.finditer("\n".join(answer(session, typed(session, "run\r"))))]
+        results = {name: run_program(session, name) for name in PROGRAMS}
+        after = ps_names(session)
+        serial = session.serial_output()
+
+    checks = {"run: lists the five programs": listed == PROGRAMS,
+              "hello: printed its line": re.search(r"^(?:> )?hello from ring 3$", results["hello"][0], re.MULTILINE) is not None,
+              "badptr: printed nothing": "badptr exited (-14)" in results["badptr"][0]
+                                         and "from ring 3" not in results["badptr"][0]}
+    for name in PROGRAMS:
+        checks[f"{name}: ended as expected, the kernel goes on (uptime answers)"] = results[name][1] is not None
+    checks["ps after: only kmain"] = after == ["kmain"]
+    ok = check(checks)
+    if not ok:
+        print(serial)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main_wrapper(test))

@@ -74,6 +74,26 @@ impl Range {
     }
 }
 
+/// The longest module name kept: the last part of its path, up to the first space.
+pub const MAX_NAME: usize = 32;
+
+/// A module the loader put in memory (step 12: the user programs, from `run.py`'s `-initrd`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Module {
+    pub range: Range,
+    name: [u8; MAX_NAME],
+    name_length: usize,
+}
+
+impl Module {
+    pub const EMPTY: Module = Module { range: Range::EMPTY, name: [0; MAX_NAME], name_length: 0 };
+
+    /// The file name: QEMU gives the path as typed (`target/…/hello`), this keeps `hello`.
+    pub fn name(&self) -> &str {
+        core::str::from_utf8(&self.name[..self.name_length]).unwrap_or("?")
+    }
+}
+
 /// One memory map entry. Type 1 is available RAM; 2 reserved, 3 ACPI reclaimable, 4 ACPI NVS,
 /// 5 bad memory. Anything but 1 is never handed out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -112,7 +132,7 @@ pub struct Info {
     pub dropped_regions: usize,
     reserved: [Range; MAX_RESERVED],
     reserved_count: usize,
-    modules: [Range; MAX_MODULES],
+    modules: [Module; MAX_MODULES],
     module_count: usize,
 }
 
@@ -130,7 +150,7 @@ impl Info {
             dropped_regions: 0,
             reserved: [Range::EMPTY; MAX_RESERVED],
             reserved_count: 0,
-            modules: [Range::EMPTY; MAX_MODULES],
+            modules: [Module::EMPTY; MAX_MODULES],
             module_count: 0,
         };
         for region in unsafe { memory_map(address) } {
@@ -167,7 +187,7 @@ impl Info {
                 self.reserve(module);
                 self.reserve(unsafe { string(name) });
                 if self.module_count < MAX_MODULES {
-                    self.modules[self.module_count] = module;
+                    self.modules[self.module_count] = unsafe { module_with_name(module, name) };
                     self.module_count += 1;
                 }
             }
@@ -205,9 +225,8 @@ impl Info {
         &self.reserved[..self.reserved_count]
     }
 
-    /// The modules the loader put in memory (the ramdisk at step 13).
-    #[allow(dead_code, reason = "first user: step 13 (ramdisk)")]
-    pub fn modules(&self) -> &[Range] {
+    /// The modules the loader put in memory (step 12: the user programs).
+    pub fn modules(&self) -> &[Module] {
         &self.modules[..self.module_count]
     }
 }
@@ -265,6 +284,27 @@ impl Iterator for MemoryMap {
             },
         }
     }
+}
+
+/// The module at `range` named by the last path part of the string at `string`, up to its first
+/// space (QEMU puts the whole `-initrd` entry there, arguments included).
+unsafe fn module_with_name(range: Range, string: u32) -> Module {
+    let mut module = Module { range, ..Module::EMPTY };
+    let mut offset = 0;
+    loop {
+        let byte = if offset < MAX_STRING { unsafe { read8(string + offset) } } else { 0 };
+        match byte {
+            0 | b' ' => break,
+            b'/' => module.name_length = 0, // a directory: start again
+            _ if module.name_length < MAX_NAME => {
+                module.name[module.name_length] = byte;
+                module.name_length += 1;
+            }
+            _ => {} // longer than MAX_NAME: cut
+        }
+        offset += 1;
+    }
+    module
 }
 
 /// A NUL-terminated string at `address`, its NUL included (at most [`MAX_STRING`] bytes).
@@ -391,7 +431,7 @@ mod tests {
         fake.put32(24, base + MODS as u32);
         fake.put32(MODS, 0x40_0000);
         fake.put32(MODS + 4, 0x40_1234);
-        let module_name = fake.put_str(MODS + 0x20, "ramdisk");
+        let module_name = fake.put_str(MODS + 0x20, "out/ramdisk");
         fake.put32(MODS + 8, module_name);
         let command_line = fake.put_str(MODS + 0x40, "x");
         fake.put32(16, command_line);
@@ -429,12 +469,14 @@ mod tests {
             range(base + NAME as u32, 5),         // loader name "qemu"
             range(base + MODS as u32, 16),        // module table
             range(0x40_0000, 0x1234),             // the module
-            range(base + MODS as u32 + 0x20, 8),  // its string "ramdisk"
+            range(base + MODS as u32 + 0x20, 12), // its string "out/ramdisk"
             range(base + ELF as u32, 3 * 40),     // section headers
             range(0x30_0000, 0x1000),             // the loaded section
         ];
         assert_eq!(info.reserved(), &expected);
-        assert_eq!(info.modules(), &[range(0x40_0000, 0x1234)]);
+        assert_eq!(info.modules().len(), 1);
+        assert_eq!(info.modules()[0].range, range(0x40_0000, 0x1234));
+        assert_eq!(info.modules()[0].name(), "ramdisk", "the last part of the path");
     }
 
     #[test_case]

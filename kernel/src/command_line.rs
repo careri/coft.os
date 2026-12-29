@@ -118,6 +118,7 @@ pub static COMMANDS: &[Command] = &[
     Command { name: "peek", help: "peek ADDR: read 4 bytes (unmapped: page fault)", run: peek },
     Command { name: "ps", help: "list the tasks", run: ps },
     Command { name: "reboot", help: "restart the machine", run: reboot },
+    Command { name: "run", help: "run [NAME]: start a user program; list them", run: run },
     Command { name: "time", help: "the date and time from the RTC, UTC", run: time },
     Command { name: "uptime", help: "seconds and timer ticks since boot", run: uptime },
 ];
@@ -197,11 +198,11 @@ fn count_task(letter: char) {
     }
 }
 
-extern "C" fn count_a() {
+extern "C" fn count_a(_: usize) {
     count_task('a');
 }
 
-extern "C" fn count_b() {
+extern "C" fn count_b(_: usize) {
     count_task('b');
 }
 
@@ -209,8 +210,8 @@ fn count(args: &str, out: &mut dyn Write) -> fmt::Result {
     let lines = if args.trim().is_empty() { Some(5) } else { args.trim().parse().ok().filter(|&n| n > 0 && n <= 1000) };
     let Some(lines) = lines else { return writeln!(out, "usage: count [N], N from 1 to 1000") };
     COUNT_TO.store(lines, Ordering::Relaxed);
-    for (name, entry) in [("count-a", count_a as extern "C" fn()), ("count-b", count_b)] {
-        if let Err(error) = tasks::spawn(name, entry) {
+    for (name, entry) in [("count-a", count_a as extern "C" fn(usize)), ("count-b", count_b)] {
+        if let Err(error) = tasks::spawn(name, entry, 0) {
             return writeln!(out, "count: {error}");
         }
     }
@@ -245,6 +246,17 @@ fn mem(_: &str, out: &mut dyn Write) -> fmt::Result {
 fn reboot(_: &str, out: &mut dyn Write) -> fmt::Result {
     writeln!(out, "rebooting")?;
     power::reboot()
+}
+
+fn run(args: &str, out: &mut dyn Write) -> fmt::Result {
+    let name = args.trim();
+    if name.is_empty() {
+        return crate::user::list(out);
+    }
+    match crate::user::run(name) {
+        Ok(_) => Ok(()),
+        Err(error) => writeln!(out, "run: {name}: {error}"),
+    }
 }
 
 fn time(_: &str, out: &mut dyn Write) -> fmt::Result {
@@ -333,9 +345,19 @@ mod tests {
         assert_eq!(run("").as_str(), "");
         assert!(run("uptime").as_str().starts_with("uptime "));
         assert!(run("time").as_str().starts_with("Time (RTC, UTC): 20"));
-        let help = run("help");
-        assert_eq!(help.as_str().lines().count(), COMMANDS.len());
-        assert!(help.as_str().contains("reboot   restart the machine\n"));
+        // `help` is longer than a `Text`: count its lines as they are written.
+        struct Lines(usize, bool);
+        impl Write for Lines {
+            fn write_str(&mut self, text: &str) -> fmt::Result {
+                self.0 += text.matches('\n').count();
+                self.1 |= text == "restart the machine"; // written in pieces: name, space, help, newline
+                Ok(())
+            }
+        }
+        let mut help = Lines(0, false);
+        run_line("help", &mut help);
+        assert_eq!(help.0, COMMANDS.len());
+        assert!(help.1, "help lists reboot");
         let ps = run("ps");
         assert!(ps.as_str().lines().any(|line| line.ends_with("  kmain")), "{}", ps.as_str());
         assert_eq!(run("count x").as_str(), "usage: count [N], N from 1 to 1000\n");

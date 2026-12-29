@@ -102,5 +102,20 @@ class HigherHalf(unittest.TestCase):
         errors = check_elf.higher_half_errors([(0x100000, 0x200000, 0x55)], 0x100000)
         self.assertIn("runs before paging", errors[0])
 
+
+class UserWindow(unittest.TestCase):
+    def test_the_layout_user_ld_links(self) -> None:
+        self.assertEqual(check_elf.window_errors([(0x400000, 0x1E0), (0x401000, 0x60)]), [])
+
+    def test_a_segment_below_the_window(self) -> None:
+        self.assertEqual(len(check_elf.window_errors([(0x3FF000, 0x10), (0x400000, 0x10)])), 1)
+
+    def test_a_segment_past_the_window(self) -> None:
+        self.assertIn("outside", check_elf.window_errors([(0x7FF000, 0x1001)])[0])
+
+    def test_no_segment(self) -> None:
+        self.assertEqual(check_elf.window_errors([]), ["no LOAD segment"])
+
+
 if __name__ == "__main__":
     unittest.main()

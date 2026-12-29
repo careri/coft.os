@@ -148,7 +148,7 @@ pub fn init() {
         core::ptr::write_bytes((&raw const double_fault_stack_bottom).cast_mut(), STACK_FILL,
                                DOUBLE_FAULT_STACK_SIZE);
         let main = &mut *MAIN.get();
-        main.ss0 = KERNEL_DATA; // esp0 comes at step 12, with ring 3
+        main.ss0 = KERNEL_DATA; // esp0: set per task by `tasks::schedule` (step 12)
         main.cr3 = cr3;
 
         let task = &mut *DOUBLE_FAULT.get();
@@ -163,6 +163,20 @@ pub fn init() {
         task.fs = KERNEL_DATA;
         task.gs = KERNEL_DATA;
     }
+}
+
+/// The ring 0 stack for an interrupt from ring 3: the running task's kernel stack top. Set by
+/// `tasks::schedule` before each switch, with interrupts off (step 12).
+pub fn set_esp0(esp0: u32) {
+    // SAFETY: interrupts are off; the CPU reads `esp0` only on an interrupt from ring 3, which
+    // cannot come before the switch completes.
+    unsafe { (*MAIN.get()).esp0 = esp0 };
+}
+
+/// The current `esp0` (`user::enter_user` checks it).
+pub fn esp0() -> u32 {
+    // SAFETY: a plain read of a word only `set_esp0` writes, with interrupts off.
+    unsafe { (*MAIN.get()).esp0 }
 }
 
 /// The page directory both task switches load. A task switch loads CR3 from the TSS it switches

@@ -16,6 +16,7 @@ extern crate alloc;
 mod boot;
 mod command_line;
 mod console;
+mod elf;
 mod frames;
 mod heap;
 mod interrupts;
@@ -34,10 +35,12 @@ mod ring;
 mod rtc;
 mod serial;
 mod sync;
+mod syscall;
 mod tasks;
 #[cfg(test)]
 mod testing;
 mod tss;
+mod user;
 mod vga;
 
 use core::arch::asm;
@@ -70,6 +73,7 @@ pub extern "C" fn kmain(magic: u32, multiboot_info: u32) -> ! {
     let direct_end = paging::init(); // the low identity mapping is gone from here on
     heap::init();
     tasks::init(); // kmain becomes task 0
+    user::init(); // the user page tables, the programs (step 12)
 
     #[cfg(test)]
     test_main(); // runs every #[test_case], then exits QEMU

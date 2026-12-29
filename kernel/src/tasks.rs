@@ -75,6 +75,8 @@ struct Task {
     esp: u32,
     /// Ticks this task was running when the timer came.
     ticks: u32,
+    /// Top of its kernel stack: the TSS's `esp0` while it runs (step 12).
+    stack_top: u32,
 }
 
 struct Scheduler {
@@ -133,7 +135,10 @@ global_asm!(
     ".type task_entry, @function",
     "task_entry:",
     "    popfd",                  // the task's first EFLAGS (IF = 1 from `spawn`)
+    "    sub esp, 12",            // so ESP + 4 is 16-aligned at the entry function, as cdecl wants
+    "    push esi",               // its argument, from the first frame
     "    call ebx",               // the entry function, from the first frame
+    "    add esp, 16",
     "    call {exit}",
     "    ud2",
     ".size task_entry, . - task_entry",
@@ -142,9 +147,10 @@ global_asm!(
 
 /// Make `kmain` task 0 and reserve the stack window's page table. Once, after `heap::init`.
 pub fn init() {
-    paging::reserve_tables(STACK_WINDOW, STACK_WINDOW + MAX_TASKS as u32 * SLOT);
+    paging::reserve_tables(STACK_WINDOW, STACK_WINDOW + MAX_TASKS as u32 * SLOT, 0);
     let mut tasks = [const { None }; MAX_TASKS];
-    tasks[0] = Some(Task { id: 0, name: "kmain", state: State::Running, esp: 0, ticks: 0 });
+    tasks[0] = Some(Task { id: 0, name: "kmain", state: State::Running, esp: 0, ticks: 0,
+                           stack_top: crate::boot::stack_top() });
     let mut slot = SCHEDULER.lock();
     assert!(slot.is_none(), "tasks::init called twice");
     *slot = Some(Scheduler { tasks, current: 0, next_id: 1, slice: SLICE });
@@ -180,29 +186,30 @@ fn unmap_stack_above(index: usize, lowest: u32) {
     }
 }
 
-/// Start `entry` as a new task with interrupts on. Returns its id.
-pub fn spawn(name: &'static str, entry: extern "C" fn()) -> Result<u32, SpawnError> {
-    spawn_with(name, entry, FLAGS_IF)
+/// Start `entry(arg)` as a new task with interrupts on. Returns its id.
+pub fn spawn(name: &'static str, entry: extern "C" fn(usize), arg: usize) -> Result<u32, SpawnError> {
+    spawn_with(name, entry, arg, FLAGS_IF)
 }
 
 /// [`spawn`] with the task's first EFLAGS. Tests start tasks with IF = 0, so a pending timer
 /// interrupt does not decide their order.
-pub fn spawn_with(name: &'static str, entry: extern "C" fn(), flags: u32) -> Result<u32, SpawnError> {
+pub fn spawn_with(name: &'static str, entry: extern "C" fn(usize), arg: usize, flags: u32) -> Result<u32, SpawnError> {
     without_interrupts(|| {
         let mut guard = SCHEDULER.lock();
         let scheduler = guard.as_mut().expect("tasks::init not called");
         let index = (1..MAX_TASKS).find(|&i| scheduler.tasks[i].is_none()).ok_or(SpawnError::TooManyTasks)?;
         map_stack(index)?;
-        // The first frame, from the lowest address: EDI ESI EBX EBP, the return address, EFLAGS.
-        // `switch_stacks` pops the four, `ret` goes to `task_entry`, which pops EFLAGS. Then ESP
-        // is the slot top (page-aligned), so at the entry of `entry` ESP + 4 is 16-aligned.
-        let frame = [0, 0, entry as usize as u32, 0, task_entry as unsafe extern "C" fn() as usize as u32, flags];
+        // The first frame, from the lowest address: EDI, ESI (the argument), EBX (the entry), EBP,
+        // the return address, EFLAGS. `switch_stacks` pops the four, `ret` goes to `task_entry`,
+        // which pops EFLAGS. Then ESP is the slot top (page-aligned); `task_entry` pads 12 bytes
+        // and pushes the argument, so at the entry of `entry` ESP + 4 is 16-aligned.
+        let frame = [0, arg as u32, entry as usize as u32, 0, task_entry as unsafe extern "C" fn() as usize as u32, flags];
         let esp = stack_top(index) - size_of_val(&frame) as u32;
         // SAFETY: the stack pages were just mapped, writable, and nothing else uses them.
         unsafe { core::ptr::write(esp as usize as *mut [u32; 6], frame) };
         let id = scheduler.next_id;
         scheduler.next_id += 1;
-        scheduler.tasks[index] = Some(Task { id, name, state: State::Ready, esp, ticks: 0 });
+        scheduler.tasks[index] = Some(Task { id, name, state: State::Ready, esp, ticks: 0, stack_top: stack_top(index) });
         Ok(id)
     })
 }
@@ -264,6 +271,9 @@ fn schedule(exiting: bool) {
             let new = scheduler.tasks[next].as_mut().unwrap();
             new.state = State::Running;
             scheduler.current = next;
+            // Before the switch, never after (a first run returns into `task_entry`): an
+            // interrupt from ring 3 must land on this task's kernel stack.
+            crate::tss::set_esp0(new.stack_top);
             (old_esp, new.esp)
         };
         debug_assert!(!crate::heap::locked() && !frames::locked() && !paging::locked(),
@@ -292,6 +302,15 @@ impl Scheduler {
             }
         }
     }
+}
+
+/// Top of the running task's kernel stack (what `esp0` must be while it runs).
+pub fn current_stack_top() -> u32 {
+    without_interrupts(|| {
+        let guard = SCHEDULER.lock();
+        let scheduler = guard.as_ref().expect("tasks::init not called");
+        scheduler.tasks[scheduler.current].as_ref().unwrap().stack_top
+    })
 }
 
 /// Whether a task other than the running one is Ready (the idle loop then yields, not `hlt`).
@@ -351,28 +370,28 @@ mod tests {
         panic!("tasks did not finish");
     }
 
-    extern "C" fn nothing() {}
+    extern "C" fn nothing(_: usize) {}
 
     #[test_case]
     fn a_new_stack_frame_starts_in_task_entry() {
-        let id = spawn_with("frame", nothing, FLAGS_NO_IF).unwrap();
+        let id = spawn_with("frame", nothing, 7, FLAGS_NO_IF).unwrap();
         let (index, esp) = find(id).unwrap();
         assert_eq!(esp, stack_top(index) - 24);
         // SAFETY: the task has not run; its stack is mapped.
         let words = unsafe { core::ptr::read(esp as usize as *const [u32; 6]) };
-        assert_eq!(words, [0, 0, nothing as extern "C" fn() as usize as u32, 0, task_entry as unsafe extern "C" fn() as usize as u32, FLAGS_NO_IF]);
+        assert_eq!(words, [0, 7, nothing as extern "C" fn(usize) as usize as u32, 0, task_entry as unsafe extern "C" fn() as usize as u32, FLAGS_NO_IF]);
         run_others_to_the_end();
     }
 
     static RAN: AtomicBool = AtomicBool::new(false);
-    extern "C" fn set_ran() {
+    extern "C" fn set_ran(_: usize) {
         RAN.store(true, Ordering::Relaxed);
     }
 
     #[test_case]
     fn a_spawned_task_runs_and_exits() {
         RAN.store(false, Ordering::Relaxed);
-        let id = spawn_with("runs", set_ran, FLAGS_NO_IF).unwrap();
+        let id = spawn_with("runs", set_ran, 0, FLAGS_NO_IF).unwrap();
         yield_now(); // runs it to its end: it never yields
         assert!(RAN.load(Ordering::Relaxed));
         assert_eq!(find(id).map(|_| ()), Some(()), "exited, not reaped yet");
@@ -388,13 +407,13 @@ mod tests {
         buffer[*length] = letter;
         *length += 1;
     }
-    extern "C" fn letter_a() {
+    extern "C" fn letter_a(_: usize) {
         for _ in 0..3 {
             log(b'a');
             yield_now();
         }
     }
-    extern "C" fn letter_b() {
+    extern "C" fn letter_b(_: usize) {
         for _ in 0..3 {
             log(b'b');
             yield_now();
@@ -404,8 +423,8 @@ mod tests {
     #[test_case]
     fn yielding_tasks_take_turns() {
         *LOG.lock() = ([0; 8], 0);
-        spawn_with("a", letter_a, FLAGS_NO_IF).unwrap();
-        spawn_with("b", letter_b, FLAGS_NO_IF).unwrap();
+        spawn_with("a", letter_a, 0, FLAGS_NO_IF).unwrap();
+        spawn_with("b", letter_b, 0, FLAGS_NO_IF).unwrap();
         run_others_to_the_end();
         let log = LOG.lock();
         assert_eq!(&log.0[..log.1], b"ababab");
@@ -415,7 +434,7 @@ mod tests {
     static STOP: AtomicBool = AtomicBool::new(false);
     /// Deepest stack use seen in a preempted task, in bytes below its top.
     static DEPTH: AtomicU32 = AtomicU32::new(0);
-    extern "C" fn spin() {
+    extern "C" fn spin(_: usize) {
         while !STOP.load(Ordering::Relaxed) {
             SPINS.fetch_add(1, Ordering::Relaxed);
         }
@@ -425,7 +444,7 @@ mod tests {
     fn a_task_that_never_yields_is_preempted() {
         SPINS.store(0, Ordering::Relaxed);
         STOP.store(false, Ordering::Relaxed);
-        let id = spawn("spin", spin).unwrap(); // IF = 1: the timer can switch it out
+        let id = spawn("spin", spin, 0).unwrap(); // IF = 1: the timer can switch it out
         let (index, _) = find(id).unwrap();
         // SAFETY: the IDT handles every IRQ the PIC lets through; pending ones run now.
         unsafe { asm!("sti") };
@@ -456,7 +475,7 @@ mod tests {
     fn an_exited_task_gives_its_stack_back() {
         yield_now(); // reap anything left
         let (free_before, _) = frames::counts();
-        let id = spawn_with("gone", nothing, FLAGS_NO_IF).unwrap();
+        let id = spawn_with("gone", nothing, 0, FLAGS_NO_IF).unwrap();
         let (index, _) = find(id).unwrap();
         assert_eq!(frames::counts().0, free_before - (STACK_SIZE / PAGE_SIZE) as usize);
         run_others_to_the_end();
@@ -466,7 +485,7 @@ mod tests {
 
     #[test_case]
     fn a_task_stack_has_a_guard_below_it() {
-        let id = spawn_with("guarded", nothing, FLAGS_NO_IF).unwrap();
+        let id = spawn_with("guarded", nothing, 0, FLAGS_NO_IF).unwrap();
         let (index, _) = find(id).unwrap();
         let bottom = stack_top(index) - STACK_SIZE;
         assert!(paging::translate(bottom).is_some(), "lowest stack page");
@@ -480,13 +499,33 @@ mod tests {
         yield_now(); // reap anything left
         let (free_before, _) = frames::counts();
         for _ in 1..MAX_TASKS {
-            spawn_with("many", nothing, FLAGS_NO_IF).unwrap();
+            spawn_with("many", nothing, 0, FLAGS_NO_IF).unwrap();
         }
         assert_eq!(count(), MAX_TASKS);
-        assert_eq!(spawn_with("one more", nothing, FLAGS_NO_IF), Err(SpawnError::TooManyTasks));
+        assert_eq!(spawn_with("one more", nothing, 0, FLAGS_NO_IF), Err(SpawnError::TooManyTasks));
         assert_eq!(count(), MAX_TASKS, "the refused spawn added nothing");
         run_others_to_the_end();
         assert_eq!(frames::counts().0, free_before, "every stack came back");
+    }
+
+    static ESP0_SEEN: AtomicU32 = AtomicU32::new(0);
+    static ARG_SEEN: AtomicU32 = AtomicU32::new(0);
+    extern "C" fn read_esp0(arg: usize) {
+        // SAFETY: only read; this task runs with IF = 0, nothing writes the TSS meanwhile.
+        ESP0_SEEN.store(unsafe { (*crate::tss::MAIN.get()).esp0 }, Ordering::Relaxed);
+        ARG_SEEN.store(arg as u32, Ordering::Relaxed);
+    }
+
+    #[test_case]
+    fn schedule_sets_esp0_and_passes_the_argument() {
+        let id = spawn_with("esp0", read_esp0, 0x1234, FLAGS_NO_IF).unwrap();
+        let (index, _) = find(id).unwrap();
+        yield_now();
+        assert_eq!(ESP0_SEEN.load(Ordering::Relaxed), stack_top(index), "its own kernel stack top");
+        assert_eq!(ARG_SEEN.load(Ordering::Relaxed), 0x1234);
+        // SAFETY: as above.
+        assert_eq!(unsafe { (*crate::tss::MAIN.get()).esp0 }, crate::boot::stack_top(), "back on task 0");
+        run_others_to_the_end();
     }
 
     #[test_case]

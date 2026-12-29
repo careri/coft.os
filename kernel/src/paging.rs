@@ -169,6 +169,20 @@ pub fn translate(virtual_address: u32) -> Option<(u32, u32)> {
     Some(((pte & !FLAGS) | (virtual_address & FLAGS), pte & (PRESENT | WRITABLE | USER)))
 }
 
+/// Whether ring 3 may access the page at `virtual_address` (and write it, if `writable`): present
+/// with U/S (and R/W) in both its PDE and its PTE. For checking syscall pointers (step 12).
+pub fn user_page(virtual_address: u32, writable: bool) -> bool {
+    let need = PRESENT | USER | if writable { WRITABLE } else { 0 };
+    // SAFETY: CR3 holds the current page directory; its tables are in the direct map.
+    let pde = unsafe { table(cr3() & !FLAGS) }[virtual_address as usize >> 22];
+    if pde & need != need {
+        return false;
+    }
+    // SAFETY: a present PDE points to a page table frame.
+    let pte = unsafe { table(pde & !FLAGS) }[(virtual_address as usize >> 12) & (ENTRIES - 1)];
+    pte & need == need
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum MapError {
     AlreadyMapped,
@@ -184,17 +198,18 @@ fn check_outside_direct_map(paging: &Paging, page: u32) -> Result<(), MapError> 
     Ok(())
 }
 
-/// Allocate the page tables for `start..end` (virtual, kernel half) now, before any page there is
-/// mapped. Their PDEs then never change, so a copy of the kernel's PDEs (each process PD, step 12)
-/// stays right. The heap reserves its whole window this way.
-pub fn reserve_tables(start: u32, end: u32) {
+/// Allocate the page tables for `start..end` now, before any page there is mapped. Their PDEs then
+/// never change, so a copy of the kernel's PDEs (each process PD, step 13) stays right, and the
+/// free-frame count does not move when pages come and go. The heap and the task stacks reserve
+/// their windows this way (`flags` 0), the user ranges with `USER` (step 12). `unmap` keeps a PT.
+pub fn reserve_tables(start: u32, end: u32, flags: u32) {
     with(|paging| {
         // SAFETY: the kernel PD is in the direct map.
         let pd = unsafe { table(paging.directory) };
         let mut index = start as usize >> 22;
         while index <= (end as usize - 1) >> 22 {
             if pd[index] & PRESENT == 0 {
-                pd[index] = new_table(false) | PRESENT | WRITABLE;
+                pd[index] = new_table(false) | PRESENT | WRITABLE | (flags & USER);
             }
             index += 1;
         }
@@ -249,7 +264,6 @@ fn unmap_locked(paging: &Paging, virtual_address: u32) -> Result<Frame, MapError
 }
 
 /// Physical end of the direct map.
-#[cfg(test)]
 pub fn direct_end() -> u32 {
     with(|paging| paging.direct_end)
 }

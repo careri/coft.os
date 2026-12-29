@@ -106,6 +106,16 @@ class ExecLog(unittest.TestCase):
 
 
 class TestMode(unittest.TestCase):
+    def test_modules_go_to_initrd(self):
+        built = run.qemu_args("k", gdb=False, trace=False, headless=True, modules=["/a/hello", "/a/cli"])
+        self.assertEqual(built[built.index("-initrd") + 1], "/a/hello,/a/cli")
+        self.assertNotIn("-initrd", run.qemu_args("k", gdb=False, trace=False, headless=True))
+        with self.assertRaises(ValueError):
+            run.qemu_args("k", gdb=False, trace=False, headless=True, modules=["/a,b/hello"])
+
+    def test_user_program_names_come_from_the_manifest(self):
+        self.assertEqual(run.user_program_names(), ["hello", "badptr", "cli", "port", "kmem"])
+
     def test_cargo_test_binary_is_a_test_kernel(self):
         self.assertTrue(run.is_test_kernel("target/i486-os/debug/build/kernel/59654ee2930c4cb2/out/kernel-59654ee2930c4cb2"))
         self.assertTrue(run.is_test_kernel("target/i486-os/debug/deps/kernel-0123456789abcdef"))
@@ -174,6 +184,7 @@ class DebuggingATestKernel(unittest.TestCase):
         with mock.patch.object(run.shutil, "which", return_value="/bin/true"), \
                 mock.patch.object(run.subprocess, "run",
                                   return_value=subprocess.CompletedProcess([], 0, "", "")), \
+                mock.patch.object(run, "user_programs", return_value=["/u/hello"]), \
                 mock.patch.object(run, "run_test", return_value=0) as run_test, \
                 mock.patch.object(run.os, "execvp") as execvp, \
                 mock.patch.object(sys, "argv", ["run.py", str(kernel), *options]), \
@@ -198,6 +209,11 @@ class DebuggingATestKernel(unittest.TestCase):
         _, run_test, execvp = self.run_main("--headless", "--monitor-socket", "/tmp/x/mon.sock")
         self.assertFalse(run_test.called)
         self.assertIn("unix:/tmp/x/mon.sock,server=on,wait=off", execvp.call_args.args[1])
+
+    def test_user_programs_become_modules(self):
+        _, run_test, _ = self.run_main()
+        self.assertIn("-initrd", run_test.call_args.args[0])
+        self.assertIn("/u/hello", run_test.call_args.args[0])
 
     def test_test_option_with_a_debug_option_is_an_error(self):
         code, run_test, execvp = self.run_main("--test", "--gdb")

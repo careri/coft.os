@@ -1,0 +1,36 @@
+[package]
+name = "user"
+version = "0.1.0"
+edition = "2024"
+
+# User programs (step 12): each binary is its own ELF, linked at 0x00400000 (linker.ld), loaded by
+# the kernel from a Multiboot module. `run.py` builds them; no tests of their own.
+[lib]
+test = false
+bench = false
+doctest = false
+
+[[bin]]
+name = "hello"
+test = false
+bench = false
+
+[[bin]]
+name = "badptr"
+test = false
+bench = false
+
+[[bin]]
+name = "cli"
+test = false
+bench = false
+
+[[bin]]
+name = "port"
+test = false
+bench = false
+
+[[bin]]
+name = "kmem"
+test = false
+bench = false
