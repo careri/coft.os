@@ -230,18 +230,20 @@ class RealKernel(unittest.TestCase):
     def test_boot_chain(self) -> None:
         graph = self.info["call_graph"]
         address = {f["name"]: f["address"] for f in self.info["functions"]}
-        self.assertEqual(graph[self.info["kernel"]["entry"]], [address["kernel::kmain"]])
+        # _start (low) jumps to _start_high through a register; elfinfo adds that edge.
+        self.assertEqual(graph[self.info["kernel"]["entry"]], [address["_start_high"]])
+        self.assertEqual(graph[address["_start_high"]], [address["kernel::kmain"]])
         for callee in ("kernel::serial::init", "kernel::vga::init", "kernel::console::_print"):
             self.assertIn(address[callee], graph[address["kernel::kmain"]])
 
     def test_multiboot_header_first(self) -> None:
         self.assertTrue(self.info["multiboot"]["valid"])
-        self.assertEqual(self.info["multiboot"]["address"], self.info["kernel_range"]["start"])
+        self.assertEqual(self.info["multiboot"]["address"], self.info["kernel_ranges"][0]["start"])
 
     def test_instruction_bytes_come_from_text(self) -> None:
         text = next(s for s in self.info["sections"] if s["name"] == ".text")
         self.assertEqual(len(text["bytes"]), 2 * text["size"])
-        start = next(f for f in self.info["functions"] if f["name"] == "_start")["instructions"][0]
+        start = next(f for f in self.info["functions"] if f["name"] == "_start_high")["instructions"][0]
         offset = start["address"] - text["vma"]
         # mov esp, boot_stack_top: opcode BC, then the 4-byte address.
         self.assertEqual(start["text"].split()[0], "mov")

@@ -158,7 +158,7 @@ FACTS = {"functions": [{"name": "f", "address": 0xFFFFFFF0, "instructions": [
     {"address": 0xFFFFFF03, "text": "ret", "kind": "ret", "length": 1},
 ]}, {"name": "h", "address": 0xFFFFFE00, "instructions": [
     {"address": 0xFFFFFE00, "text": "hlt", "kind": "other", "length": 1},
-]}], "kernel_range": {"start": 0xFFFFFFF0, "end": 0xFFFFFFF8}}
+]}], "kernel_ranges": [{"start": 0xFFFFFFF0, "end": 0xFFFFFFF8}]}
 
 
 def fake_live(**gdb_options):

@@ -3,7 +3,7 @@
 
     tools/viz/record.py [kernel] [--firmware] [--no-trace]   (default: target/i486-os/debug/kernel)
 
-Kernel run: QEMU logs every instruction in __kernel_start..__kernel_end (-d exec, one instruction
+Kernel run: QEMU logs every instruction in the kernel's ranges (-d exec, one instruction
 per block, -dfilter) to target/viz/record/trace.log. gdb runs the kernel to `boot_done`, then
 reads the VGA screen; COM1 goes to a file.
 
@@ -40,7 +40,8 @@ from qemu_session import QemuSession, SessionError, SetupError, parse_examine  #
 
 DEFAULT_RECORD = elfinfo.ROOT / "target/viz/record"
 STOP_AT = "kernel::boot_done"
-VGA_BUFFER, VGA_CELLS = 0xB8000, 80 * 25
+# gdb reads virtual addresses: physical 0xB8000 through the kernel's direct map (step 9).
+VGA_BUFFER, VGA_CELLS = 0xC00B8000, 80 * 25
 ROM_AREA = range(0xC0000, 0xE0000, 0x800)  # option ROMs start on 2 KiB boundaries
 BLOCK_SIZE = 512                           # firmware PCs are counted per 512 bytes
 RUN_TIMEOUT = 180
@@ -52,8 +53,8 @@ def qemu_version() -> str:
 
 
 def kernel_filter(facts: dict) -> str:
-    start, end = facts["kernel_range"]["start"], facts["kernel_range"]["end"]
-    return f"{start:#x}+{end - start:#x}"
+    """QEMU's -dfilter: the low boot part and the high part, comma separated."""
+    return ",".join(f"{r['start']:#x}+{r['end'] - r['start']:#x}" for r in facts["kernel_ranges"])
 
 
 def record_kernel(kernel: Path, facts: dict, out: Path) -> dict:
@@ -75,15 +76,15 @@ def record_kernel(kernel: Path, facts: dict, out: Path) -> dict:
 class FirmwareCounter(threading.Thread):
     """Reads the per-block exec log from a named pipe and counts PCs per BLOCK_SIZE bytes."""
 
-    def __init__(self, fifo: Path, kernel_range: dict):
+    def __init__(self, fifo: Path, kernel_ranges: list[dict]):
         super().__init__(daemon=True)
-        self.fifo, self.kernel_range = fifo, kernel_range
+        self.fifo, self.kernel_ranges = fifo, kernel_ranges
         self.blocks: collections.Counter = collections.Counter()
         self.handoff_pc: int | None = None
         self.error: Exception | None = None
 
     def run(self) -> None:
-        start, end = self.kernel_range["start"], self.kernel_range["end"]
+        ranges = [(r["start"], r["end"]) for r in self.kernel_ranges]
         last_firmware, in_kernel = None, False
         blocks = self.blocks
         try:
@@ -91,7 +92,7 @@ class FirmwareCounter(threading.Thread):
                 for pc in timeline.parse_exec_log(log):
                     blocks[pc // BLOCK_SIZE] += 1
                     if not in_kernel:
-                        if start <= pc < end:
+                        if any(start <= pc < end for start, end in ranges):
                             in_kernel, self.handoff_pc = True, last_firmware
                         else:
                             last_firmware = pc
@@ -103,7 +104,7 @@ def record_firmware(kernel: Path, facts: dict, out: Path) -> dict:
     with tempfile.TemporaryDirectory(prefix="os-viz-") as tmp:
         fifo = Path(tmp) / "exec.fifo"
         os.mkfifo(fifo, 0o600)
-        counter = FirmwareCounter(fifo, facts["kernel_range"])
+        counter = FirmwareCounter(fifo, facts["kernel_ranges"])
         counter.start()  # blocks in open() until QEMU opens the pipe for writing
         with QemuSession(kernel, ["--exec-log", str(fifo)]) as session:
             commands = ["break " + STOP_AT, "continue"] + [f"x/3xb {a:#x}" for a in ROM_AREA]

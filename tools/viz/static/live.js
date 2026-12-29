@@ -44,7 +44,7 @@ function initLive() {
   const marker = el("div", {class: "pc-marker live"});
   marker.hidden = true;
   document.getElementById("sections").append(marker);
-  const {start: kStart, end: kEnd} = FACTS.kernel_range;
+  const {start: kStart, end: kEnd} = highRange();  // the sections bar
   let busy = false;
   let last = {status: "stopped"};
 
@@ -87,7 +87,7 @@ function initLive() {
       rateFromServer = true;
     }
     // From the firmware, Animate would take hours to reach the kernel (review finding 4).
-    const outside = state.pc === undefined || state.pc < kStart || state.pc >= kEnd;
+    const outside = !inKernel(state.pc);
     animateHint.hidden = !(state.status === "paused" && outside);
     document.querySelectorAll(".run-to-fn").forEach((b) => { b.disabled = !liveCanRunTo(); });
     const parts = [state.status];
@@ -139,9 +139,9 @@ function initLive() {
 
     renderVga(document.getElementById("live-vga"), state.vga);
     document.getElementById("live-com1").textContent = state.com1;
-    const inKernel = state.pc >= kStart && state.pc < kEnd;
-    marker.hidden = !inKernel;
-    if (inKernel) marker.style.left = `${100 * (state.pc - kStart) / (kEnd - kStart)}%`;
+    const onBar = state.pc >= kStart && state.pc < kEnd;
+    marker.hidden = !onBar;
+    if (onBar) marker.style.left = `${100 * (state.pc - kStart) / (kEnd - kStart)}%`;
   }
 
   // EventSource reconnects by itself after a server restart or a network error.

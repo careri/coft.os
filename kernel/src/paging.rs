@@ -1,0 +1,347 @@
+//! Paging (step 9): the kernel's page directory, the direct map, and mapping single pages.
+//!
+//! Two levels, 4 KiB pages (the 486 has no 4 MiB pages): CR3 holds the physical address of a page
+//! directory (PD) of 1024 entries, each pointing to a page table (PT) of 1024 entries, each
+//! mapping one page to a frame. A virtual address splits into PD index (bits 31-22), PT index
+//! (21-12) and offset (11-0).
+//!
+//! The boot stub (`boot.rs`) maps physical 0-4 MiB at 0 and at 0xC0000000. [`init`] builds the
+//! kernel's own PD from frames and switches to it:
+//! - the direct map: physical 0 up to the end of the highest available frame (every type: VGA has
+//!   no memory map entry) at 0xC0000000 + physical, at most [`DIRECT_MAP_LIMIT`];
+//! - the kernel's `.text` and `.rodata` read-only (CR0.WP makes ring 0 respect it);
+//! - the guard page below the boot stack not present;
+//! - nothing below 0xC0000000: the low identity mapping is gone, user space starts empty.
+//!
+//! The kernel image lies inside the direct map at its linked address, so it has one mapping only.
+
+use core::arch::asm;
+
+use crate::frames::{self, Frame};
+use crate::sync::SpinLock;
+
+/// Virtual = physical + this, for the kernel and the direct map.
+pub const KERNEL_BASE: u32 = 0xC000_0000;
+/// The most RAM the direct map covers: 768 MiB, so 0xF0000000 and up stays free (heap, stacks).
+pub const DIRECT_MAP_LIMIT: u64 = 768 << 20;
+pub const PAGE_SIZE: u32 = 4096;
+const ENTRIES: usize = 1024;
+/// The boot page table maps physical 0-4 MiB: the new tables must lie there to be written.
+const BOOT_MAPPED: u32 = 4 << 20;
+
+/// Page directory and page table entry flags.
+pub const PRESENT: u32 = 1 << 0;
+pub const WRITABLE: u32 = 1 << 1;
+pub const USER: u32 = 1 << 2;
+const FLAGS: u32 = 0xFFF;
+
+/// The virtual address of a physical one, through the direct map.
+pub const fn phys_to_virt(physical: u32) -> u32 {
+    physical + KERNEL_BASE
+}
+
+/// The physical address of a direct-map (or kernel image) address.
+pub const fn virt_to_phys(virtual_address: u32) -> u32 {
+    virtual_address - KERNEL_BASE
+}
+
+unsafe extern "C" {
+    static __text_start: u8;
+    static __rodata_end: u8;
+    static __guard_page: u8;
+}
+
+/// The guard page below the boot stack (virtual).
+pub fn guard_page() -> u32 {
+    &raw const __guard_page as u32
+}
+
+/// The kernel's read-only pages (virtual): `.text` and `.rodata`.
+fn read_only() -> core::ops::Range<u32> {
+    (&raw const __text_start as u32)..(&raw const __rodata_end as u32)
+}
+
+struct Paging {
+    /// Physical address of the kernel page directory (what CR3 holds).
+    directory: u32,
+    /// Physical end of the direct map.
+    direct_end: u32,
+}
+
+static PAGING: SpinLock<Option<Paging>> = SpinLock::new(None);
+
+/// A page directory or table, by its physical address, seen through the direct map.
+///
+/// # Safety
+/// `physical` must be a page table or directory frame, mapped (boot mapping or direct map).
+unsafe fn table(physical: u32) -> &'static mut [u32; ENTRIES] {
+    unsafe { &mut *(phys_to_virt(physical) as usize as *mut [u32; ENTRIES]) }
+}
+
+/// A zeroed frame for a table. During [`init`] it must lie in the boot mapping.
+fn new_table(during_init: bool) -> u32 {
+    let frame = frames::alloc().expect("paging: out of frames for page tables");
+    let physical = frame.address();
+    assert!(!during_init || physical + PAGE_SIZE <= BOOT_MAPPED,
+            "paging: page table frame {physical:#x} above 4 MiB (not in the boot mapping)");
+    // SAFETY: a fresh frame, mapped by the boot mapping (during init) or the direct map.
+    // `write_bytes` (memset), not `fill`: the debug build runs `fill` per element, slowly.
+    unsafe { core::ptr::write_bytes(phys_to_virt(physical) as usize as *mut u8, 0, PAGE_SIZE as usize) };
+    physical
+}
+
+pub fn cr3() -> u32 {
+    let value: u32;
+    // SAFETY: reading CR3 has no side effect.
+    unsafe { asm!("mov {}, cr3", out(reg) value, options(nomem, nostack, preserves_flags)) };
+    value
+}
+
+/// Build the kernel page directory and switch to it. Once, by `kmain`, after `frames::init`, with
+/// interrupts off. Returns the physical end of the direct map.
+pub fn init() -> u32 {
+    let direct_end = frames::available_end().min(DIRECT_MAP_LIMIT) as u32;
+    let pages = (direct_end / PAGE_SIZE) as usize;
+    let read_only = read_only();
+    let guard = guard_page();
+
+    let directory = new_table(true);
+    // SAFETY: just allocated, in the boot mapping.
+    let pd = unsafe { table(directory) };
+    // Plain `while` loops: about 8200 entries for 32 MiB, and the debug build (opt-level 0) makes
+    // iterator adapters cost hundreds of instructions each, which the boot recording shows.
+    let (read_only_start, read_only_end) = (read_only.start, read_only.end);
+    let mut page = 0;
+    while page < pages {
+        let physical_table = new_table(true);
+        // SAFETY: just allocated, in the boot mapping.
+        let pt = unsafe { table(physical_table) };
+        let mut slot = 0;
+        while slot < ENTRIES && page < pages {
+            let physical = page as u32 * PAGE_SIZE;
+            let virtual_address = physical + KERNEL_BASE;
+            pt[slot] = if virtual_address == guard {
+                0
+            } else if virtual_address >= read_only_start && virtual_address < read_only_end {
+                physical | PRESENT
+            } else {
+                physical | PRESENT | WRITABLE
+            };
+            slot += 1;
+            page += 1;
+        }
+        pd[(KERNEL_BASE as usize >> 22) + (page - 1) / ENTRIES] = physical_table | PRESENT | WRITABLE;
+    }
+
+    // SAFETY: the new directory maps the kernel at the same virtual addresses as the boot one, so
+    // the code, stack and statics stay where they are; only the low identity mapping goes.
+    unsafe { asm!("mov cr3, {}", in(reg) directory, options(nostack, preserves_flags)) };
+    // The double-fault task switch loads CR3 from its TSS, and its `iret` back from the main TSS.
+    crate::tss::set_cr3(directory);
+    *PAGING.lock() = Some(Paging { directory, direct_end });
+    direct_end
+}
+
+/// The physical address `virtual_address` maps to, and its entry's flags; `None` if not mapped.
+pub fn translate(virtual_address: u32) -> Option<(u32, u32)> {
+    // SAFETY: CR3 holds the current page directory; its tables are in the direct map.
+    let pde = unsafe { table(cr3() & !FLAGS) }[virtual_address as usize >> 22];
+    if pde & PRESENT == 0 {
+        return None;
+    }
+    // SAFETY: a present PDE points to a page table frame.
+    let pte = unsafe { table(pde & !FLAGS) }[(virtual_address as usize >> 12) & (ENTRIES - 1)];
+    if pte & PRESENT == 0 {
+        return None;
+    }
+    // Only P, R/W, U/S: the CPU also sets accessed and dirty bits.
+    Some(((pte & !FLAGS) | (virtual_address & FLAGS), pte & (PRESENT | WRITABLE | USER)))
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum MapError {
+    AlreadyMapped,
+    NotMapped,
+    /// Inside the direct map: those pages are fixed.
+    DirectMap,
+}
+
+fn check_outside_direct_map(paging: &Paging, page: u32) -> Result<(), MapError> {
+    if page >= KERNEL_BASE && page < phys_to_virt(paging.direct_end) {
+        return Err(MapError::DirectMap);
+    }
+    Ok(())
+}
+
+/// Map the page at `virtual_address` to `frame` with `flags` (PRESENT is added). A missing page
+/// table is allocated. Kernel half only for now: a PT added there is in the kernel PD only (step
+/// 12 decides how every process's PD sees it).
+#[allow(dead_code, reason = "first users: step 10 (heap), step 11 (stacks)")]
+pub fn map(virtual_address: u32, frame: Frame, flags: u32) -> Result<(), MapError> {
+    let guard = PAGING.lock();
+    let paging = guard.as_ref().expect("paging::init not called");
+    let page = virtual_address & !FLAGS;
+    check_outside_direct_map(paging, page)?;
+    // SAFETY: the kernel PD and its tables are in the direct map.
+    let pd = unsafe { table(paging.directory) };
+    let pde = &mut pd[page as usize >> 22];
+    if *pde & PRESENT == 0 {
+        *pde = new_table(false) | PRESENT | WRITABLE | (flags & USER);
+    }
+    let pt = unsafe { table(*pde & !FLAGS) };
+    let pte = &mut pt[(page as usize >> 12) & (ENTRIES - 1)];
+    if *pte & PRESENT != 0 {
+        return Err(MapError::AlreadyMapped);
+    }
+    *pte = frame.address() | (flags & FLAGS) | PRESENT;
+    Ok(())
+}
+
+/// Remove the mapping of the page at `virtual_address`; returns the frame it mapped (not freed).
+#[allow(dead_code, reason = "first users: step 10 (heap), step 11 (stacks)")]
+pub fn unmap(virtual_address: u32) -> Result<Frame, MapError> {
+    let guard = PAGING.lock();
+    let paging = guard.as_ref().expect("paging::init not called");
+    let page = virtual_address & !FLAGS;
+    check_outside_direct_map(paging, page)?;
+    // SAFETY: as in `map`.
+    let pde = unsafe { table(paging.directory) }[page as usize >> 22];
+    if pde & PRESENT == 0 {
+        return Err(MapError::NotMapped);
+    }
+    let pte = &mut unsafe { table(pde & !FLAGS) }[(page as usize >> 12) & (ENTRIES - 1)];
+    if *pte & PRESENT == 0 {
+        return Err(MapError::NotMapped);
+    }
+    let frame = Frame::containing(*pte & !FLAGS);
+    *pte = 0;
+    // SAFETY: `invlpg` drops the one stale TLB entry; it touches no memory.
+    unsafe { asm!("invlpg [{}]", in(reg) page, options(nostack, preserves_flags)) };
+    Ok(frame)
+}
+
+/// Physical end of the direct map.
+#[cfg(test)]
+pub fn direct_end() -> u32 {
+    PAGING.lock().as_ref().expect("paging::init not called").direct_end
+}
+
+#[cfg(test)]
+mod tests {
+    use core::sync::atomic::Ordering;
+
+    use super::*;
+    use crate::interrupts::expected::{expect, CAUGHT, CR2, ERROR_CODE};
+
+    /// Read a u32 at `address`; 2 bytes (`mov eax, [eax]` = 8B 00), so the test hook can skip it.
+    fn read(address: u32) -> u32 {
+        let value: u32;
+        // SAFETY: a fault is caught by the test hook (`expect`) and skipped.
+        unsafe { asm!("mov eax, [eax]", inout("eax") address => value, options(nostack, readonly)) };
+        value
+    }
+
+    /// Write a u32 at `address`; 2 bytes (`mov [eax], edx` = 89 10).
+    fn write(address: u32, value: u32) {
+        // SAFETY: as in `read`.
+        unsafe { asm!("mov [eax], edx", in("eax") address, in("edx") value, options(nostack)) };
+    }
+
+    /// Run `access`, which must fault once with a page fault; returns (error code, CR2).
+    fn page_fault(access: impl Fn()) -> (u32, u32) {
+        let before = CAUGHT.load(Ordering::Relaxed);
+        expect(14, 2);
+        access();
+        assert_eq!(CAUGHT.load(Ordering::Relaxed) - before, 1, "no page fault");
+        (ERROR_CODE.load(Ordering::Relaxed), CR2.load(Ordering::Relaxed))
+    }
+
+    #[test_case]
+    fn paging_is_on_with_write_protection() {
+        let cr0: u32;
+        // SAFETY: reading CR0 has no side effect.
+        unsafe { asm!("mov {}, cr0", out(reg) cr0, options(nomem, nostack, preserves_flags)) };
+        assert_eq!(cr0 & (1 << 31 | 1 << 16), 1 << 31 | 1 << 16, "CR0 {cr0:#x}");
+        assert_eq!(cr3(), PAGING.lock().as_ref().unwrap().directory);
+    }
+
+    #[test_case]
+    fn the_kernel_runs_in_the_higher_half() {
+        let kmain = crate::kmain as *const () as u32;
+        assert!(kmain >= 0xC010_0000, "kmain at {kmain:#x}");
+        assert_eq!(translate(kmain).map(|(physical, _)| physical), Some(virt_to_phys(kmain)));
+    }
+
+    #[test_case]
+    fn the_low_mapping_is_gone() {
+        assert_eq!(translate(0x10_0000), None);
+        // Error code 0: a read (bit 1 clear) of a page not present (bit 0 clear), in ring 0.
+        assert_eq!(page_fault(|| { read(0x10_0000); }), (0, 0x10_0000));
+    }
+
+    #[test_case]
+    fn code_and_constants_are_read_only() {
+        static CONSTANT: u32 = 7;
+        let address = &raw const CONSTANT as u32;
+        let (_, flags) = translate(address).unwrap();
+        assert_eq!(flags & WRITABLE, 0);
+        // Error code 3: a write (bit 1) to a present page (bit 0, a protection fault).
+        assert_eq!(page_fault(|| write(address, 8)), (3, address));
+        assert_eq!(unsafe { core::ptr::read_volatile(&raw const CONSTANT) }, 7);
+        let (_, text_flags) = translate(crate::kmain as *const () as u32).unwrap();
+        assert_eq!(text_flags & WRITABLE, 0);
+    }
+
+    #[test_case]
+    fn data_and_the_cpu_tables_are_writable() {
+        static VARIABLE: SpinLock<u32> = SpinLock::new(0);
+        let (_, flags) = translate(&raw const VARIABLE as u32).unwrap();
+        assert_ne!(flags & WRITABLE, 0);
+        // The CPU sets the TSS busy bit in the GDT: its page must be writable.
+        let (_, gdt_flags) = translate(crate::gdt::table_address()).unwrap();
+        assert_ne!(gdt_flags & WRITABLE, 0);
+    }
+
+    #[test_case]
+    fn the_direct_map_covers_ram_and_vga() {
+        assert_eq!(translate(0xC00B_8000), Some((0xB_8000, PRESENT | WRITABLE)));
+        let end = direct_end();
+        assert!(end >= 16 << 20, "direct map ends at {end:#x}");
+        for physical in [0x10_0000 - PAGE_SIZE, end - PAGE_SIZE] {
+            assert_eq!(translate(phys_to_virt(physical)).map(|(p, _)| p), Some(physical));
+        }
+        assert_eq!(translate(phys_to_virt(end)), None);
+    }
+
+    #[test_case]
+    fn the_guard_page_is_not_mapped() {
+        let guard = guard_page();
+        assert_eq!(translate(guard), None);
+        assert!(translate(guard + PAGE_SIZE).is_some(), "the boot stack above it");
+    }
+
+    #[test_case]
+    fn a_mapped_page_works_until_unmapped() {
+        const PLACE: u32 = 0xF000_0000;
+        let frame = frames::alloc().unwrap();
+        map(PLACE, frame, WRITABLE).unwrap();
+        assert_eq!(map(PLACE, frame, WRITABLE), Err(MapError::AlreadyMapped));
+        write(PLACE + 8, 0x1234_5678);
+        // SAFETY: the same frame through the direct map.
+        let seen = unsafe { core::ptr::read_volatile((phys_to_virt(frame.address()) + 8) as usize as *const u32) };
+        assert_eq!(seen, 0x1234_5678);
+        assert_eq!(unmap(PLACE), Ok(frame));
+        assert_eq!(unmap(PLACE), Err(MapError::NotMapped));
+        // `invlpg` dropped the cached translation: the next read faults.
+        assert_eq!(page_fault(|| { read(PLACE + 8); }), (0, PLACE + 8));
+        assert_eq!(map(0xC010_0000, frame, 0), Err(MapError::DirectMap));
+        frames::free(frame);
+    }
+
+    #[test_case]
+    fn both_tss_load_the_kernel_directory() {
+        // SAFETY: only read; no task switch is running.
+        let (main, double_fault) = unsafe { ((*crate::tss::MAIN.get()).cr3, (*crate::tss::DOUBLE_FAULT.get()).cr3) };
+        assert_eq!((main, double_fault), (cr3(), cr3()));
+    }
+}

@@ -18,6 +18,7 @@ mod interrupts;
 mod irq;
 mod keyboard;
 mod multiboot;
+mod paging;
 mod pic;
 mod pit;
 mod gdt;
@@ -58,9 +59,10 @@ pub extern "C" fn kmain(magic: u32, multiboot_info: u32) -> ! {
     if magic != boot::BOOTLOADER_MAGIC {
         panic!("not started by a Multiboot loader: EAX = {magic:#010x}, expected {:#010x}", boot::BOOTLOADER_MAGIC);
     }
-    // SAFETY: the magic proves EBX is the loader's MBI; paging is off. Before the tests, so they
-    // see the real allocator.
+    // SAFETY: the magic proves EBX is the loader's MBI, read through the boot mapping. Before the
+    // tests, so they see the real allocator and the kernel's own page directory.
     unsafe { frames::init(multiboot_info) };
+    let direct_end = paging::init(); // the low identity mapping is gone from here on
 
     #[cfg(test)]
     test_main(); // runs every #[test_case], then exits QEMU
@@ -73,6 +75,8 @@ pub extern "C" fn kmain(magic: u32, multiboot_info: u32) -> ! {
     }
     // After the rows `test_output.py` reads (0-2).
     let _ = frames::summary(&mut console::Console);
+    println!("paging: kernel page directory at {:#010x}, {} MiB mapped at {:#010x}",
+             paging::cr3(), direct_end >> 20, paging::KERNEL_BASE);
     serial_println!("(this line goes to COM1 only)");
 
     boot_done();

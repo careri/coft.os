@@ -7,6 +7,8 @@ Checks:
   * 32-bit x86 executable (ELF32, Intel 80386, type EXEC)
   * the first load segment starts at physical 1 MiB (0x100000)
   * the entry point is the `_start` symbol
+  * the higher half (step 9): low load segments (.multiboot, .boot) run where they load, and one
+    of them holds the entry point; every high one is linked at its load address + 0xC0000000
   * a valid Multiboot 1 header: in the first 8 KiB, 4-byte aligned, checksum correct
   * no instructions a 486 lacks (Pentium and later, MMX/SSE) and no x87 FPU use (soft float)
 
@@ -24,6 +26,7 @@ from pathlib import Path
 
 DEFAULT_KERNEL = Path(__file__).resolve().parent.parent / "target/i486-os/debug/kernel"
 LOAD_ADDRESS = 0x100000
+KERNEL_BASE = 0xC0000000  # kernel/linker.ld
 MULTIBOOT_MAGIC = 0x1BADB002
 MULTIBOOT_SEARCH = 8192
 
@@ -80,6 +83,31 @@ def check_load_address(kernel: Path) -> list[str]:
     if physical != LOAD_ADDRESS:
         return [f"first LOAD segment at physical {physical:#x}, expected {LOAD_ADDRESS:#x}"]
     return []
+
+
+def higher_half_errors(loads: list[tuple[int, int, int]], entry: int) -> list[str]:
+    """`loads`: (virtual address, physical address, memory size) per LOAD segment, in file order."""
+    if not loads:
+        return ["no LOAD segment"]
+    errors = []
+    low = [(vaddr, size) for vaddr, _, size in loads if vaddr < KERNEL_BASE]
+    for vaddr, paddr, _ in loads:
+        if vaddr < KERNEL_BASE and vaddr != paddr:
+            errors.append(f"low LOAD segment linked at {vaddr:#x} but loaded at {paddr:#x}: it runs before paging")
+        if vaddr >= KERNEL_BASE and vaddr != paddr + KERNEL_BASE:
+            errors.append(f"LOAD segment at {vaddr:#x} loads at {paddr:#x}, expected {vaddr - KERNEL_BASE:#x}")
+    if not any(vaddr <= entry < vaddr + size for vaddr, size in low):
+        errors.append(f"entry point {entry:#x} not in a low LOAD segment (it runs before paging)")
+    return errors
+
+
+def check_higher_half(kernel: Path) -> list[str]:
+    segments = run("readelf", "-lW", str(kernel))
+    loads = [(int(v, 16), int(p, 16), int(m, 16)) for v, p, m in re.findall(
+        r"^\s*LOAD\s+0x[0-9a-f]+\s+0x([0-9a-f]+)\s+0x([0-9a-f]+)\s+0x[0-9a-f]+\s+0x([0-9a-f]+)", segments, re.M)]
+    header = run("readelf", "-h", str(kernel))
+    entry = int(re.search(r"Entry point address:\s+0x([0-9a-f]+)", header).group(1), 16)
+    return higher_half_errors(loads, entry)
 
 
 def check_entry(kernel: Path) -> list[str]:
@@ -156,6 +184,7 @@ def main() -> int:
         "ELF32 i386 executable": check_header,
         f"loaded at {LOAD_ADDRESS:#x}": check_load_address,
         "entry point is _start": check_entry,
+        "higher half: low boot segment, the rest at +0xC0000000": check_higher_half,
         "Multiboot 1 header": check_multiboot,
         "486 instructions only, no FPU": check_instructions,
     }

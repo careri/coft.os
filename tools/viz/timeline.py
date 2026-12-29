@@ -328,13 +328,14 @@ def flatten(root: Node) -> tuple[list[int], list[list]]:
 # ---------------------------------------------------------------------------------- firmware
 
 def firmware_regions(blocks: dict[int, int], block_size: int, roms: list[dict],
-                     kernel_range: dict, handoff_pc: int | None) -> list[dict]:
+                     kernel_ranges: list[dict], handoff_pc: int | None) -> list[dict]:
     """Translation-block counts per region. `blocks` maps PC // block_size to a count; `roms`
     holds the option ROMs found by their 55 AA header ({"start", "size"}); `handoff_pc` is the
     last firmware PC before the kernel's first instruction (inside the Multiboot loader)."""
     def name_of(pc: int) -> tuple[str, int, int]:
-        if kernel_range["start"] <= pc < kernel_range["end"]:
-            return "Kernel", kernel_range["start"], kernel_range["end"]
+        for kernel in kernel_ranges:
+            if kernel["start"] <= pc < kernel["end"]:
+                return "Kernel", kernel["start"], kernel["end"]
         if pc >= 0xFFFC0000:
             # The 256 KiB BIOS image is also mapped below 4 GiB; the CPU starts at 0xFFFFFFF0.
             return "BIOS ROM below 4 GiB (reset vector)", 0xFFFC0000, 0x100000000
@@ -410,7 +411,7 @@ def build(record: Path, facts: dict) -> dict:
         data = json.loads(firmware.read_text())
         blocks = {int(key): value for key, value in data["blocks"].items()}
         trace["firmware"] = firmware_regions(blocks, data["block_size"], data["roms"],
-                                             facts["kernel_range"], data["handoff_pc"])
+                                             facts["kernel_ranges"], data["handoff_pc"])
     return trace
 
 

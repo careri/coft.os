@@ -12,7 +12,9 @@
 //! good stack even when the kernel stack is broken (from step 9: a stack overflow into the guard
 //! page).
 
-use core::arch::{asm, global_asm};
+#[cfg(test)]
+use core::arch::asm;
+use core::arch::global_asm;
 use core::mem::size_of;
 
 use crate::gdt::{KERNEL_CODE, KERNEL_DATA};
@@ -137,10 +139,8 @@ pub fn double_fault_stack_used() -> usize {
 
 /// Fill both TSSs. Call before their descriptors are loaded (`gdt::init` does both).
 pub fn init() {
-    let cr3: u32;
-    // SAFETY: reading CR3 has no side effect. With paging off (until step 9) it is 0; step 9 must
-    // write the real page directory into the double-fault TSS, or its task switch loads a wrong one.
-    unsafe { asm!("mov {}, cr3", out(reg) cr3, options(nomem, nostack, preserves_flags)) };
+    // The boot page directory for now; `paging::init` calls `set_cr3` with the kernel's own.
+    let cr3 = crate::paging::cr3();
 
     // SAFETY: interrupts are off and the TSSs are not loaded yet: nothing else uses them, nor the
     // double-fault stack.
@@ -149,6 +149,7 @@ pub fn init() {
                                DOUBLE_FAULT_STACK_SIZE);
         let main = &mut *MAIN.get();
         main.ss0 = KERNEL_DATA; // esp0 comes at step 12, with ring 3
+        main.cr3 = cr3;
 
         let task = &mut *DOUBLE_FAULT.get();
         task.eip = double_fault_entry as *const () as usize as u32;
@@ -161,6 +162,17 @@ pub fn init() {
         task.es = KERNEL_DATA;
         task.fs = KERNEL_DATA;
         task.gs = KERNEL_DATA;
+    }
+}
+
+/// The page directory both task switches load. A task switch loads CR3 from the TSS it switches
+/// *to*, and the CPU never saves CR3 into the outgoing one: the double fault loads it from
+/// `DOUBLE_FAULT`, its `iret` back from `MAIN`. Step 12: every CR3 change must update `MAIN` too.
+pub fn set_cr3(cr3: u32) {
+    // SAFETY: called with interrupts off (`paging::init`); no task switch runs meanwhile.
+    unsafe {
+        (*MAIN.get()).cr3 = cr3;
+        (*DOUBLE_FAULT.get()).cr3 = cr3;
     }
 }
 

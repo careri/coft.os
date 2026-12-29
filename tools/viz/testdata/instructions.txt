@@ -41,6 +41,20 @@ add    eax,0xffffff80
 lea    eax,[esp+0x8]
 
 # --- from the kernel (test_isa.py --write-sample) ---
+mov    edi,0x138000
+mov    edx,0x3
+mov    ecx,0x400
+mov    DWORD PTR [edi],edx
+add    edi,0x4
+add    edx,0x1000
+dec    ecx
+jne    10001b <_start+0xf>
+mov    DWORD PTR ds:0x137000,edx
+mov    cr3,ecx
+mov    ecx,cr0
+or     ecx,0x80010000
+mov    cr0,ecx
+jmp    ecx
 push   esi
 sub    esp,0x38
 mov    eax,DWORD PTR [esp+0x48]
@@ -51,18 +65,17 @@ mov    DWORD PTR [esp+0x1c],ecx
 mov    DWORD PTR [esp+0x20],eax
 lea    eax,[esp+0x1c]
 mov    DWORD PTR [esp],eax
-call   10a570 <<core::fmt::Arguments>::as_statically_known_str>
+call   c010c9b0 <<core::fmt::Arguments>::as_statically_known_str>
 xor    eax,eax
-mov    edx,0x1
 cmp    ecx,0x0
-je     101050 <<&mut kernel::serial::SerialPort as core::fmt::Write::write_fmt::SpecWriteFmt>::spec_write_fmt+0x50>
+je     c0101050 <<&mut kernel::serial::SerialPort as core::fmt::Write::write_fmt::SpecWriteFmt>::spec_write_fmt+0x50>
 test   eax,0x1
 mov    DWORD PTR [esp],edx
 and    al,0x1
 mov    BYTE PTR [esp+0x27],al
-jmp    1010b3 <<&mut kernel::serial::SerialPort as core::fmt::Write::write_fmt::SpecWriteFmt>::spec_write_fmt+0xb3>
+jmp    c01010b3 <<&mut kernel::serial::SerialPort as core::fmt::Write::write_fmt::SpecWriteFmt>::spec_write_fmt+0xb3>
 mov    esi,DWORD PTR [esp+0x10]
-lea    edx,ds:0x125000
+lea    edx,ds:0xc0129000
 mov    DWORD PTR [esp],esi
 mov    al,BYTE PTR [esp+0x27]
 add    esp,0x38
@@ -72,7 +85,7 @@ xor    ecx,ecx
 mov    DWORD PTR [esp+0x4],0x0
 mov    DWORD PTR [esp],ecx
 movzx  eax,al
-mov    eax,DWORD PTR [eax*4+0x125018]
+mov    eax,DWORD PTR [eax*4-0x3fed6fe8]
 jmp    eax
 ud2
 mov    eax,DWORD PTR [esp]
@@ -82,7 +95,7 @@ mov    cl,BYTE PTR [esp+0x18]
 mov    BYTE PTR [esp+0x3],cl
 xchg   BYTE PTR [ecx],al
 mov    BYTE PTR [eax],cl
-lea    eax,ds:0x12507c
+lea    eax,ds:0xc012907c
 mov    ecx,eax
 mov    DWORD PTR [eax],ecx
 xchg   DWORD PTR [ecx],eax
@@ -91,9 +104,10 @@ mov    dx,WORD PTR [esp+0x8]
 in     al,dx
 pop    ecx
 out    dx,al
+lea    edx,[esp+0x14]
+ret    0x4
 mov    DWORD PTR [esp],0x43
 cmp    DWORD PTR [eax],0x0
-jne    101544 <core::ptr::drop_glue::<core::option::Option<core::array::iter::IntoIter<kernel::multiboot::Range, 2>>>+0x14>
 add    eax,0x4
 pop    eax
 mov    ecx,DWORD PTR [eax]
@@ -103,7 +117,14 @@ mov    eax,DWORD PTR [eax]
 test   al,0x1
 movzx  eax,BYTE PTR [esp+0xc]
 mov    eax,ecx
-ret    0x4
+push   edi
+mov    edi,DWORD PTR [esp+0x2c]
+mov    DWORD PTR [esp+0x10],esi
+mov    eax,esp
+mov    DWORD PTR [eax+0xc],edi
+mov    DWORD PTR [eax+0x8],esi
+mov    DWORD PTR [eax+0x4],edx
+pop    edi
 mov    eax,DWORD PTR [ecx]
 mov    edx,DWORD PTR [ecx+0x4]
 mov    ecx,DWORD PTR [eax+0x4]
@@ -125,16 +146,13 @@ and    dl,0x1
 mov    BYTE PTR [ecx],dl
 mov    DWORD PTR [ecx],edx
 movzx  edx,al
-mov    eax,esp
-mov    DWORD PTR [eax+0x4],edx
 mov    esi,DWORD PTR [eax]
-mov    DWORD PTR [eax+0x8],esi
 movzx  edx,dl
 mov    ecx,DWORD PTR [ecx]
 cmp    eax,ecx
 and    eax,0xff
 cmp    eax,0x100
-jb     101b7f <<kernel::ring::RingBuffer<256>>::pop+0x6f>
+jb     c0101d0f <<kernel::ring::RingBuffer<256>>::pop+0x6f>
 mov    BYTE PTR [esp+0x1e],0x0
 add    eax,ecx
 mov    dl,al
@@ -149,9 +167,8 @@ sete   al
 xor    al,0xff
 cli
 lea    ecx,[esp+0x10]
-lea    ecx,ds:0x1255d6
+lea    ecx,ds:0xc0129664
 hlt
-mov    ecx,0x64
 div    ecx
 sti
 cmp    DWORD PTR [esp+0x98],eax
@@ -159,27 +176,33 @@ and    cl,0x1
 movzx  ecx,cl
 movzx  ecx,BYTE PTR [esp+0x9f]
 cmp    BYTE PTR [esp+0xb4],0xff
-lea    edx,[esp+0x3c]
 movzx  edx,BYTE PTR [esp+0xa1]
-cmp    DWORD PTR [esp+0xf4],0x2badb002
-movzx  eax,WORD PTR [esp+0x96]
-push   edi
-mov    edi,DWORD PTR [esp+0x1c]
+cmp    DWORD PTR [esp+0x140],0x2badb002
+movzx  eax,WORD PTR [esp+0x9a]
+shr    eax,0x14
+mov    DWORD PTR [eax+0xc],0x2
 mov    DWORD PTR [ecx],edi
 mov    DWORD PTR [ecx+0x8],esi
 mov    DWORD PTR [ecx+0x4],edx
-pop    edi
 mov    edx,DWORD PTR [ecx]
 mov    esi,DWORD PTR [edx]
-mov    DWORD PTR [esp+0x18],esi
 add    esi,0x1
 mov    DWORD PTR [edx],esi
 mov    ecx,DWORD PTR [ecx+0x4]
 test   BYTE PTR [esp+0x4b],0x1
 mov    eax,edx
-mov    eax,0x1
-jbe    103320 <<[_]>::split_at_mut_unchecked::precondition_check+0x60>
+mov    edx,eax
+sub    edx,ecx
+add    eax,edx
+mov    DWORD PTR [edx+0x8],esi
+mov    DWORD PTR [eax],esi
+mov    edx,esi
+xor    eax,0xd800
+sub    eax,0x800
+jae    c0103770 <core::char::convert::char_try_from_u32+0x30>
 xor    esi,esi
+mov    eax,0x1
+jbe    c0103b40 <<[_]>::split_at_mut_unchecked::precondition_check+0x60>
 push   ebx
 add    edx,esi
 adc    eax,ecx
@@ -188,10 +211,7 @@ mov    ebx,DWORD PTR [esp+0xc]
 mov    DWORD PTR [ecx+0x4],ebx
 pop    ebx
 mov    DWORD PTR [eax+0x4],ecx
-mov    DWORD PTR [eax+0x10],0x0
 mov    DWORD PTR [eax+0x10],ebx
-mov    DWORD PTR [eax+0xc],edi
-mov    edx,eax
 mov    edx,ecx
 shr    edx,0x1c
 shl    ecx,0x4
@@ -199,7 +219,6 @@ test   DWORD PTR [esp+0xe0],0x1
 mul    ecx
 lea    esi,[esp+0x118]
 cmp    DWORD PTR [eax+0x614],0x8
-jae    103e75 <<kernel::multiboot::Info>::find_reserved+0xa65>
 mov    DWORD PTR [eax+ecx*1+0x584],ebx
 mov    DWORD PTR [eax+ecx*1+0x580],edi
 mov    DWORD PTR [eax+ecx*1+0x58c],esi
@@ -213,8 +232,7 @@ xor    ecx,edx
 or     eax,ecx
 mov    DWORD PTR [eax+ecx*1],edi
 dec    eax
-sub    eax,0x4
-ja     10445f <<kernel::multiboot::Region>::kind_name+0x1f>
+ja     c0104c8f <<kernel::multiboot::Region>::kind_name+0x1f>
 mov    ecx,edx
 inc    ecx
 sub    ecx,edx
@@ -222,13 +240,10 @@ sbb    eax,0x0
 add    eax,DWORD PTR [esp+0x38]
 cmp    al,0x0
 cmp    DWORD PTR [ecx],0x2
-cmp    eax,DWORD PTR [ecx+0x8]
 cmp    eax,DWORD PTR [ecx]
 mov    edx,DWORD PTR [edx]
-add    eax,edx
 mov    DWORD PTR [eax],edx
-mov    DWORD PTR [esp+0x90],ebx
-add    edx,0x4
+mov    DWORD PTR [esp+0xa0],ebx
 mov    DWORD PTR [ecx],0x0
 mov    BYTE PTR [ecx+0xa],0x0
 mov    BYTE PTR [ecx+0x9],dl
@@ -242,11 +257,11 @@ add    al,0x61
 sub    cl,0x1
 test   eax,eax
 mov    DWORD PTR [edx],0x0
-mov    DWORD PTR [edx+0x4],esi
 mov    BYTE PTR [eax+0x8],cl
 mov    BYTE PTR [eax+0x9],dl
 movzx  ecx,al
 test   DWORD PTR [eax],0x1
+cmp    eax,DWORD PTR [ecx+0x4]
 mov    eax,DWORD PTR [ecx+0x4]
 sub    eax,DWORD PTR [ecx]
 mov    DWORD PTR [ecx],esi
@@ -281,7 +296,7 @@ and    ecx,0xff000000
 or     edx,ecx
 mov    WORD PTR [esp+0x12],0x37
 lgdtd  [eax]
-jmp    0x8:0x105a73
+jmp    0x8:0xc0106603
 mov    ds,ecx
 mov    es,ecx
 mov    fs,ecx
@@ -320,6 +335,7 @@ mov    cx,dx
 and    ax,cx
 cmp    ax,0x0
 shr    ax,0x8
+mov    DWORD PTR [ecx+0x8],0x0
 lea    ebx,[esp+0x9c]
 mov    DWORD PTR [esp],ebx
 xor    edi,edi
@@ -331,11 +347,18 @@ imul   edx,eax,0x1010101
 mov    ebp,DWORD PTR [esp+0x44]
 mov    DWORD PTR [ecx],eax
 mov    DWORD PTR [ecx+0x4],ebp
-mov    DWORD PTR [ecx+0x10],0x0
 mov    edi,DWORD PTR [eax+0xc]
 mov    esi,DWORD PTR [eax+0x8]
+seto   al
+jo     c01078ea <kernel::frames::available_end::{closure#0}::{closure#1}+0x4a>
 adc    edx,0xffffffff
 call   DWORD PTR [eax+0x14]
+sub    ecx,0xc0000000
+mov    eax,cr3
+or     eax,0x1
+or     edx,0x2
+mov    DWORD PTR [eax+ecx*4],edx
+mov    eax,DWORD PTR [eax+ecx*4]
 mov    WORD PTR [eax],0x0
 mov    cx,WORD PTR [esp+0x3e]
 mov    al,BYTE PTR [ecx+0x1]
@@ -354,13 +377,11 @@ mov    BYTE PTR [ecx+0x4],bl
 mov    BYTE PTR [ecx+0x5],dh
 shr    al,0x4
 mul    cl
-seto   al
 add    al,dl
 mov    BYTE PTR [eax],0x0
 mov    WORD PTR [eax+0x5],cx
 or     al,0x80
 mov    edi,ebx
-add    edi,0x2
 mov    esi,ebx
 mov    edx,ebx
 mov    ecx,ebx
@@ -373,22 +394,22 @@ xor    eax,edx
 mov    eax,edi
 lidtd  [eax]
 int3
-lea    ecx,[eax*4+0x12c004]
+lea    ecx,[eax*4-0x3fec9fec]
 test   al,al
-mov    esp,0x130050
+mov    esp,0xc0136000
 push   0x0
 popf
 cmp    BYTE PTR [eax+ecx*1],dl
-jo     107c06 <core::slice::memchr::memchr+0x46>
-shr    eax,0x5
-sub    edx,ecx
+bsf    eax,ecx
+shl    edx,cl
+or     esi,edi
+mov    DWORD PTR [ecx+edx*4],esi
+mov    DWORD PTR [ecx+0x10],eax
 shl    eax,cl
-sub    ecx,0x1
 xor    edx,0xffffffff
 and    edx,DWORD PTR [eax+ecx*4]
-mov    DWORD PTR [eax+ecx*4],edx
 or     edx,DWORD PTR [eax+ecx*4]
-lea    esi,ds:0x130050
+lea    esi,ds:0xc0139000
 mov    edi,edx
 shrd   esi,edi,0xc
 shr    edi,0xc
@@ -407,11 +428,14 @@ xor    al,cl
 mov    esi,edx
 mov    edi,esi
 or     eax,edx
-mov    edx,esi
 adc    eax,0x0
 sub    edx,esi
 sbb    eax,ecx
 cmp    edx,0x0
+mov    BYTE PTR [eax+0x1],0x0
+movzx  ecx,BYTE PTR [ecx]
+sub    edx,0x1
+imul   edx,eax
 sub    eax,edx
 setb   BYTE PTR [esp+0x2b]
 mov    ax,cx
@@ -427,24 +451,32 @@ or     dl,0x80
 or     cl,0xf0
 mov    ah,cl
 setne  al
+sub    esi,ecx
+sbb    edx,eax
 sub    edx,edi
 sbb    edx,esi
+mov    dl,0x7f
+shr    dl,cl
+mov    cl,dl
+and    al,cl
+setl   al
+shl    eax,0x6
 mov    edx,DWORD PTR [eax]
 shr    ecx,1
 lea    edx,[ecx+ecx*1+0x1]
+mov    cl,BYTE PTR [ecx]
 mul    DWORD PTR [ecx]
 mov    BYTE PTR [ecx],0x0
 cmp    BYTE PTR [eax+0x6],0x0
 mov    al,BYTE PTR [eax+0x6]
 cmp    dl,0x0
 setne  dl
-mov    BYTE PTR [eax+0x5],0x1
 xor    cl,0xff
 test   BYTE PTR [eax+0x4],0x1
 mov    cl,BYTE PTR [eax+0x3]
 cmp    al,BYTE PTR [esp+0x27]
 test   BYTE PTR [eax],0x1
-mov    al,BYTE PTR [eax*1+0x127876]
+mov    al,BYTE PTR [eax*1-0x3fed411a]
 mov    ax,WORD PTR [eax+0x4]
 cmp    eax,DWORD PTR [esp+0xc]
 shl    al,0x4
@@ -459,9 +491,8 @@ shl    ax,0x8
 movzx  eax,BYTE PTR [eax+0xc]
 shl    ecx,1
 mov    ax,WORD PTR [eax]
-mov    cl,BYTE PTR [ecx]
 mov    BYTE PTR [eax+ecx*1],dl
-jl     10cfe9 <<core::ops::range::Range<i32> as core::iter::range::RangeIteratorImpl>::spec_next+0x29>
+jl     c010f929 <<core::ops::range::Range<i32> as core::iter::range::RangeIteratorImpl>::spec_next+0x29>
 inc    edx
 mov    BYTE PTR [esp],al
 mov    al,BYTE PTR [esp]
@@ -469,11 +500,12 @@ mov    DWORD PTR [esp+0x28],ebp
 mov    DWORD PTR [esp],ebp
 mov    edi,eax
 mov    dl,BYTE PTR [edx]
+lea    esi,[esi+esi*4]
+lea    esi,[eax+esi*4]
 imul   ecx,ecx,0x14
 add    edx,eax
 setb   cl
 iret
-mov    eax,cr3
 mov    WORD PTR [eax+0x8],0x10
 pusha
 push   ds
@@ -496,8 +528,9 @@ mov    cx,WORD PTR [ecx+0x5]
 mov    WORD PTR [ecx],0x0
 mov    BYTE PTR [eax+ecx*1+0x4],dl
 movzx  esi,al
-mov    ecx,DWORD PTR ds:0x128714
-mov    eax,ds:0x128718
+mov    ecx,DWORD PTR ds:0xc012cf84
+mov    eax,ds:0xc012cf88
+mov    ebx,edx
 mov    esi,DWORD PTR [edx+0x4]
 mov    ecx,esi
 mov    edi,DWORD PTR [esi]
@@ -514,11 +547,9 @@ mov    al,BYTE PTR [eax+ecx*1]
 add    edx,ecx
 mov    eax,DWORD PTR [eax+ecx*1]
 cmp    BYTE PTR [eax+ecx*1],0x80
-jge    112faf <core::str::converts::from_utf8+0x5af>
+jge    c011724f <core::str::converts::from_utf8+0x5af>
 mov    cl,BYTE PTR [ecx+edx*1]
-xor    eax,0xd800
-mov    DWORD PTR [eax],esi
-jg     113df5 <<u8 as core::convert::TryFrom<i32>>::try_from+0x45>
+jg     c0118095 <<u8 as core::convert::TryFrom<i32>>::try_from+0x45>
 mov    ch,cl
 and    ch,0x1
 mov    BYTE PTR [esp+0x27],ch
@@ -527,13 +558,7 @@ mov    esi,DWORD PTR [ecx]
 mov    esi,DWORD PTR [ecx+0x4]
 or     ecx,edx
 movzx  eax,BYTE PTR [eax+ecx*1]
-movzx  eax,BYTE PTR [eax*1+0x129120]
-mov    dl,0x7f
-shr    dl,cl
-mov    cl,dl
-and    al,cl
-setl   al
-shl    eax,0x6
+movzx  eax,BYTE PTR [eax*1-0x3fed2660]
 and    eax,ecx
 mov    edx,DWORD PTR [edx+esi*1]
 xor    eax,ecx
@@ -547,9 +572,10 @@ and    bl,0x1
 mov    BYTE PTR [edx],bl
 mov    bl,al
 mov    BYTE PTR [esi],bl
-mov    cl,BYTE PTR [ecx*1+0x126c29]
+mov    cl,BYTE PTR [ecx*1-0x3fed51b7]
 shrd   eax,ecx,0x4
 lea    ecx,[esp+ecx*1+0x34]
+mov    cl,BYTE PTR [ecx-0x3fed51b7]
 and    ax,0xf
 cmp    WORD PTR [esp+0x3c],0x0
 mov    ecx,DWORD PTR [edi]
@@ -581,7 +607,6 @@ movzx  edx,dx
 add    ax,cx
 tzcnt  ecx,edx
 and    ecx,edx
-shl    edx,cl
 shr    eax,cl
 shr    edx,cl
 and    esi,ecx
@@ -607,7 +632,6 @@ movzx  eax,ah
 movzx  ax,al
 mov    cx,0x64
 div    cx
-movzx  ecx,BYTE PTR [ecx]
 movzx  ecx,WORD PTR [ecx]
 mov    bl,dh
 mov    bl,dl

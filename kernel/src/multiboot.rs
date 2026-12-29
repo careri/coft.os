@@ -1,7 +1,9 @@
 //! The Multiboot 1 information structure (MBI): the memory map and what the loader put in memory.
 //!
-//! `_start` hands its physical address (EBX) to `kmain`. Paging is off (until step 9), so that
-//! address can be read directly. The struct has no length field: only the fields whose bit in
+//! `_start` hands its physical address (EBX) to `kmain`. It is read through the boot mapping
+//! (physical 0-4 MiB at 0xC0000000, `boot.rs`) before `paging::init`, so every part read must lie
+//! below 4 MiB: anything above panics. QEMU puts it all below 1.5 MiB; GRUB with an unstripped
+//! kernel may put the ELF section headers higher (a known limit). The struct has no length field: only the fields whose bit in
 //! `flags` is set exist, so only those are read (spec section 3.3).
 //!
 //! [`Info::parse`] copies what later steps need (the memory regions, the modules) and the ranges
@@ -274,23 +276,34 @@ unsafe fn string(address: u32) -> Range {
     Range::sized(address as u64, length as u64 + 1)
 }
 
+/// The boot mapping covers physical 0-4 MiB; the MBI is read before `paging::init`.
+const READABLE_END: u32 = 4 << 20;
+
+/// The virtual address of `size` bytes of MBI data at physical `address`.
+fn mapped(address: u32, size: u32) -> usize {
+    assert!(address.checked_add(size).is_some_and(|end| end <= READABLE_END),
+            "Multiboot data above 4 MiB at {address:#x}: not in the boot mapping");
+    crate::paging::phys_to_virt(address) as usize
+}
+
 // The MBI's fields are only 4-byte aligned, the memory map's 64-bit fields not even that.
 unsafe fn read8(address: u32) -> u8 {
-    unsafe { core::ptr::read_volatile(address as usize as *const u8) }
+    unsafe { core::ptr::read_volatile(mapped(address, 1) as *const u8) }
 }
 
 unsafe fn read32(address: u32) -> u32 {
-    unsafe { core::ptr::read_unaligned(address as usize as *const u32) }
+    unsafe { core::ptr::read_unaligned(mapped(address, 4) as *const u32) }
 }
 
 unsafe fn read64(address: u32) -> u64 {
-    unsafe { core::ptr::read_unaligned(address as usize as *const u64) }
+    unsafe { core::ptr::read_unaligned(mapped(address, 8) as *const u64) }
 }
 
 #[cfg(test)]
 pub mod fake {
-    //! A fake MBI in a buffer: paging is off, so the buffer's address is its physical address and
-    //! the parser reads it like a real one.
+    //! A fake MBI in a buffer on the boot stack. The parser takes physical addresses, so `base()`
+    //! and every address written into the fake are physical (`virt_to_phys`); the buffer lies in
+    //! the kernel image, below 4 MiB, so the parser's 4 MiB check passes.
 
     pub struct Fake {
         words: [u32; 256],
@@ -301,8 +314,9 @@ pub mod fake {
             Self { words: [0; 256] }
         }
 
+        /// The buffer's physical address.
         pub fn base(&self) -> u32 {
-            self.words.as_ptr() as u32
+            crate::paging::virt_to_phys(self.words.as_ptr() as u32)
         }
 
         fn bytes(&mut self) -> &mut [u8] {

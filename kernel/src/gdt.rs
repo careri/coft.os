@@ -150,6 +150,12 @@ pub struct Segments {
     pub gdtr_limit: u16,
 }
 
+/// The GDT's address (virtual), for the test that its page stays writable.
+#[cfg(test)]
+pub fn table_address() -> u32 {
+    GDT.get() as u32
+}
+
 pub fn current() -> Segments {
     let (cs, ds, es, fs, gs, ss): (u16, u16, u16, u16, u16, u16);
     let mut pointer = Pointer { limit: 0, base: 0 };

@@ -218,7 +218,7 @@ class Firmware(unittest.TestCase):
         roms = [{"start": 0xC0000, "size": 0x9A00}, {"start": 0xCA000, "size": 0x400}]
         blocks = {0xFFFFFFF0 // 512: 1, 0xF0000 // 512: 10, 0xE1000 // 512: 100, 0xC0200 // 512: 50,
                   0xCA200 // 512: 5, 0xD6000 // 512: 7, 0x1FB0000 // 512: 30, 0x101000 // 512: 9}
-        regions = timeline.firmware_regions(blocks, 512, roms, {"start": 0x100000, "end": 0x11B000},
+        regions = timeline.firmware_regions(blocks, 512, roms, [{"start": 0x100000, "end": 0x11B000}],
                                          handoff_pc=0xCA29E)
         by_name = {r["name"]: r["tbs"] for r in regions}
         self.assertEqual(by_name, {

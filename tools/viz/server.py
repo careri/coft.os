@@ -118,8 +118,8 @@ class CodeMap:
                 self.function_of[instruction["address"]] = function
         # Addresses right after a call: the only values a return address can have.
         self.after_call = {i["address"] + i["length"] for i in self.instructions.values() if i["kind"] == "call"}
-        kernel_range = facts.get("kernel_range") if facts else None
-        self.kernel_range = (kernel_range["start"], kernel_range["end"]) if kernel_range else None
+        ranges = facts.get("kernel_ranges") if facts else None
+        self.kernel_ranges = [(r["start"], r["end"]) for r in ranges] if ranges else []
 
 
 class FactsCache:
@@ -264,8 +264,8 @@ class Live:
         self._require("paused")
         if isinstance(address, bool) or not isinstance(address, int) or not 0 <= address <= 0xFFFFFFFF:
             raise ControlError("run_to needs an address: a number from 0 to 0xFFFFFFFF")
-        kernel_range = self.code.kernel_range
-        if (self.code.instructions and kernel_range and kernel_range[0] <= address < kernel_range[1]
+        in_kernel = any(start <= address < end for start, end in self.code.kernel_ranges)
+        if (self.code.instructions and in_kernel
                 and address not in self.code.instructions):
             # A breakpoint inside an instruction (or on data) is never hit.
             raise ControlError(f"{address:#x} is not the start of an instruction")
@@ -589,9 +589,10 @@ class Live:
         # is 0xFFFF0000), so it comes from QEMU, not from the selector.
         pc = (info["segments"]["cs"]["base"] + registers["eip"]) & 0xFFFFFFFF
         memory = parse_xp(gdb.monitor(f"xp /{VGA_CELLS}hx {VGA_BUFFER:#x}"), 2)
-        # Top of the stack, as physical memory (paging is off until OS step 9).
+        # Top of the stack, a virtual address from OS step 9 on: the monitor's `x` reads through the
+        # current page tables (`xp`, physical, is right for the screen only).
         top = (info["segments"]["ss"]["base"] + registers["esp"]) & 0xFFFFFFFF
-        words = parse_xp(gdb.monitor(f"xp /{STACK_WORDS}wx {top:#x}"), 4)
+        words = parse_xp(gdb.monitor(f"x /{STACK_WORDS}wx {top:#x}"), 4)
         stack = [{"address": top + 4 * i, "value": words.get(top + 4 * i)} for i in range(STACK_WORDS)]
         self.publish({
             "status": status, "stop": stop, "note": None,

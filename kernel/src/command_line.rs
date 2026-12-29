@@ -10,7 +10,7 @@ use core::sync::atomic::Ordering;
 
 use crate::console::{self, Console};
 use crate::input::Key;
-use crate::{frames, pit, power, rtc, vga};
+use crate::{frames, paging, pit, power, rtc, vga};
 
 pub const PROMPT: &str = "> ";
 /// The prompt and the line fit one screen row, so Backspace never has to go up a row.
@@ -112,7 +112,9 @@ pub static COMMANDS: &[Command] = &[
     Command { name: "echo", help: "echo TEXT: print TEXT", run: echo },
     Command { name: "halt", help: "stop the CPU", run: halt },
     Command { name: "help", help: "list the commands", run: help },
+    Command { name: "map", help: "map ADDR: where a virtual address goes", run: map },
     Command { name: "mem", help: "free frames and the memory map", run: mem },
+    Command { name: "peek", help: "peek ADDR: read 4 bytes (unmapped: page fault)", run: peek },
     Command { name: "reboot", help: "restart the machine", run: reboot },
     Command { name: "time", help: "the date and time from the RTC, UTC", run: time },
     Command { name: "uptime", help: "seconds and timer ticks since boot", run: uptime },
@@ -161,6 +163,34 @@ fn help(_: &str, out: &mut dyn Write) -> fmt::Result {
         writeln!(out, "{:<8} {}", command.name, command.help)?;
     }
     Ok(())
+}
+
+/// An address as typed: `0x` and hex, or decimal.
+fn parse_address(text: &str) -> Option<u32> {
+    let text = text.trim();
+    match text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {
+        Some(hex) => u32::from_str_radix(hex, 16).ok(),
+        None => text.parse().ok(),
+    }
+}
+
+fn map(args: &str, out: &mut dyn Write) -> fmt::Result {
+    let Some(address) = parse_address(args) else { return writeln!(out, "usage: map ADDR") };
+    match paging::translate(address) {
+        Some((physical, flags)) => writeln!(out, "{address:#010x} -> {physical:#010x} {}{}",
+            if flags & paging::WRITABLE != 0 { "rw" } else { "ro" },
+            if flags & paging::USER != 0 { " user" } else { "" }),
+        None => writeln!(out, "{address:#010x} not mapped"),
+    }
+}
+
+/// Read one u32 at a virtual address. An unmapped one is not checked first: the page fault and its
+/// message are the point (a kernel panic, as any page fault in the kernel).
+fn peek(args: &str, out: &mut dyn Write) -> fmt::Result {
+    let Some(address) = parse_address(args) else { return writeln!(out, "usage: peek ADDR") };
+    // SAFETY: a read only; an unmapped address faults, which panics with the page fault message.
+    let value = unsafe { core::ptr::read_volatile(address as usize as *const u32) };
+    writeln!(out, "{address:#010x}: {value:#010x}")
 }
 
 fn mem(_: &str, out: &mut dyn Write) -> fmt::Result {
@@ -262,5 +292,9 @@ mod tests {
         assert_eq!(help.as_str().lines().count(), COMMANDS.len());
         assert!(help.as_str().contains("reboot   restart the machine\n"));
         assert!(run("mem").as_str().starts_with("frames: "));
+        assert_eq!(run("map 0xc00b8000").as_str(), "0xc00b8000 -> 0x000b8000 rw\n");
+        assert_eq!(run("map 1048576").as_str(), "0x00100000 not mapped\n");
+        assert_eq!(run("map x").as_str(), "usage: map ADDR\n");
+        assert!(run("peek 0xc00b8000").as_str().starts_with("0xc00b8000: 0x"));
     }
 }

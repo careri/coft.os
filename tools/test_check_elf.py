@@ -81,5 +81,26 @@ class Multiboot(unittest.TestCase):
         self.assertTrue(self.check(b"\0" * 0x1002 + self.header()))
 
 
+
+class HigherHalf(unittest.TestCase):
+    BOOT = (0x100000, 0x100000, 0x55)
+
+    def test_the_layout_step_9_links(self) -> None:
+        header, boot = (0x100000, 0x100000, 0xC), (0x10000C, 0x10000C, 0x49)
+        loads = [header, boot, (0xC0101000, 0x101000, 0x26000), (0xC012E000, 0x12E000, 0x4D000)]
+        self.assertEqual(check_elf.higher_half_errors(loads, 0x10000C), [])
+
+    def test_a_high_segment_loaded_at_its_link_address(self) -> None:
+        errors = check_elf.higher_half_errors([self.BOOT, (0xC0101000, 0xC0101000, 0x1000)], 0x10000C)
+        self.assertEqual(len(errors), 1)
+
+    def test_an_entry_outside_the_boot_segment(self) -> None:
+        errors = check_elf.higher_half_errors([self.BOOT, (0xC0101000, 0x101000, 0x1000)], 0xC0101000)
+        self.assertIn("entry point", errors[0])
+
+    def test_a_low_segment_that_is_not_identity(self) -> None:
+        errors = check_elf.higher_half_errors([(0x100000, 0x200000, 0x55)], 0x100000)
+        self.assertIn("runs before paging", errors[0])
+
 if __name__ == "__main__":
     unittest.main()

@@ -93,7 +93,8 @@ function renderPhases() {
 // ------------------------------------------------------------------------------- physical map
 
 function renderRegions() {
-  const range = FACTS.kernel_range;
+  // Physical: the image as the loader put it (the high sections load right after .boot).
+  const range = FACTS.kernel_image;
   const rows = FACTS.regions.map((r) => ({...r}));
   if (range.start !== null && range.end !== null) {
     rows.push({name: "Kernel image", start: range.start, end: range.end - 1, kind: "kernel",
@@ -141,11 +142,23 @@ function sectionClass(section) {
   return "sec-rodata";
 }
 
+/** The kernel's high (virtual) range: the last of FACTS.kernel_ranges. */
+function highRange() {
+  return FACTS.kernel_ranges[FACTS.kernel_ranges.length - 1];
+}
+
+/** Whether a PC lies in the kernel: its low boot part or its high part. */
+function inKernel(pc) {
+  return pc !== undefined && FACTS.kernel_ranges.some((r) => pc >= r.start && pc < r.end);
+}
+
 function renderSections() {
   const bar = document.getElementById("sections");
-  const {start, end} = FACTS.kernel_range;
+  // The high part (virtual) only: the low .multiboot and .boot (about 100 bytes, physical) would
+  // stretch the bar over 3 GiB.
+  const {start, end} = highRange();
   const total = end - start;
-  const sections = [...FACTS.sections].sort((a, b) => a.vma - b.vma);
+  const sections = FACTS.sections.filter((s) => s.vma >= start && s.vma < end).sort((a, b) => a.vma - b.vma);
   let at = start;
   const legend = el("div", {class: "legend"});
   for (const s of sections) {

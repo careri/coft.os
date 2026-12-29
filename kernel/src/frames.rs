@@ -32,7 +32,6 @@ pub struct Frame(u32);
 
 impl Frame {
     /// The frame that holds `address`.
-    #[allow(dead_code, reason = "used by the tests; step 9 frees by address")]
     pub const fn containing(address: u32) -> Frame {
         Frame(address & !(FRAME_SIZE as u32 - 1))
     }
@@ -198,22 +197,23 @@ static mut USED: [u32; MAX_WORDS] = [0; MAX_WORDS];
 static mut USABLE: [u32; MAX_WORDS] = [0; MAX_WORDS];
 
 unsafe extern "C" {
-    /// From `linker.ld`: the first and one-past-the-last byte of the kernel image.
-    static __kernel_start: u8;
+    /// From `linker.ld`: `.boot` (physical, low) and the high sections (virtual), which follow it.
+    static __boot_start: u8;
     static __kernel_end: u8;
 }
 
-/// The kernel image, physical. Step 9 moves the kernel to the higher half: these symbols become
-/// virtual addresses then, and this is the one place to convert them.
+/// The kernel image, physical: from `.boot` to the end of `.bss`. This is the one place that
+/// converts the high symbol.
 pub fn kernel_range() -> Range {
-    let start = &raw const __kernel_start as u32;
-    let end = &raw const __kernel_end as u32;
+    let start = &raw const __boot_start as u32;
+    let end = crate::paging::virt_to_phys(&raw const __kernel_end as u32);
     Range { start: start as u64, end: end as u64 }
 }
 
-/// Ranges that are never handed out besides the MBI's own: the first 1 MiB and the kernel image.
-fn fixed_reserved() -> [Range; 2] {
-    [Range { start: 0, end: ONE_MIB }, kernel_range()]
+/// Ranges that are never handed out besides the MBI's own: the first 1 MiB, the kernel image, and
+/// RAM past what the direct map covers (the kernel could not reach those frames).
+fn fixed_reserved() -> [Range; 3] {
+    [Range { start: 0, end: ONE_MIB }, kernel_range(), Range { start: crate::paging::DIRECT_MAP_LIMIT, end: FOUR_GIB }]
 }
 
 /// Read the memory map and build the allocator. Called once, by `kmain`, with paging off.
@@ -237,14 +237,24 @@ fn with<T>(action: impl FnOnce(&mut Memory) -> T) -> T {
     action(MEMORY.lock().as_mut().expect("frames::init not called"))
 }
 
+/// The end of the highest available frame (whole frames, below 4 GiB): where the direct map ends.
+pub fn available_end() -> u64 {
+    with(|memory| {
+        memory.info.regions().iter()
+            .filter(|region| region.is_available() && region.range.start < FOUR_GIB)
+            .map(|region| (inside(region.range).1 * FRAME_SIZE) as u64)
+            .max()
+            .unwrap_or(0)
+    })
+}
+
 /// A free frame, not zeroed; `None` when memory is full.
-#[allow(dead_code, reason = "first user: step 9 (page tables)")]
 pub fn alloc() -> Option<Frame> {
     with(|memory| memory.bitmap.alloc())
 }
 
 /// Give a frame back. A frame that was never handed out, or is freed twice, is a kernel bug.
-#[allow(dead_code, reason = "first user: step 9 (page tables)")]
+#[allow(dead_code, reason = "used by the tests; first kernel user: step 10 or 11")]
 pub fn free(frame: Frame) {
     if let Err(error) = with(|memory| memory.bitmap.free_checked(frame)) {
         panic!("frames::free({:#010x}): {error:?}", frame.address());
@@ -371,15 +381,16 @@ mod tests {
                     "{frame:?} outside every available entry");
             assert!(!regions.iter().any(|region| !region.is_available() && region.range.overlaps(&range)),
                     "{frame:?} in a reserved entry");
-            // SAFETY: the frame is free RAM that nothing else uses; paging is off.
-            unsafe { core::ptr::write_volatile(frame.address() as usize as *mut u32, last) };
+            // SAFETY: the frame is free RAM that nothing else uses, in the direct map.
+            let virtual_address = crate::paging::phys_to_virt(frame.address());
+            unsafe { core::ptr::write_volatile(virtual_address as usize as *mut u32, last) };
             last = frame.address();
             count += 1;
         }
         assert_eq!(count, before);
         assert_eq!(memory.bitmap.free_count(), 0);
         while last != 0 {
-            let previous = unsafe { core::ptr::read_volatile(last as usize as *const u32) };
+            let previous = unsafe { core::ptr::read_volatile(crate::paging::phys_to_virt(last) as usize as *const u32) };
             memory.bitmap.free_checked(Frame(last)).unwrap();
             last = previous;
             count -= 1;

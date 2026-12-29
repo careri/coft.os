@@ -210,7 +210,13 @@ impl fmt::Display for Report<'_> {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         write!(f, "CPU exception {}, error code {:#x}", Name(self.frame.vector), self.frame.error_code)?;
         if let Some(address) = self.cr2 {
-            write!(f, ", address {address:#010x}")?;
+            // The page fault's error code: bit 0 present (a protection fault, not a missing page),
+            // bit 1 write, bit 2 user mode.
+            let code = self.frame.error_code;
+            write!(f, ", address {address:#010x} ({}, {}, {})",
+                   if code & 2 != 0 { "write" } else { "read" },
+                   if code & 1 != 0 { "protection" } else { "not present" },
+                   if code & 4 != 0 { "user" } else { "kernel" })?;
         }
         write!(f, "\n{}", self.frame)
     }
@@ -322,6 +328,8 @@ pub mod expected {
     static LENGTH: AtomicU32 = AtomicU32::new(0);
     pub static CAUGHT: AtomicU32 = AtomicU32::new(0);
     pub static ERROR_CODE: AtomicU32 = AtomicU32::new(0);
+    /// CR2 at the last caught page fault: the address it was about.
+    pub static CR2: AtomicU32 = AtomicU32::new(0);
     /// The double-fault message, formatted by the task itself in a test.
     pub static DOUBLE_FAULT_TEXT: crate::sync::CpuShared<crate::testing::Text> =
         crate::sync::CpuShared::new(crate::testing::Text::new());
@@ -340,6 +348,12 @@ pub mod expected {
         VECTOR.store(0, Ordering::Relaxed);
         *eip += LENGTH.load(Ordering::Relaxed);
         ERROR_CODE.store(error_code, Ordering::Relaxed);
+        if vector == super::PAGE_FAULT as u32 {
+            let address: u32;
+            // SAFETY: reading CR2 has no side effect.
+            unsafe { core::arch::asm!("mov {}, cr2", out(reg) address, options(nomem, nostack, preserves_flags)) };
+            CR2.store(address, Ordering::Relaxed);
+        }
         CAUGHT.fetch_add(1, Ordering::Relaxed);
         true
     }
@@ -446,7 +460,7 @@ mod tests {
         let frame = Frame { vector: 14, error_code: 2, ..sample_frame() };
         let message = text(Report { frame: &frame, cr2: Some(0xC000_0000) });
         assert!(message.as_str().starts_with(
-            "CPU exception #PF page fault (14), error code 0x2, address 0xc0000000\nEIP 0x00101234"),
+            "CPU exception #PF page fault (14), error code 0x2, address 0xc0000000 (write, not present, kernel)\nEIP 0x00101234"),
             "{}", message.as_str());
     }
 

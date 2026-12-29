@@ -26,7 +26,8 @@ pub const HEIGHT: usize = 25;
 pub const TEXT_ROWS: usize = HEIGHT - 1;
 pub const STATUS_ROW: usize = HEIGHT - 1;
 /// Physical address of the text buffer. Identity-mapped until step 9 moves it to 0xC00B8000.
-const BUFFER: usize = 0xB8000;
+/// Physical 0xB8000, through the direct map (the boot mapping maps it too, from `kmain`'s start).
+const BUFFER: usize = 0xC00B_8000;
 
 // The CRT controller: an index port selects a register, the data port reads or writes it.
 const CRTC_INDEX: u16 = 0x3D4;

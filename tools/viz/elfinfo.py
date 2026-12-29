@@ -11,7 +11,9 @@ Reads the ELF with readelf, nm and objdump (no emulator) and produces:
   * call_graph: who calls whom from the entry down, keyed by function address (names repeat:
     objdump -C drops the hash that tells two instances of a generic function apart)
   * multiboot: the decoded Multiboot 1 header
-  * kernel_range: __kernel_start..__kernel_end, used to classify addresses
+  * kernel_ranges: the low boot part (__boot_start..__boot_end, physical, runs before paging) and
+    the high part (__kernel_start..__kernel_end, virtual), used to classify PCs
+  * kernel_image: the whole image as loaded, physical (__boot_start to the LMA of __kernel_end)
   * regions / boot_phases: the fixed PC memory regions and boot phases, with typical numbers
 
 Exits 0 on success, 2 if the kernel or a tool is missing or the ELF is not our kernel.
@@ -99,6 +101,15 @@ def parse_loads(readelf_segments: str) -> list[dict]:
     keys = ("offset", "vaddr", "paddr", "filesz", "memsz")
     return [dict(zip(keys, (int(value, 16) for value in match.groups())))
             for match in map(LOAD_LINE.match, readelf_segments.splitlines()) if match]
+
+
+def virtual_to_load(loads: list[dict], address: int) -> int:
+    """The load (physical) address of a virtual one, by the LOAD segment holding it; its end
+    counts too (a symbol such as __kernel_end sits right after the last byte)."""
+    for load in loads:
+        if load["vaddr"] <= address <= load["vaddr"] + load["memsz"]:
+            return load["paddr"] + address - load["vaddr"]
+    return address
 
 
 def parse_sections(readelf_sections: str, loads: list[dict]) -> list[dict]:
@@ -211,10 +222,11 @@ def parse_disassembly(objdump_output: str) -> list[dict]:
     return functions
 
 
-def call_graph(functions: list[dict], root: int) -> dict[int, list[int]]:
+def call_graph(functions: list[dict], root: int, extra: dict[int, list[int]] | None = None) -> dict[int, list[int]]:
     """Direct calls and tail jumps (jmp to another function's start), reachable from address `root`.
 
     Keyed by function address. Indirect calls make no edge; they are marked on the instruction.
+    `extra` adds edges the disassembly cannot see (the boot stub's `jmp ecx` to `_start_high`).
     """
     starts = {function["address"] for function in functions}
     edges: dict[int, list[int]] = {}
@@ -230,6 +242,9 @@ def call_graph(functions: list[dict], root: int) -> dict[int, list[int]]:
             if (is_call or is_tail) and callee in starts and callee not in callees:
                 callees.append(callee)
         edges[function["address"]] = callees
+    for caller, callees in (extra or {}).items():
+        edges.setdefault(caller, [])
+        edges[caller] += [callee for callee in callees if callee in starts and callee not in edges[caller]]
     reachable, pending = {}, [root]
     while pending:
         address = pending.pop()
@@ -287,9 +302,9 @@ def analyse(kernel: Path) -> dict:
     header = run("readelf", "-h", str(kernel))
     entry = int(re.search(r"Entry point address:\s+0x([0-9a-f]+)", header).group(1), 16)
     by_name = {symbol["name"]: symbol["address"] for symbol in symbols}
-    if "__kernel_start" not in by_name or "__kernel_end" not in by_name:
-        raise ToolError(f"{kernel}: no __kernel_start/__kernel_end symbols (not built with "
-                        "kernel/linker.ld?)")
+    needed = ("__boot_start", "__boot_end", "__kernel_start", "__kernel_end")
+    if any(name not in by_name for name in needed):
+        raise ToolError(f"{kernel}: no {'/'.join(needed)} symbols (not built with kernel/linker.ld?)")
 
     def file_offset_to_address(offset: int) -> int | None:
         for load in loads:
@@ -302,11 +317,16 @@ def analyse(kernel: Path) -> dict:
         "kernel": {"path": display_path(kernel), "commit": repo_head(), "entry": entry,
                    "profile": kernel.parent.name, "crate": kernel.name,
                    "sha256": hashlib.sha256(data).hexdigest()},
-        "kernel_range": {"start": by_name["__kernel_start"], "end": by_name["__kernel_end"]},
+        "kernel_ranges": [{"start": by_name["__boot_start"], "end": by_name["__boot_end"]},
+                          {"start": by_name["__kernel_start"], "end": by_name["__kernel_end"]}],
+        "kernel_image": {"start": by_name["__boot_start"],
+                         "end": virtual_to_load(loads, by_name["__kernel_end"])},
         "sections": sections,
-        "symbols": [s for s in symbols if not s["name"].startswith("__kernel_")],
+        "symbols": [s for s in symbols if not s["name"].startswith(("__kernel_", "__boot_"))],
         "functions": functions,
-        "call_graph": call_graph(functions, entry),
+        # The boot stub reaches `_start_high` with `jmp ecx` (absolute, into the higher half).
+        "call_graph": call_graph(functions, entry,
+                                 {entry: [by_name["_start_high"]]} if "_start_high" in by_name else None),
         "multiboot": decode_multiboot(data, file_offset_to_address),
         "regions": REGIONS,
         "boot_phases": BOOT_PHASES,

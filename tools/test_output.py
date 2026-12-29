@@ -4,7 +4,8 @@
     tools/test_output.py [path/to/kernel]     (default: target/i486-os/debug/kernel)
 
 Boots the kernel in QEMU, paused, with COM1 written to a file. gdb runs it to `boot_done`
-(reached after `kmain` has printed) and dumps the first rows of VGA text memory at 0xB8000. Checks:
+(reached after `kmain` has printed) and dumps the first rows of VGA text memory, at virtual
+0xC00B8000 (physical 0xB8000 through the kernel's direct map; gdb reads virtual addresses). Checks:
   * the breakpoint is reached; otherwise the stop reason is shown (e.g. "triple fault at 0x...")
   * COM1 shows "Hello from kmain", the Multiboot info line, and the COM1-only line
   * screen row 0 shows "Hello from kmain", row 1 the Multiboot info line, row 2 the RTC time
@@ -21,7 +22,7 @@ from datetime import datetime, timezone
 
 from qemu_session import QemuSession, kernel_path, main_wrapper
 
-VGA_BUFFER = 0xB8000
+VGA_BUFFER = 0xC00B8000  # kernel/src/vga.rs BUFFER: physical 0xB8000 in the direct map
 VGA_WIDTH = 80
 ROWS_TO_READ = 3
 DEFAULT_ATTRIBUTE = 0x07
@@ -32,8 +33,8 @@ SERIAL_ONLY = "(this line goes to COM1 only)"
 TIME_LINE = re.compile(r"Time \(RTC, UTC\): (\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)")
 TIME_SLACK = 10  # seconds between the kernel's read and the host's clock after the run
 
-# One line of gdb's `x/Nhx 0xb8000` dump: "0xb8000:\t0x0748\t0x0765 ..." (address, then cells).
-DUMP_LINE = re.compile(r"^0xb8[0-9a-f]{3}(?: <[^>]*>)?:\s+(.*)$")
+# One line of gdb's `x/Nhx 0xc00b8000` dump: "0xc00b8000:\t0x0748\t0x0765 ..." (address, then cells).
+DUMP_LINE = re.compile(r"^0xc00b8[0-9a-f]{3}(?: <[^>]*>)?:\s+(.*)$")
 
 
 def screen_cells(gdb_output: str) -> list[int]:

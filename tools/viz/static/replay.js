@@ -222,7 +222,7 @@ function initReplay() {
   slider.max = total - 1;
   const marker = el("div", {class: "pc-marker"});
   document.getElementById("sections").append(marker);
-  const {start: kStart, end: kEnd} = FACTS.kernel_range;
+  const {start: kStart, end: kEnd} = highRange();  // the sections bar
 
   function setCursor(index, {follow = true} = {}) {
     cursor = Math.max(0, Math.min(total - 1, index));
@@ -261,7 +261,9 @@ function initReplay() {
     }
 
     followPc(pc);
-    marker.style.left = `${100 * (pc - kStart) / (kEnd - kStart)}%`;
+    // The boot stub runs low (physical), off the bar of the high sections.
+    marker.hidden = pc < kStart || pc >= kEnd;
+    if (!marker.hidden) marker.style.left = `${100 * (pc - kStart) / (kEnd - kStart)}%`;
   }
 
   // ----------------------------------------------------------------------------------- controls
