@@ -23,6 +23,8 @@ The kernel binary itself, step by step (see [steps.md](../steps.md)).
 | [`kernel/src/input.rs`](../../kernel/src/input.rs) | `Key`; `SerialDecoder`: terminal bytes to keys | [command-line.md](command-line.md#keys-from-com1) |
 | [`kernel/src/command_line.rs`](../../kernel/src/command_line.rs) | The prompt, the line editor, the command table | [command-line.md](command-line.md) |
 | [`kernel/src/power.rs`](../../kernel/src/power.rs) | `reboot` (8042 reset line, triple-fault fallback), `halt` | [command-line.md](command-line.md#reboot-and-halt-powerrs) |
+| [`kernel/src/multiboot.rs`](../../kernel/src/multiboot.rs) | The Multiboot information: memory map, reserved ranges, modules | [multiboot.md](multiboot.md) |
+| [`kernel/src/frames.rs`](../../kernel/src/frames.rs) | The frame allocator: 4 KiB frames from a bitmap, `alloc`/`free`, the `mem` report | [frames.md](frames.md) |
 | [`kernel/src/port.rs`](../../kernel/src/port.rs) | `inb`/`outb`: I/O port access | [ports.md](ports.md) |
 | [`kernel/src/sync.rs`](../../kernel/src/sync.rs) | `SpinLock<T>` for global state; `CpuShared<T>` for tables the CPU writes (GDT, IDT, TSS) | [spin-lock.md](spin-lock.md) |
 | [`kernel/src/serial.rs`](../../kernel/src/serial.rs) | COM1 (16550 UART): sending, `serial_println!`, receiving on IRQ4 | [serial.md](serial.md) |
@@ -52,4 +54,6 @@ The kernel binary itself, step by step (see [steps.md](../steps.md)).
 | [pit.md](pit.md) | The 8253/8254 timer: divisor, mode 2, ticks and uptime | 7 |
 | [keyboard.md](keyboard.md) | The PS/2 keyboard: scancode set 1, the ring buffer, the decoder | 7 |
 | [command-line.md](command-line.md) | The kernel command line: keys from both inputs, the editor, the commands, reboot and halt | 7b |
+| [multiboot.md](multiboot.md) | Reading the Multiboot information: flags, the memory map, what must stay reserved | 8 |
+| [frames.md](frames.md) | The physical frame allocator: two bitmaps, "used wins", lowest first | 8 |
 | [testing.md](testing.md) | `cargo test`: kernel tests inside QEMU, pass or fail through the exit code | 4 |

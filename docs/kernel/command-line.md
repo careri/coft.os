@@ -90,6 +90,7 @@ buffer in the tests.
 | `echo TEXT` | `TEXT` | |
 | `halt` | `halted` | `power::halt()`: `cli`, then `hlt` for good. The visualiser shows "halted in kernel::halt_forever" |
 | `help` | `name     help text`, one line per command | From the table, so new commands appear by themselves |
+| `mem` | `frames: 7786 free of 7786 (30 MiB usable)`, then one line per memory map entry: `0x00100000-0x01fdffff available` | `frames::report` ([frames.md](frames.md)) |
 | `reboot` | `rebooting` | `power::reboot()`, below. Under `run.py` QEMU exits (`-no-reboot`) |
 | `time` | `Time (RTC, UTC): 2026-12-28 12:00:00` | The boot line's format ([rtc.md](rtc.md)); `Time: RTC not ready` if the clock does not answer |
 | `uptime` | `uptime 123 s (12345 ticks)` | [pit.md](pit.md) |
@@ -100,14 +101,14 @@ buffer in the tests.
 One row in `COMMANDS`, in name order (a test checks the order), and a function:
 
 ```rust
-Command { name: "mem", help: "free and used memory", run: mem },
+Command { name: "uptime", help: "seconds and timer ticks since boot", run: uptime },
 
-fn mem(args: &str, out: &mut dyn Write) -> fmt::Result {
-    writeln!(out, "...")
+fn uptime(_: &str, out: &mut dyn Write) -> fmt::Result {
+    writeln!(out, "uptime ...")
 }
 ```
 
-Expected next: `mem` at step 8, `ps` at step 11.
+Added so far: `mem` (step 8). Expected next: `ps` at step 11.
 
 ## Reboot and halt: `power.rs`
 
@@ -129,5 +130,5 @@ Expected next: `mem` at step 8, `ps` at step 11.
 | `command_line::the_editor_echoes_erases_and_submits`, `ctrl_c_drops_the_line`, `a_full_line_takes_no_more` | The editor table |
 | `command_line::lines_split_into_name_and_arguments` | Splitting, empty and blank lines |
 | `command_line::the_table_is_sorted_and_found` | Names in order, each found, an unknown one not |
-| `command_line::commands_answer` | `echo`, `time`, `uptime`, `help`, an unknown command, into a text buffer |
-| [`test_command_line.py`](../toolchain/test-command-line.md) | In QEMU: commands over COM1 and the keyboard, `reboot`, `halt` |
+| `command_line::commands_answer` | `echo`, `time`, `uptime`, `help`, `mem`, an unknown command, into a text buffer |
+| [`test_command_line.py`](../toolchain/test-command-line.md) | In QEMU: commands over COM1 (`mem` included) and the keyboard, `reboot`, `halt` |

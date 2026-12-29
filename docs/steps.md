@@ -14,7 +14,7 @@ code comments refer to these numbers.
 | 6 | TSS, IDT and CPU exceptions (divide error, page fault, double fault, ...) | done |
 | 7 | Hardware interrupts: PIC, timer (PIT), keyboard | done |
 | 7b | Optional: kernel command line (`help`, `time`, `uptime`, `clear`, `echo`, `reboot`, `halt`), typed on the keyboard or over COM1 | done |
-| 8 | Physical memory: Multiboot memory map, frame allocator, reserved ranges | |
+| 8 | Physical memory: Multiboot memory map, frame allocator, reserved ranges | done |
 | 9 | Paging, and moving the kernel to the higher half (0xC0000000) | |
 | 10 | Kernel heap: `Box`, `Vec`, `String` | |
 | 11 | Kernel tasks: context switch, round-robin scheduler | |

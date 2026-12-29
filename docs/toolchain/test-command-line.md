@@ -27,6 +27,7 @@ cargo build && tools/test_command_line.py
 | time | `time` | One `Time (RTC, UTC): ...` line, within 10 s of the host's UTC clock |
 | uptime | `uptime` | `uptime N s (M ticks)` |
 | help | `help` | One line per command, in table order |
+| mem | `mem` | `frames: N free of M (K MiB usable)`, then memory map lines, one available entry starting at 0x00100000 |
 | Unknown command | `nope` | `unknown command: nope (try help)` |
 | Backspace | `echx`, DEL, `o k` | `k` |
 | Arrow key | ESC `[A`, then `echo up` | `up`: the arrow did nothing |
