@@ -242,7 +242,7 @@ impl Iterator for MemoryMap {
     fn next(&mut self) -> Option<Region> {
         match self {
             MemoryMap::Upper(region) => region.take(),
-            MemoryMap::Entries { next, end } => {
+            MemoryMap::Entries { next, end } => loop {
                 // `size` does not count itself. Too small, or past the map's end: stop.
                 if next.saturating_add(4 + MIN_ENTRY_SIZE) > *end {
                     return None;
@@ -256,8 +256,11 @@ impl Iterator for MemoryMap {
                 *next = at + 4 + size;
                 // SAFETY: inside the map the MBI points to (checked against `end` above).
                 let (base, length, kind) = unsafe { (read64(at + 4), read64(at + 12), read32(at + 20)) };
-                Some(Region { range: Range::sized(base, length), kind })
-            }
+                // Some BIOSes give entries of length 0: skipped (`mem` would print end - 1).
+                if length != 0 {
+                    return Some(Region { range: Range::sized(base, length), kind });
+                }
+            },
         }
     }
 }
@@ -349,12 +352,15 @@ mod tests {
         let base = fake.base();
         fake.put32(0, MEMORY | COMMAND_LINE | MODULES | ELF_SECTIONS | MEMORY_MAP | LOADER_NAME);
         fake.put32(8, 0x7B80);
-        // Memory map: sizes 20, 24 (4 bytes padding: the walk must use `size`), 20, then 16 (stop).
-        let mut at = fake.put_entry(MMAP, 20, 0, 0x9_FC00, 1);
+        // Memory map: an empty entry (skipped), sizes 20, 24 (4 bytes padding: the walk must use
+        // `size`), 20, then 16: the walk stops there on `size` alone, since the map goes on for
+        // 28 more bytes.
+        let mut at = fake.put_entry(MMAP, 20, 0, 0, 1);
+        at = fake.put_entry(at, 20, 0, 0x9_FC00, 1);
         at = fake.put_entry(at, 24, 0x10_0000, 0x1EE_0000, 1);
         at = fake.put_entry(at, 20, 0x9_FC00, 0x400, 2);
         fake.put32(at, 16);
-        let length = at + 4 + 16 - MMAP;
+        let length = at + 28 - MMAP;
         fake.put32(44, length as u32);
         fake.put32(48, base + MMAP as u32);
         // ELF section headers: the null section, one loaded at 3 MiB, one not loaded (address 0).
@@ -404,7 +410,7 @@ mod tests {
         let info = unsafe { Info::parse(base) };
         let expected = [
             range(base, INFO_SIZE),
-            range(base + MMAP as u32, 24 + 28 + 24 + 20),
+            range(base + MMAP as u32, 24 + 24 + 28 + 24 + 28),
             range(base + MODS as u32 + 0x40, 2),  // command line "x"
             range(base + NAME as u32, 5),         // loader name "qemu"
             range(base + MODS as u32, 16),        // module table

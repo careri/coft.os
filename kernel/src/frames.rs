@@ -73,8 +73,9 @@ impl<'a> Bitmap<'a> {
     /// available frame are used; frames past them count as used.
     pub fn build(used: &'a mut [u32], usable: &'a mut [u32], regions: impl Iterator<Item = Region> + Clone,
                  reserved: impl Iterator<Item = Range>) -> Self {
+        // An entry at or above 4 GiB would make every word active for nothing.
         let frames = regions.clone()
-            .filter(Region::is_available)
+            .filter(|region| region.is_available() && region.range.start < FOUR_GIB)
             .map(|region| inside(region.range).1)
             .max()
             .unwrap_or(0);
@@ -284,12 +285,14 @@ mod tests {
     }
 
     /// 128 frames of address space (8 words given, 3 used): two available entries, the second not
-    /// aligned; a reserved entry over frame 16; a reserved range touching frame 32.
+    /// aligned; a reserved entry over frame 16; a reserved range touching frame 32; an available
+    /// entry above 4 GiB that must not make all words active.
     fn small<'a>(used: &'a mut [u32; 8], usable: &'a mut [u32; 8]) -> Bitmap<'a> {
         let regions = [
             region(0, 0x4_0000, 1),
             region(0x4_0800, 0x6_0000, 1),
             region(0x1_0000, 0x1_1000, 2),
+            region(FOUR_GIB, FOUR_GIB + 0x10_0000, 1), // above 4 GiB: ignored
         ];
         let reserved = [Range { start: 0x2_0000, end: 0x2_0001 }];
         Bitmap::build(used, usable, regions.into_iter(), reserved.into_iter())

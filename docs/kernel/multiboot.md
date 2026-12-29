@@ -46,6 +46,7 @@ mmap_addr ─► ┌──────┬──────────┬──
 | Stop if `size` < 20, or the entry ends past `mmap_addr + mmap_length` | A broken map cannot make the walk read anywhere |
 | End = `base + length`, saturating | No wrap-around in 64 bits; the frame allocator clips at 4 GiB |
 | Unaligned reads (`read_unaligned`) | The 64-bit fields are only 4-byte aligned |
+| Entries of length 0 skipped | Some BIOSes give them; `mem` would print `end - 1` below the start |
 
 | Type | Name in `mem` |
 |------|---------------|
@@ -71,7 +72,7 @@ No map (bit 6 clear): one available region of `mem_upper` KiB from 1 MiB (bit 0)
 
 | Test | Checks |
 |------|--------|
-| `the_memory_map_walks_by_the_size_field` | A fake MBI (in a buffer: paging is off, so its address is physical): entries of `size` 20 and 24, a `size` 16 entry stops the walk |
+| `the_memory_map_walks_by_the_size_field` | A fake MBI (in a buffer: paging is off, so its address is physical): an empty entry skipped, entries of `size` 20 and 24, a `size` 16 entry stops the walk (the map goes on past it, so only the `size` check can stop it) |
 | `every_part_of_the_mbi_is_reserved` | The struct, map, command line, loader name, module table, module and its string, ELF headers and the loaded section; the unloaded section not |
 | `without_a_memory_map_mem_upper_is_used` | Flags 0x01: one region from 1 MiB |
 | `ranges_saturate_and_compare` | `Range::sized` saturates; `overlaps`, `contains` |

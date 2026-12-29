@@ -23,7 +23,7 @@ One bit per frame, 32 frames a word:
 twice returns `Err` (`NotUsable`, `AlreadyFree`); the global `frames::free` panics on it.
 
 The arrays are static, sized for 4 GiB (32768 words, 128 KiB each, in `.bss`), but `build` uses
-only the words up to the highest available frame: 256 words for 32 MiB. Frames past them count as
+only the words up to the highest available frame below 4 GiB: 256 words for 32 MiB. Frames past them count as
 used. So building stays short (the boot recording barely grows) and needs no memory before there
 is an allocator.
 
