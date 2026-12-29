@@ -8,12 +8,12 @@ no OS underneath to run a normal test binary on, and Rust's normal test harness 
 ```
 
 ```text
-running 102 tests
+running 103 tests
 kernel::interrupts::tests::breakpoint_is_logged_and_goes_on ... breakpoint at 0x001076f3
 ok
 ...
 kernel::vga::tests::writes_character_and_colour ... ok
-test result: ok. 102 passed
+test result: ok. 103 passed
 run.py: all kernel tests passed
 ```
 
@@ -112,7 +112,7 @@ The count grows with each step; `cargo test` prints it.
 | `frames` | A fake map: reserved and partial frames kept out, the words used, lowest first, bad frees refused, `fill`; the real allocator never returns a reserved frame |
 | `heap` | The bump allocator; the free list (alignment, reuse, coalescing, splitting, full, a 200-block pattern); `Box`/`Vec`/`String`; growth by pages, also for an alignment above a page; a request over the limit |
 | `sync` | `without_interrupts` restores IF, nested too |
-| `tasks` | The first frame; spawn, run, exit, reap; yielding tasks take turns; a task that never yields is preempted (stack depth printed); the stack comes back; the guard below a stack; `ps`. Test tasks start with IF = 0 and do not print ([tasks.md](tasks.md)) |
+| `tasks` | The first frame; spawn, run, exit, reap; yielding tasks take turns; a task that never yields is preempted (stack depth printed); the stack comes back; the guard below a stack; at most 64 tasks; `ps`. Test tasks start with IF = 0 and do not print ([tasks.md](tasks.md)) |
 | `paging` | Paging and WP on; the kernel high; the low mapping gone (#PF, CR2); code and constants read-only (#PF error 3); data and the GDT writable; the direct map; the guard page; `map`/`unmap` with `invlpg`; both TSSs' CR3 |
 
 Checked: a deliberately failing `assert_eq!` makes `cargo test` fail with the panic message and

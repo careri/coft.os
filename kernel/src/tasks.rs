@@ -476,10 +476,25 @@ mod tests {
     }
 
     #[test_case]
+    fn spawn_refuses_more_than_max_tasks() {
+        yield_now(); // reap anything left
+        let (free_before, _) = frames::counts();
+        for _ in 1..MAX_TASKS {
+            spawn_with("many", nothing, FLAGS_NO_IF).unwrap();
+        }
+        assert_eq!(count(), MAX_TASKS);
+        assert_eq!(spawn_with("one more", nothing, FLAGS_NO_IF), Err(SpawnError::TooManyTasks));
+        assert_eq!(count(), MAX_TASKS, "the refused spawn added nothing");
+        run_others_to_the_end();
+        assert_eq!(frames::counts().0, free_before, "every stack came back");
+    }
+
+    #[test_case]
     fn the_report_lists_kmain() {
         let mut text = crate::testing::Text::new();
         report(&mut text).unwrap();
-        assert!(text.as_str().contains("  0  running       "), "{}", text.as_str());
-        assert!(text.as_str().contains("kmain"));
+        // Not the tick column: its width depends on how many ticks task 0 has had.
+        assert!(text.as_str().lines().any(|line| line.starts_with("  0  running ") && line.ends_with("  kmain")),
+                "{}", text.as_str());
     }
 }

@@ -147,7 +147,8 @@ flowchart TD
 | `a_task_that_never_yields_is_preempted` | With `sti`, task 0 waits with `hlt` until a spinning task has counted: only the timer can have switched; it then waits until only task 0 is left. Prints the stack depth |
 | `an_exited_task_gives_its_stack_back` | 4 frames taken by `spawn`, all back after the reap; the stack no longer translates |
 | `a_task_stack_has_a_guard_below_it` | The lowest stack page is mapped, the 16 KiB below it are not |
-| `the_report_lists_kmain` | `ps` output |
+| `spawn_refuses_more_than_max_tasks` | 63 spawns fill the table, the next gives `TooManyTasks` and adds nothing; every stack frame comes back after the reap. Out of frames in `spawn` is not tested (the real allocator would have to run out) |
+| `the_report_lists_kmain` | `ps` has a `  0  running … kmain` line (not the tick column: its width changes) |
 | [`test_tasks.py`](../toolchain/test-tasks.md) | In QEMU: `count 20` interleaves, `ps` during and after, the uptime keeps growing for 10 s |
 
 ## Later
