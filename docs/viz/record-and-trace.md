@@ -18,7 +18,7 @@ recording.
 flowchart LR
     q1["QEMU run 1<br/>one instruction per block,<br/>-dfilter kernel range"] -->|trace.log, 119 MB| tr[timeline.py]
     q2["QEMU run 2 (--firmware)<br/>per block, no filter"] -->|named pipe, counted| fw[firmware.json]
-    gdb["gdb at boot_done"] -->|"x/2000hx 0xb8000,<br/>ROM headers"| files["vga.json, firmware.json"]
+    gdb["gdb at boot_done"] -->|"x/2000hx 0xc00b8000,<br/>ROM headers at 0xc00c0000+"| files["vga.json, firmware.json"]
     fw --> tr
     files --> tr
     tr --> out["target/viz/boot.json"]
@@ -29,7 +29,7 @@ flowchart LR
 | Run | QEMU options (through [`run.py`](../toolchain/run-py.md)) | Ends | Writes to `target/viz/record/` |
 |-----|-------------------------------------|------|-------------------|
 | Kernel | `--exec-log trace.log --one-insn --dfilter <__boot_start>+<size>,<__kernel_start>+<size>` (both kernel ranges) | gdb breakpoint at `kernel::boot_done`, then reads the VGA screen | `trace.log`, `com1.txt`, `vga.json` (2000 cells), `meta.json` (QEMU version, stop reason, breakpoint address, SHA-256 of the kernel file), `facts.json` (elfinfo's facts about the booted kernel) |
-| Firmware (`--firmware`) | `--exec-log <named pipe>`: per translation block, no filter | Same breakpoint, then reads 3 bytes at each 2 KiB step in 0xC0000–0xDFFFF | `firmware.json`: block counts per 512 bytes of PC, option ROMs (`55 AA`, size), the last firmware PC before the kernel |
+| Firmware (`--firmware`) | `--exec-log <named pipe>`: per translation block, no filter | Same breakpoint, then reads 3 bytes at each 2 KiB step in 0xC0000–0xDFFFF, through the direct map (0xC00C0000–0xC00DFFFF: gdb reads virtual addresses); no header found is an error | `firmware.json`: block counts per 512 bytes of PC, option ROMs (`55 AA`, size), the last firmware PC before the kernel |
 
 | Option | Meaning |
 |--------|---------|

@@ -178,6 +178,23 @@ mod tests {
     }
 
     #[test_case]
+    fn heap_grows_for_an_alignment_above_a_page() {
+        // Bigger than the largest free block, so the heap must grow; align 8192 takes the
+        // `size + align` branch.
+        let (mapped_before, list) = stats();
+        let size = (list.largest + PAGE_SIZE as usize).next_multiple_of(PAGE_SIZE as usize);
+        let layout = Layout::from_size_align(size, 8192).unwrap();
+        // SAFETY: a valid layout; freed below with the same one.
+        let ptr = unsafe { ALLOCATOR.alloc(layout) };
+        let (mapped_after, _) = stats();
+        assert!(!ptr.is_null() && ptr as usize % 8192 == 0, "{ptr:p}");
+        assert!(mapped_after > mapped_before, "the heap grew");
+        assert!(ptr as usize + size <= START + mapped_after, "inside the mapped part");
+        // SAFETY: from `alloc` with `layout`.
+        unsafe { ALLOCATOR.dealloc(ptr, layout) };
+    }
+
+    #[test_case]
     fn heap_too_big_fails() {
         // Straight to the allocator: through `Vec` a null would be a panic.
         let layout = Layout::from_size_align(LIMIT + 1, 8).unwrap();

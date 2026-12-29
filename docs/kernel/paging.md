@@ -135,7 +135,7 @@ stack: a fault while delivering a fault is a double fault, which runs on its own
 |---------|--------|
 | `map 0xc00b8000` | `0xc00b8000 -> 0x000b8000 rw` |
 | `map 0x100000` | `0x00100000 not mapped` |
-| `peek ADDR` | The u32 there; an unmapped address panics with the #PF message (on purpose: `test_paging.py` uses it) |
+| `peek ADDR` | The u32 there (any address, also not a multiple of 4); an unmapped address panics with the #PF message (on purpose: `test_paging.py` uses it) |
 
 ## Tests
 

@@ -8,12 +8,12 @@ no OS underneath to run a normal test binary on, and Rust's normal test harness 
 ```
 
 ```text
-running 94 tests
+running 95 tests
 kernel::interrupts::tests::breakpoint_is_logged_and_goes_on ... breakpoint at 0x001076f3
 ok
 ...
 kernel::vga::tests::writes_character_and_colour ... ok
-test result: ok. 94 passed
+test result: ok. 95 passed
 run.py: all kernel tests passed
 ```
 
@@ -110,7 +110,7 @@ The count grows with each step; `cargo test` prints it.
 | `vga` (step 7b) | `clear_text` keeps the status row; the hardware cursor follows `print!` |
 | `multiboot` | A fake MBI: the map walked by `size`, every reserved part found, the `mem_upper` fallback, `Range` arithmetic |
 | `frames` | A fake map: reserved and partial frames kept out, the words used, lowest first, bad frees refused, `fill`; the real allocator never returns a reserved frame |
-| `heap` | The bump allocator; the free list (alignment, reuse, coalescing, splitting, full, a 200-block pattern); `Box`/`Vec`/`String`; growth by pages; a request over the limit |
+| `heap` | The bump allocator; the free list (alignment, reuse, coalescing, splitting, full, a 200-block pattern); `Box`/`Vec`/`String`; growth by pages, also for an alignment above a page; a request over the limit |
 | `sync` | `without_interrupts` restores IF, nested too |
 | `paging` | Paging and WP on; the kernel high; the low mapping gone (#PF, CR2); code and constants read-only (#PF error 3); data and the GDT writable; the direct map; the guard page; `map`/`unmap` with `invlpg`; both TSSs' CR3 |
 

@@ -83,7 +83,8 @@ Without merging, a heap that hands out and frees many sizes splits into pieces t
 where they merge with a free block just before them, then tries once more. It grows by the rounded
 size, or by size + alignment if the alignment is above a page. Pages are never given back. If the
 16 MiB window or the frames run out, `alloc` returns null and the `alloc` crate panics with
-`memory allocation of N bytes failed`. Frames mapped before running out stay in the free list.
+`memory allocation of N bytes failed`. Frames mapped before running out stay in the free list
+(not tested: the real frame allocator would have to run out).
 
 ## The bump allocator
 
@@ -131,6 +132,7 @@ The last line of `mem` ([command-line.md](command-line.md)):
 | `free_list_pattern` | 200 requests of pseudo-random sizes and alignments, each filled with its own byte and checked before it is freed (no overlap); one block at the end |
 | `heap_box_vec_string` | `Box`, `Vec::with_capacity(10000)`, `String`, `format!`; the box is in the heap window |
 | `heap_grows` | A 1 MiB `Vec`: more pages mapped, exactly that many frames taken, the new pages translate, nothing past the end; one free block of at least 1 MiB after the drop |
+| `heap_grows_for_an_alignment_above_a_page` | A request bigger than the largest free block, aligned to 8192: the heap grows by size + alignment, and the pointer is aligned and mapped |
 | `heap_too_big_fails` | More than 16 MiB: the allocator returns null |
 | `sync::without_interrupts_restores_the_interrupt_flag` | IF = 0 stays 0; IF = 1 is off inside (nested too) and on again after (the test runs `sti`, pending IRQs run) |
 

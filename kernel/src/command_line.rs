@@ -189,7 +189,8 @@ fn map(args: &str, out: &mut dyn Write) -> fmt::Result {
 fn peek(args: &str, out: &mut dyn Write) -> fmt::Result {
     let Some(address) = parse_address(args) else { return writeln!(out, "usage: peek ADDR") };
     // SAFETY: a read only; an unmapped address faults, which panics with the page fault message.
-    let value = unsafe { core::ptr::read_volatile(address as usize as *const u32) };
+    // `read_unaligned`: any address is allowed, not only multiples of 4 (the 486 reads unaligned).
+    let value = unsafe { core::ptr::read_unaligned(address as usize as *const u32) };
     writeln!(out, "{address:#010x}: {value:#010x}")
 }
 
@@ -299,5 +300,6 @@ mod tests {
         assert_eq!(run("map 1048576").as_str(), "0x00100000 not mapped\n");
         assert_eq!(run("map x").as_str(), "usage: map ADDR\n");
         assert!(run("peek 0xc00b8000").as_str().starts_with("0xc00b8000: 0x"));
+        assert!(run("peek 0xc00b8001").as_str().starts_with("0xc00b8001: 0x"), "not a multiple of 4");
     }
 }

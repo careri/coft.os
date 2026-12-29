@@ -42,7 +42,9 @@ DEFAULT_RECORD = elfinfo.ROOT / "target/viz/record"
 STOP_AT = "kernel::boot_done"
 # gdb reads virtual addresses: physical 0xB8000 through the kernel's direct map (step 9).
 VGA_BUFFER, VGA_CELLS = 0xC00B8000, 80 * 25
-ROM_AREA = range(0xC0000, 0xE0000, 0x800)  # option ROMs start on 2 KiB boundaries
+ROM_AREA = range(0xC0000, 0xE0000, 0x800)  # option ROMs start on 2 KiB boundaries (physical)
+# gdb reads virtual addresses: since step 9 physical memory is only visible in the direct map.
+DIRECT_MAP = 0xC0000000
 BLOCK_SIZE = 512                           # firmware PCs are counted per 512 bytes
 RUN_TIMEOUT = 180
 
@@ -107,16 +109,19 @@ def record_firmware(kernel: Path, facts: dict, out: Path) -> dict:
         counter = FirmwareCounter(fifo, facts["kernel_ranges"])
         counter.start()  # blocks in open() until QEMU opens the pipe for writing
         with QemuSession(kernel, ["--exec-log", str(fifo)]) as session:
-            commands = ["break " + STOP_AT, "continue"] + [f"x/3xb {a:#x}" for a in ROM_AREA]
+            commands = ["break " + STOP_AT, "continue"] + [f"x/3xb {a + DIRECT_MAP:#x}" for a in ROM_AREA]
             result = session.run_gdb(commands, timeout=RUN_TIMEOUT)
         counter.join(timeout=30)
         if counter.is_alive():
             raise SessionError("firmware log reader did not finish")
         if counter.error:
             raise SessionError(f"firmware log: {counter.error}")
-    memory = parse_examine(result.output, 1)
+    memory = {address - DIRECT_MAP: value for address, value in parse_examine(result.output, 1).items()}
     roms = [{"start": a, "size": memory[a + 2] * 512} for a in ROM_AREA
             if memory.get(a) == 0x55 and memory.get(a + 1) == 0xAA and memory.get(a + 2)]
+    if not roms:
+        # QEMU always has the VGA BIOS at 0xC0000: none found means the reads failed.
+        raise SessionError("no option ROM header (55 AA) found at 0xC0000-0xDFFFF")
     data = {"block_size": BLOCK_SIZE, "blocks": dict(counter.blocks), "roms": roms,
             "handoff_pc": counter.handoff_pc, "stop": result.stop_reason()}
     (out / "firmware.json").write_text(json.dumps(data))
