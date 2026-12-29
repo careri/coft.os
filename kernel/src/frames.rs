@@ -10,14 +10,14 @@
 //! can only make a frame reserved. Reserved: the first 1 MiB, the kernel image (`.bss` included:
 //! the boot stack and these bitmaps), and every part of the Multiboot information.
 //!
-//! The global allocator is behind a lock and never used from an interrupt handler. From step 9
-//! not from an exception handler either: a page-fault handler that allocates could interrupt code
-//! that holds the lock.
+//! The global allocator is behind a lock, taken with interrupts off (step 10), and never used from
+//! an interrupt handler. From step 9 not from an exception handler either: a page-fault handler
+//! that allocates could interrupt code that holds the lock.
 
 use core::fmt::{self, Write};
 
 use crate::multiboot::{self, Info, Range, Region};
-use crate::sync::SpinLock;
+use crate::sync::{without_interrupts, SpinLock};
 
 pub const FRAME_SIZE: usize = 4096;
 /// Frames in 4 GiB, the most a 32-bit physical address reaches.
@@ -223,6 +223,7 @@ fn fixed_reserved() -> [Range; 3] {
 pub unsafe fn init(multiboot_info: u32) {
     let info = unsafe { Info::parse(multiboot_info) };
     assert!(!info.regions().is_empty(), "Multiboot: no memory map and no mem_upper (flags {:#x})", info.flags);
+    // Interrupts are still off here (before `sti` in `kmain`), so the plain lock is enough.
     let mut memory = MEMORY.lock();
     assert!(memory.is_none(), "frames::init called twice");
     // SAFETY: the only references to the bitmaps, made once (checked just above).
@@ -233,8 +234,9 @@ pub unsafe fn init(multiboot_info: u32) {
     *memory = Some(Memory { bitmap, info });
 }
 
+/// Every public function goes through here: the lock is held with interrupts off (`sync`).
 fn with<T>(action: impl FnOnce(&mut Memory) -> T) -> T {
-    action(MEMORY.lock().as_mut().expect("frames::init not called"))
+    without_interrupts(|| action(MEMORY.lock().as_mut().expect("frames::init not called")))
 }
 
 /// The end of the highest available frame (whole frames, below 4 GiB): where the direct map ends.
@@ -254,7 +256,7 @@ pub fn alloc() -> Option<Frame> {
 }
 
 /// Give a frame back. A frame that was never handed out, or is freed twice, is a kernel bug.
-#[allow(dead_code, reason = "used by the tests; first kernel user: step 10 or 11")]
+#[allow(dead_code, reason = "used by the tests; the heap never gives pages back; first kernel user: step 11")]
 pub fn free(frame: Frame) {
     if let Err(error) = with(|memory| memory.bitmap.free_checked(frame)) {
         panic!("frames::free({:#010x}): {error:?}", frame.address());

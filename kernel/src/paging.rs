@@ -18,7 +18,7 @@
 use core::arch::asm;
 
 use crate::frames::{self, Frame};
-use crate::sync::SpinLock;
+use crate::sync::{without_interrupts, SpinLock};
 
 /// Virtual = physical + this, for the kernel and the direct map.
 pub const KERNEL_BASE: u32 = 0xC000_0000;
@@ -69,6 +69,12 @@ struct Paging {
 }
 
 static PAGING: SpinLock<Option<Paging>> = SpinLock::new(None);
+
+/// Every public function after `init` goes through here: the lock is held with interrupts off
+/// (`sync`).
+fn with<T>(action: impl FnOnce(&Paging) -> T) -> T {
+    without_interrupts(|| action(PAGING.lock().as_ref().expect("paging::init not called")))
+}
 
 /// A page directory or table, by its physical address, seen through the direct map.
 ///
@@ -173,35 +179,53 @@ fn check_outside_direct_map(paging: &Paging, page: u32) -> Result<(), MapError> 
     Ok(())
 }
 
+/// Allocate the page tables for `start..end` (virtual, kernel half) now, before any page there is
+/// mapped. Their PDEs then never change, so a copy of the kernel's PDEs (each process PD, step 12)
+/// stays right. The heap reserves its whole window this way.
+pub fn reserve_tables(start: u32, end: u32) {
+    with(|paging| {
+        // SAFETY: the kernel PD is in the direct map.
+        let pd = unsafe { table(paging.directory) };
+        let mut index = start as usize >> 22;
+        while index <= (end as usize - 1) >> 22 {
+            if pd[index] & PRESENT == 0 {
+                pd[index] = new_table(false) | PRESENT | WRITABLE;
+            }
+            index += 1;
+        }
+    })
+}
+
 /// Map the page at `virtual_address` to `frame` with `flags` (PRESENT is added). A missing page
 /// table is allocated. Kernel half only for now: a PT added there is in the kernel PD only (step
-/// 12 decides how every process's PD sees it).
-#[allow(dead_code, reason = "first users: step 10 (heap), step 11 (stacks)")]
+/// 12 decides how every process's PD sees it; [`reserve_tables`] avoids the question).
 pub fn map(virtual_address: u32, frame: Frame, flags: u32) -> Result<(), MapError> {
-    let guard = PAGING.lock();
-    let paging = guard.as_ref().expect("paging::init not called");
-    let page = virtual_address & !FLAGS;
-    check_outside_direct_map(paging, page)?;
-    // SAFETY: the kernel PD and its tables are in the direct map.
-    let pd = unsafe { table(paging.directory) };
-    let pde = &mut pd[page as usize >> 22];
-    if *pde & PRESENT == 0 {
-        *pde = new_table(false) | PRESENT | WRITABLE | (flags & USER);
-    }
-    let pt = unsafe { table(*pde & !FLAGS) };
-    let pte = &mut pt[(page as usize >> 12) & (ENTRIES - 1)];
-    if *pte & PRESENT != 0 {
-        return Err(MapError::AlreadyMapped);
-    }
-    *pte = frame.address() | (flags & FLAGS) | PRESENT;
-    Ok(())
+    with(|paging| {
+        let page = virtual_address & !FLAGS;
+        check_outside_direct_map(paging, page)?;
+        // SAFETY: the kernel PD and its tables are in the direct map.
+        let pd = unsafe { table(paging.directory) };
+        let pde = &mut pd[page as usize >> 22];
+        if *pde & PRESENT == 0 {
+            *pde = new_table(false) | PRESENT | WRITABLE | (flags & USER);
+        }
+        let pt = unsafe { table(*pde & !FLAGS) };
+        let pte = &mut pt[(page as usize >> 12) & (ENTRIES - 1)];
+        if *pte & PRESENT != 0 {
+            return Err(MapError::AlreadyMapped);
+        }
+        *pte = frame.address() | (flags & FLAGS) | PRESENT;
+        Ok(())
+    })
 }
 
 /// Remove the mapping of the page at `virtual_address`; returns the frame it mapped (not freed).
-#[allow(dead_code, reason = "first users: step 10 (heap), step 11 (stacks)")]
+#[allow(dead_code, reason = "used by the tests; the heap never shrinks; first kernel user: step 11 (stacks)")]
 pub fn unmap(virtual_address: u32) -> Result<Frame, MapError> {
-    let guard = PAGING.lock();
-    let paging = guard.as_ref().expect("paging::init not called");
+    with(|paging| unmap_locked(paging, virtual_address))
+}
+
+fn unmap_locked(paging: &Paging, virtual_address: u32) -> Result<Frame, MapError> {
     let page = virtual_address & !FLAGS;
     check_outside_direct_map(paging, page)?;
     // SAFETY: as in `map`.
@@ -223,7 +247,7 @@ pub fn unmap(virtual_address: u32) -> Result<Frame, MapError> {
 /// Physical end of the direct map.
 #[cfg(test)]
 pub fn direct_end() -> u32 {
-    PAGING.lock().as_ref().expect("paging::init not called").direct_end
+    with(|paging| paging.direct_end)
 }
 
 #[cfg(test)]
@@ -322,7 +346,9 @@ mod tests {
 
     #[test_case]
     fn a_mapped_page_works_until_unmapped() {
-        const PLACE: u32 = 0xF000_0000;
+        // Above the heap window (0xF0000000-0xF0FFFFFF), which `heap::init` maps before the tests.
+        // The PT this adds stays in the kernel PD.
+        const PLACE: u32 = 0xFF00_0000;
         let frame = frames::alloc().unwrap();
         map(PLACE, frame, WRITABLE).unwrap();
         assert_eq!(map(PLACE, frame, WRITABLE), Err(MapError::AlreadyMapped));

@@ -10,7 +10,7 @@ use core::sync::atomic::Ordering;
 
 use crate::console::{self, Console};
 use crate::input::Key;
-use crate::{frames, paging, pit, power, rtc, vga};
+use crate::{frames, heap, paging, pit, power, rtc, vga};
 
 pub const PROMPT: &str = "> ";
 /// The prompt and the line fit one screen row, so Backspace never has to go up a row.
@@ -113,7 +113,7 @@ pub static COMMANDS: &[Command] = &[
     Command { name: "halt", help: "stop the CPU", run: halt },
     Command { name: "help", help: "list the commands", run: help },
     Command { name: "map", help: "map ADDR: where a virtual address goes", run: map },
-    Command { name: "mem", help: "free frames and the memory map", run: mem },
+    Command { name: "mem", help: "free frames, the memory map and the heap", run: mem },
     Command { name: "peek", help: "peek ADDR: read 4 bytes (unmapped: page fault)", run: peek },
     Command { name: "reboot", help: "restart the machine", run: reboot },
     Command { name: "time", help: "the date and time from the RTC, UTC", run: time },
@@ -194,7 +194,8 @@ fn peek(args: &str, out: &mut dyn Write) -> fmt::Result {
 }
 
 fn mem(_: &str, out: &mut dyn Write) -> fmt::Result {
-    frames::report(out)
+    frames::report(out)?;
+    heap::report(out)
 }
 
 fn reboot(_: &str, out: &mut dyn Write) -> fmt::Result {
@@ -291,7 +292,9 @@ mod tests {
         let help = run("help");
         assert_eq!(help.as_str().lines().count(), COMMANDS.len());
         assert!(help.as_str().contains("reboot   restart the machine\n"));
-        assert!(run("mem").as_str().starts_with("frames: "));
+        let mem = run("mem");
+        assert!(mem.as_str().starts_with("frames: "));
+        assert!(mem.as_str().lines().any(|line| line.starts_with("heap: ") && line.contains(" KiB mapped, ")), "{}", mem.as_str());
         assert_eq!(run("map 0xc00b8000").as_str(), "0xc00b8000 -> 0x000b8000 rw\n");
         assert_eq!(run("map 1048576").as_str(), "0x00100000 not mapped\n");
         assert_eq!(run("map x").as_str(), "usage: map ADDR\n");

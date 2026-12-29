@@ -9,7 +9,12 @@
 //! locks used by handlers must then be taken with interrupts disabled.
 //!
 //! `swap` compiles to `xchg`, which the 386 already has; no `cmpxchg` is needed.
+//!
+//! From step 10 the locks of the heap, the frame allocator and the page tables are taken inside
+//! [`without_interrupts`]: neither an IRQ handler nor (from step 11) a task switch can then run
+//! while one of them is held.
 
+use core::arch::asm;
 use core::cell::UnsafeCell;
 use core::hint::spin_loop;
 use core::ops::{Deref, DerefMut};
@@ -92,5 +97,56 @@ impl<T> DerefMut for SpinLockGuard<'_, T> {
 impl<T> Drop for SpinLockGuard<'_, T> {
     fn drop(&mut self) {
         self.lock.locked.store(false, Ordering::Release);
+    }
+}
+
+/// EFLAGS bit 9: interrupts enabled.
+const INTERRUPT_FLAG: u32 = 1 << 9;
+
+/// Run `action` with interrupts off, then turn them back on only if they were on before. Nests:
+/// an inner call sees IF = 0 and leaves it off.
+///
+/// EFLAGS goes into a variable, not onto the stack across the call: an `asm!` block must leave ESP
+/// as it found it, since the compiler may address locals relative to ESP.
+pub fn without_interrupts<T>(action: impl FnOnce() -> T) -> T {
+    let flags: u32;
+    // SAFETY: `pushfd; pop` leaves ESP unchanged; `cli` only clears IF. No `nomem`: the compiler
+    // must not move memory accesses of `action` across it.
+    unsafe { asm!("pushfd", "pop {}", "cli", out(reg) flags) };
+    let result = action();
+    if flags & INTERRUPT_FLAG != 0 {
+        // SAFETY: interrupts were on when this was called; this only restores that.
+        unsafe { asm!("sti") };
+    }
+    result
+}
+
+/// Whether interrupts are on (EFLAGS.IF).
+#[cfg(test)]
+pub fn interrupts_enabled() -> bool {
+    let flags: u32;
+    // SAFETY: as in `without_interrupts`; reads EFLAGS only.
+    unsafe { asm!("pushfd", "pop {}", out(reg) flags) };
+    flags & INTERRUPT_FLAG != 0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test_case]
+    fn without_interrupts_restores_the_interrupt_flag() {
+        // Tests run with IF = 0.
+        assert!(!interrupts_enabled());
+        assert!(!without_interrupts(interrupts_enabled));
+        assert!(!interrupts_enabled(), "IF = 0 before: stays 0");
+        // SAFETY: the IDT handles every IRQ the PIC lets through; pending ones (timer) run here.
+        unsafe { asm!("sti") };
+        let inside = without_interrupts(|| (interrupts_enabled(), without_interrupts(interrupts_enabled)));
+        let after = interrupts_enabled();
+        // SAFETY: back to the state the test harness expects.
+        unsafe { asm!("cli") };
+        assert_eq!(inside, (false, false), "off inside, nested too");
+        assert!(after, "IF = 1 before: back to 1");
     }
 }

@@ -10,10 +10,14 @@
 #![cfg_attr(test, test_runner(crate::testing::run))]
 #![cfg_attr(test, reexport_test_harness_main = "test_main")]
 
+// `Box`, `Vec`, `String` (step 10): the global allocator is in `heap`.
+extern crate alloc;
+
 mod boot;
 mod command_line;
 mod console;
 mod frames;
+mod heap;
 mod interrupts;
 mod irq;
 mod keyboard;
@@ -63,6 +67,7 @@ pub extern "C" fn kmain(magic: u32, multiboot_info: u32) -> ! {
     // tests, so they see the real allocator and the kernel's own page directory.
     unsafe { frames::init(multiboot_info) };
     let direct_end = paging::init(); // the low identity mapping is gone from here on
+    heap::init();
 
     #[cfg(test)]
     test_main(); // runs every #[test_case], then exits QEMU
@@ -77,6 +82,7 @@ pub extern "C" fn kmain(magic: u32, multiboot_info: u32) -> ! {
     let _ = frames::summary(&mut console::Console);
     println!("paging: kernel page directory at {:#010x}, {} MiB mapped at {:#010x}",
              paging::cr3(), direct_end >> 20, paging::KERNEL_BASE);
+    let _ = heap::summary(&mut console::Console);
     serial_println!("(this line goes to COM1 only)");
 
     boot_done();

@@ -6,7 +6,7 @@
 Boots the kernel in QEMU with COM1 on a Unix socket (`run.py --serial-socket`, logged to a file)
 and the QEMU monitor on another. gdb runs it to `kernel::boot_done` and detaches. Then, after the
 first prompt:
-  * over COM1: `echo hello world`, `time`, `uptime`, `help`, `mem`, an unknown command, a line edited
+  * over COM1: `echo hello world`, `time`, `uptime`, `help`, `mem` (frames, memory map, heap), an unknown command, a line edited
     with Backspace, a line dropped with Ctrl-C, an arrow key (ignored), each answer checked as
     whole lines between the echoed line and the next prompt
   * on the keyboard (monitor `sendkey`): `echo k`
@@ -35,6 +35,7 @@ UPTIME_LINE = re.compile(r"uptime \d+ s \(\d+ ticks\)")
 COMMANDS = ["clear", "echo", "halt", "help", "map", "mem", "peek", "reboot", "time", "uptime"]
 MEM_SUMMARY = re.compile(r"frames: (\d+) free of (\d+) \((\d+) MiB usable\)")
 MEM_REGION = re.compile(r"0x[0-9a-f]{8}-0x[0-9a-f]{8} (available|reserved|ACPI reclaimable|ACPI NVS|bad)")
+MEM_HEAP = re.compile(r"heap: \d+ KiB mapped, \d+ bytes used, \d+ free blocks, largest \d+ bytes")
 TIME_SLACK = 10
 EFLAGS_IF = 0x200
 
@@ -128,10 +129,11 @@ def test() -> int:
             kernel_now is not None and abs((host_now - kernel_now).total_seconds()) <= TIME_SLACK,
         "uptime: seconds and ticks": len(results["uptime"]) == 1 and bool(UPTIME_LINE.fullmatch(results["uptime"][0])),
         "help: every command, in order": [line.split()[0] for line in results["help"] if line] == COMMANDS,
-        "mem: summary, then the memory map with an available entry at 1 MiB":
-            bool(results["mem"]) and bool(MEM_SUMMARY.fullmatch(results["mem"][0]))
-            and all(MEM_REGION.fullmatch(line) for line in results["mem"][1:])
-            and any(line.startswith("0x00100000-") and line.endswith("available") for line in results["mem"][1:]),
+        "mem: summary, the memory map with an available entry at 1 MiB, then the heap":
+            len(results["mem"]) >= 3 and bool(MEM_SUMMARY.fullmatch(results["mem"][0]))
+            and all(MEM_REGION.fullmatch(line) for line in results["mem"][1:-1])
+            and any(line.startswith("0x00100000-") and line.endswith("available") for line in results["mem"][1:-1])
+            and bool(MEM_HEAP.fullmatch(results["mem"][-1])),
         "unknown command": results["nope"] == ["unknown command: nope (try help)"],
         "Backspace edits the line": results["backspace"] == ["k"],
         "an arrow key is ignored": results["arrow"] == ["up"],
