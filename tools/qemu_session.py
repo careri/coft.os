@@ -21,6 +21,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -134,6 +135,7 @@ class QemuSession:
         self.serial_socket = serial_socket
         self.serial_path: Path | None = None
         self._serial: socket.socket | None = None
+        self._serial_reader: threading.Thread | None = None
         self.qemu: subprocess.Popen | None = None
         self._serial_dir: tempfile.TemporaryDirectory | None = None
         self.serial_file: Path | None = None
@@ -233,18 +235,22 @@ class QemuSession:
         if self._serial is None:
             self._serial = socket.socket(socket.AF_UNIX)
             self._serial.connect(str(self.serial_path))
-            self._serial.setblocking(False)
-        self._discard_serial_echo()
-        self._serial.sendall(text.encode("latin-1"))
+            self._serial_reader = threading.Thread(target=self._discard_serial_output, daemon=True,
+                                                   name="com1-reader")
+            self._serial_reader.start()
+        self._serial.sendall(text.encode("latin-1"))  # blocking: any length goes out whole
 
-    def _discard_serial_echo(self) -> None:
-        """COM1's output also comes down the socket; it is read from the log file instead. Drop it
-        here, so the socket buffer never fills and stalls QEMU."""
+    def _discard_serial_output(self) -> None:
+        """COM1's output also comes down the socket; it is read from the log file instead. This
+        thread drops it as soon as it arrives, for the whole session. The kernel writes one byte at
+        a time, and each small write takes far more than a byte of the socket's buffer, so a reader
+        that pauses (even 50 ms) lets the buffer fill after a few hundred bytes. QEMU then gets
+        EAGAIN, stalls COM1, and logs a retried byte twice."""
         try:
             while self._serial.recv(65536):
                 pass
-        except BlockingIOError:
-            pass
+        except OSError:
+            pass  # the socket was shut down by __exit__
 
     def wait_for_serial(self, predicate, what: str, timeout: float = 10) -> str:
         """Wait until `predicate(serial_output())` holds; return that output. `what` names the
@@ -256,8 +262,6 @@ class QemuSession:
                 return output
             if time.monotonic() > deadline:
                 raise SessionError(f"COM1 shows no {what} within {timeout:g} s:\n{output}")
-            if self._serial is not None:
-                self._discard_serial_echo()
             time.sleep(0.05)
 
     def run_gdb(self, commands: list[str], timeout: float = GDB_TIMEOUT, end: str = "kill") -> GdbResult:
@@ -286,6 +290,13 @@ class QemuSession:
             return ""
 
     def __exit__(self, *exc) -> None:
+        if self._serial is not None:
+            try:
+                self._serial.shutdown(socket.SHUT_RDWR)  # wakes the reader's recv
+            except OSError:
+                pass
+            self._serial_reader.join(timeout=5)
+            self._serial_reader = None
         for name in ("_monitor", "_serial"):
             if getattr(self, name) is not None:
                 getattr(self, name).close()

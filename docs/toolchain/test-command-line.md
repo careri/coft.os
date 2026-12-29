@@ -16,7 +16,7 @@ cargo build && tools/test_command_line.py
 | Boot | `QemuSession(monitor_socket=True, serial_socket=True)`. gdb runs to `boot_done` and detaches; the test waits until the log shows the first prompt `\n> ` |
 | Type a line | `serial_write("time\r")` (CR, as a terminal sends for Enter), or `sendkey` through the monitor for the keyboard |
 | Read the answer | Wait until the log has one more prompt. The new text is the echoed line, the answer lines, and the prompt (which has no line end): the answer is the lines in between, compared whole |
-| Why the log, not the socket | A socket client gets only what COM1 writes after it connects; the log file gets everything, with or without a client (QEMU 10.2.1). The session drops what comes down the socket, so its buffer never fills |
+| Why the log, not the socket | A socket client gets only what COM1 writes after it connects; the log file gets everything, with or without a client (QEMU 10.2.1). The session's reader thread drops what comes down the socket at once, so its buffer never fills ([qemu-session.md](qemu-session.md)) |
 
 ## Checks
 
@@ -33,6 +33,7 @@ cargo build && tools/test_command_line.py
 | Arrow key | ESC `[A`, then `echo up` | `up`: the arrow did nothing |
 | Ctrl-C | `echo lost`, 0x03 | No answer line, a new prompt |
 | Keyboard | `sendkey` e c h o spc k ret | `k` |
+| clear | `clear` | No answer line; screen row 0 (monitor `xp`) holds only the prompt, row 1 is blank, row 24 still shows the uptime |
 | reboot | `reboot` | `rebooting`, then the monitor's `info status` says shutdown within 5 s. `-no-reboot` turns the reset into a shutdown; the gdb stub's `-no-shutdown` keeps QEMU open, so the status can be read |
 | halt (second boot) | `halt` | `halted`, then `info registers` shows HLT=1 and EFLAGS IF = 0 |
 

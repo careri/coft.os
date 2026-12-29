@@ -10,6 +10,8 @@ first prompt:
     with Backspace, a line dropped with Ctrl-C, an arrow key (ignored), each answer checked as
     whole lines between the echoed line and the next prompt
   * on the keyboard (monitor `sendkey`): `echo k`
+  * `clear`: screen rows 0 and 1 (monitor `xp`) hold only the new prompt, and the status row
+    (row 24) still shows the uptime
   * `reboot`: "rebooting", then the machine shuts down (`-no-reboot`; the gdb stub's `-no-shutdown`
     keeps QEMU open, so the monitor's `info status` shows it)
 A second boot: `halt`: "halted", then the CPU is halted with interrupts off (`info registers`).
@@ -25,6 +27,9 @@ from datetime import datetime, timezone
 from qemu_session import QemuSession, SessionError, kernel_path, main_wrapper
 
 PROMPT = "\n> "
+VGA_TEXT = 0xB8000
+VGA_WIDTH = 80
+STATUS_ROW = 24  # kernel/src/vga.rs
 TIME_LINE = re.compile(r"Time \(RTC, UTC\): (\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)")
 UPTIME_LINE = re.compile(r"uptime \d+ s \(\d+ ticks\)")
 COMMANDS = ["clear", "echo", "halt", "help", "mem", "reboot", "time", "uptime"]
@@ -62,6 +67,14 @@ def keys(session: QemuSession, names: list[str]):
     return send
 
 
+def screen_row(session: QemuSession, row: int) -> str:
+    """The text of one screen row, from `xp /80hx`: lines of "<address>: 0x0720 0x0775 ..."."""
+    answer = session.monitor(f"xp /{VGA_WIDTH}hx {VGA_TEXT + row * VGA_WIDTH * 2:#x}")
+    cells = [int(word, 16) for line in answer.splitlines() if ":" in line
+             for word in line.partition(":")[2].split()]
+    return "".join(chr(cell & 0xFF) if 0x20 <= cell & 0xFF < 0x7F else "?" for cell in cells)
+
+
 def registers(session: QemuSession) -> dict[str, int]:
     text = session.monitor("info registers")
     return {name: int(value, 16) for name, value in re.findall(r"\b(EFL|HLT)=([0-9a-f]+)", text)}
@@ -90,6 +103,8 @@ def test() -> int:
         results["arrow"] = answer(session, typed(session, "\x1b[Aecho up\r"))
         results["ctrl-c"] = answer(session, typed(session, "echo lost\x03"))
         results["keyboard"] = answer(session, keys(session, ["e", "c", "h", "o", "spc", "k", "ret"]))
+        results["clear"] = answer(session, typed(session, "clear\r"))
+        cleared = [screen_row(session, row) for row in (0, 1, STATUS_ROW)]
         session.serial_write("reboot\r")
         session.wait_for_serial(lambda text: "rebooting\n" in text, '"rebooting"')
         deadline = time.monotonic() + 5
@@ -122,6 +137,10 @@ def test() -> int:
         "an arrow key is ignored": results["arrow"] == ["up"],
         "Ctrl-C drops the line": results["ctrl-c"] == [],
         "keyboard: echo k": results["keyboard"] == ["k"],
+        "clear: no answer on COM1": results["clear"] == [],
+        "clear: row 0 holds only the prompt, row 1 is blank":
+            cleared[0].rstrip() == PROMPT.strip() and cleared[1].strip() == "",
+        "clear: the status row still shows the uptime": "uptime" in cleared[2],
         "reboot: the machine shuts down (-no-reboot)": "shutdown" in status,
         "halt: halted": results["halt"] == ["halted"],
         "halt: CPU halted, interrupts off":
