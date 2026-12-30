@@ -256,10 +256,12 @@ fn set_waits_for(pid: u32, child: Option<u32>) {
 }
 
 /// Ctrl+C for the foreground process `pid`: follow the `wait` chain (while a process waits for a
-/// child, go to the child) and ask the last one to end. In step 14 the shell waits for its
-/// program, so this ends the program, not the shell. Returns the pid asked.
+/// child, go to the child) and ask the last one to end, and with it every running process it
+/// started (children, their children, …): otherwise a child it did not wait for would run on as an
+/// orphan that nothing can stop. In step 14 the shell waits for its program, so this ends the
+/// program and what it started, not the shell. Returns the pid asked first.
 pub fn interrupt(pid: u32) -> u32 {
-    let target = with(|table| {
+    let (asked, count) = with(|table| {
         let mut target = pid;
         // At most one step per entry: a chain can never be longer than the table.
         for _ in 0..MAX_TASKS {
@@ -268,10 +270,28 @@ pub fn interrupt(pid: u32) -> u32 {
                 _ => break,
             }
         }
-        target
+        // The target, then its running descendants: each pass adds the children of the pids
+        // found so far. A pid is in the table once, so the list never holds more than the table.
+        let mut asked = [0u32; MAX_TASKS];
+        asked[0] = target;
+        let mut count = 1;
+        let mut next = 0;
+        while next < count {
+            let parent = asked[next];
+            for process in table.iter().flatten() {
+                if process.parent == Some(parent) && process.zombie.is_none() && count < MAX_TASKS {
+                    asked[count] = process.pid;
+                    count += 1;
+                }
+            }
+            next += 1;
+        }
+        (asked, count)
     });
-    tasks::request_kill(target);
-    target
+    for &id in &asked[..count] {
+        tasks::request_kill(id);
+    }
+    asked[0]
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

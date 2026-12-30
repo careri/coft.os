@@ -63,6 +63,13 @@ a shared page gets the union). `.eh_frame` and `.comment` are dropped. The scrip
 a program grows past 0x00800000, the end of the program page table. `check_elf.py --user`
 ([check-elf.md](../toolchain/check-elf.md)) checks every program before each boot.
 
+## The stack
+
+One page, 4 KiB, at 0xBFFFF000, less the command line the kernel puts at its top (at most 128
+bytes). It does not grow: a program that uses more (deep recursion, a large local array; the debug
+build uses more stack than a release build) touches the unmapped page below and is killed with a
+#PF ([user-mode.md](../kernel/user-mode.md#memory-a-page-directory-per-program)).
+
 ## Adding a program
 
 | Step | |

@@ -41,7 +41,7 @@ in both. The 486 checks this on every access, reads included.
 | Range | What |
 |-------|------|
 | 0x00400000–0x007FFFFF | The program: its ELF `PT_LOAD` segments, U/S = 1, writable only where the ELF says (`.data`, `.bss`) |
-| 0xBFFFF000–0xBFFFFFFF | The user stack: one page, writable. ESP starts at 0xBFFFFFFC, so at `_start` ESP + 4 is 16-aligned, as after a `call` |
+| 0xBFFFF000–0xBFFFFFFF | The user stack: one page (4 KiB, less the command line at its top), writable; it does not grow, and an overflow is a #PF kill. ESP starts at 0xBFFFFFFC, so at `_start` ESP + 4 is 16-aligned, as after a `call` |
 | 0xC0000000 up | The kernel, U/S = 0 |
 
 Each program gets a page directory of its own (step 13, `paging::new_directory`): the kernel
@@ -95,7 +95,7 @@ flowchart TD
 | Never returns | An interrupt from ring 3 starts at `esp0`, the top of this kernel stack, and overwrites what `user_entry` and `task_entry` left there |
 | Arguments | `user_entry` copies the command line (kept in the process entry, [process.md](process.md)) to the top of the user stack, 16-aligned, and below it `_start`'s cdecl arguments: a return address 0, the line's address, its length. ESP + 4 is 16-aligned at `_start`, as after a `call`; the registers stay zeroed |
 | The end | `finish` frees the pages, then with interrupts off until the switch away: records the exit, tells the process table (a zombie for its parent, or gone; [process.md](process.md)), gives the terminal back. Nobody sees the end while the task is still Ready. `NAME exited (CODE)` is printed only for a program without a parent; a parent learns it from `wait` |
-| A program that never ends | Ctrl+C ends the foreground program (below); a program that is not in the foreground and never ends runs until reboot. Other programs and the command line go on meanwhile |
+| A program that never ends | Ctrl+C ends the foreground program and what it started (below); a program that is not in the foreground and never ends (an orphan whose parent ended on its own, such as `parent nowait spin`) runs until reboot: there is no `kill` command yet. Other programs and the command line go on meanwhile |
 
 ## Entering the kernel from ring 3
 
@@ -148,8 +148,8 @@ program; the byte does not reach it.
 
 | Step | What |
 |------|------|
-| Target | `process::interrupt(foreground)` follows the `wait` chain: while a process is blocked in `wait` for a child, go to the child. The last one is asked to end. So `parent spin` + Ctrl+C ends `spin`, and `parent` gets "killed" from `wait` and goes on ([process.md](process.md)) |
-| Ask | `tasks::request_kill(pid)` sets the task's `kill_requested` flag and, if it is Blocked, makes it Ready: its `wait_until` returns `false`, and `read` or `wait` returns −EINTR ([tasks.md](tasks.md#blocking-step-13)) |
+| Target | `process::interrupt(foreground)` follows the `wait` chain: while a process is blocked in `wait` for a child, go to the child. The last one is asked to end, and with it every running process it started (children, theirs, …), so a child it did not wait for cannot run on as an orphan nothing can stop. So `parent spin` + Ctrl+C ends `spin`, and `parent` gets "killed" from `wait` and goes on; `parent nowait spin` killed before it exits ends both ([process.md](process.md)) |
+| Ask | For each of them, `tasks::request_kill(pid)` sets the task's `kill_requested` flag and, if it is Blocked, makes it Ready: its `wait_until` returns `false`, and `read` or `wait` returns −EINTR ([tasks.md](tasks.md#blocking-step-13)) |
 | End | In its own task, only on the way back to ring 3: `interrupt_handler`, after an IRQ or a syscall, sees `from_user()` and the flag and calls `user::kill_by_request`. It turns interrupts on (they are off after an IRQ; the EOI was already sent), prints `NAME killed: Ctrl+C` and ends the program with status killed, number 0 |
 
 | Why there | |
@@ -170,7 +170,7 @@ program; the byte does not reach it.
 | `readkey` | `read(0, buf, 1)`, exits with the byte | Blocks until a key; `readkey exited (120)` after `x` |
 | `cat NAME` | Opens NAME, reads it in 64-byte pieces, writes it to fd 1 | `cat exited (0)`; 1 with a message if NAME cannot be opened |
 | `ls` | `listdir` until 0, one name per line | `ls exited (12)`: the file count |
-| `spin` | `loop {}` without a syscall | Only Ctrl+C ends it: `spin killed: Ctrl+C` |
+| `spin` | Prints `spin: spinning until Ctrl+C`, then `loop {}` without a syscall | Only Ctrl+C ends it: `spin killed: Ctrl+C` |
 | `parent [NAME …]` | `exec(NAME, default hello)`, `wait`; first checks `wait(0)` gives −ECHILD. `parent nowait NAME` exits at once | `parent exited (118)`: 100 + hello's 18; 200 + the exception if the child was killed |
 | `ownmem` | Counts its starts in a static, spins about 0.3 s, exits with the count | `ownmem exited (1)`; two at once: both 1 (each in its own PD) |
 

@@ -100,7 +100,7 @@ Now about 0.7 million.
 |----------|------|
 | `phys_to_virt(p)`, `virt_to_phys(v)` | ± 0xC0000000: the direct map and the kernel image only |
 | `translate(v)` | Walks the current PD: `Some((physical, flags))` (P, R/W, U/S) or `None` |
-| `map(v, frame, flags)` | Maps one page outside the direct map. User half: in the current PD, allocating a user PT if needed. Kernel half: only where a PT exists. Errors `AlreadyMapped`, `DirectMap`, `NoTable` (kernel half, no PT) |
+| `map(v, frame, flags)` | Maps one page outside the direct map. User half: in the current PD, allocating a user PT if needed. Kernel half: only where a PT exists. Errors `AlreadyMapped`, `DirectMap`, `NoTable` (kernel half, no PT), `OutOfMemory` (user half, no frame for the PT: a program's load fails instead of the kernel panicking) |
 | `unmap(v)` | Removes the mapping (current PD for the user half), `invlpg` drops the TLB entry; returns the frame (not freed) |
 | `reserve_tables(start, end, flags)` | Allocates the kernel-half PTs for a range now, so its PDEs never change later and the free frame count does not move when pages come and go; `unmap` keeps a PT. The heap and task stacks reserve their windows this way ([heap.md](heap.md)); a test build also reserves one PT at 0xFF000000 for the paging tests |
 | `kernel_directory()` | The kernel PD: CR3 of task 0 and every kernel task |
@@ -160,6 +160,7 @@ stack: a fault while delivering a fault is a double fault, which runs on its own
 | `the_guard_page_is_not_mapped` | Not present, the stack page above it is |
 | `a_mapped_page_works_until_unmapped` | At 0xFF000000, above the heap window (its PT reserved in a test build): `map`, write, read back through the direct map, `unmap`, then a read faults (`invlpg` worked) |
 | `map_refuses_a_new_kernel_table` | `map` at 0xFF400000 (kernel half, no PT): `NoTable` |
+| `a_user_table_without_frames_is_an_error` | Every frame taken: `map` in the user half gives `OutOfMemory` and leaves nothing mapped |
 | `a_process_directory_shares_the_kernel_half` | A new PD: PDEs 0–767 empty, 768–1023 equal to the kernel PD's; freeing it gives the frame back |
 | `both_tss_load_the_kernel_directory` | `MAIN.cr3` = `DOUBLE_FAULT.cr3` = CR3 |
 | [`test_paging.py`](../toolchain/test-paging.md) | In QEMU: guard page → logged #DF, `peek` → logged #PF, `map` |

@@ -18,7 +18,7 @@ over COM1:
   * `run ls`: the disk's names, `ls exited (12)` (the file count)
   * `run parent`: `exec` starts hello as its child, `wait` collects 18: `parent exited (118)`;
     hello's own end is not printed (it has a parent)
-  * `run spin`, then Ctrl+C (byte 0x03): `spin killed: Ctrl+C`
+  * `run spin`, then Ctrl+C (byte 0x03) once it prints `spin: spinning until Ctrl+C`: `spin killed: Ctrl+C`
   * `run parent spin`, then Ctrl+C: it follows parent's `wait` to spin, which is killed;
     `parent exited (200)`
   * `run hello.txt`: a text file, refused as a bad ELF
@@ -62,6 +62,7 @@ ENDS = {
 }
 # Typed while the program runs (it has the keys).
 TYPED_AFTER = {"readkey": "x", "spin": "\x03", "parent spin": "\x03"}
+SPINNING = "spin: spinning until Ctrl+C"
 LISTED = re.compile(r"^([\w.]+)\s+\d+ bytes$", re.MULTILINE)
 
 
@@ -72,7 +73,11 @@ def run_program(session: QemuSession, name: str) -> tuple[str, int | None]:
     def send():
         session.serial_write(f"run {name}\r")
         if name in TYPED_AFTER:
-            time.sleep(0.5)  # it blocks in `read` meanwhile
+            if "spin" in name:
+                # Ctrl+C only once spin runs, so `parent spin` is surely in `wait` (if parent were
+                # killed before it, `parent exited (200)` would never come).
+                session.wait_for_serial(lambda text: SPINNING in text[start:], SPINNING, timeout=10)
+            time.sleep(0.5)  # it blocks in `read` (or waits) meanwhile
             session.serial_write(TYPED_AFTER[name])
 
     answer(session, send)  # the prompt comes back once the program has ended

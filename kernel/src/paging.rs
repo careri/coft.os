@@ -91,14 +91,20 @@ unsafe fn table(physical: u32) -> &'static mut [u32; ENTRIES] {
 
 /// A zeroed frame for a table. During [`init`] it must lie in the boot mapping.
 fn new_table(during_init: bool) -> u32 {
-    let frame = frames::alloc().expect("paging: out of frames for page tables");
+    try_new_table(during_init).expect("paging: out of frames for page tables")
+}
+
+/// [`new_table`], or `None` when no frame is free: for a user page table, which a program's load
+/// asks for (`map` gives [`MapError::OutOfMemory`]), not a kernel bug.
+fn try_new_table(during_init: bool) -> Option<u32> {
+    let frame = frames::alloc()?;
     let physical = frame.address();
     assert!(!during_init || physical + PAGE_SIZE <= BOOT_MAPPED,
             "paging: page table frame {physical:#x} above 4 MiB (not in the boot mapping)");
     // SAFETY: a fresh frame, mapped by the boot mapping (during init) or the direct map.
     // `write_bytes` (memset), not `fill`: the debug build runs `fill` per element, slowly.
     unsafe { core::ptr::write_bytes(phys_to_virt(physical) as usize as *mut u8, 0, PAGE_SIZE as usize) };
-    physical
+    Some(physical)
 }
 
 pub fn cr3() -> u32 {
@@ -250,6 +256,8 @@ pub enum MapError {
     /// In the kernel half, where no page table was reserved (step 13): a PT added now would be
     /// missing from every process PD, which copied the kernel PDEs when it was made.
     NoTable,
+    /// No free frame for the user page table the page needs.
+    OutOfMemory,
 }
 
 fn check_outside_direct_map(paging: &Paging, page: u32) -> Result<(), MapError> {
@@ -297,7 +305,7 @@ pub fn map(virtual_address: u32, frame: Frame, flags: u32) -> Result<(), MapErro
             if page >= KERNEL_BASE {
                 return Err(MapError::NoTable);
             }
-            *pde = new_table(false) | PRESENT | WRITABLE | USER;
+            *pde = try_new_table(false).ok_or(MapError::OutOfMemory)? | PRESENT | WRITABLE | USER;
         }
         let pt = unsafe { table(*pde & !FLAGS) };
         let pte = &mut pt[(page as usize >> 12) & (ENTRIES - 1)];
@@ -458,6 +466,26 @@ mod tests {
     fn map_refuses_a_new_kernel_table() {
         let frame = frames::alloc().unwrap();
         assert_eq!(map(PLACE + (4 << 20), frame, WRITABLE), Err(MapError::NoTable));
+        frames::free(frame);
+    }
+
+    #[test_case]
+    fn a_user_table_without_frames_is_an_error() {
+        // Every free frame taken, one kept to map: the page needs a new user PT, and there is no
+        // frame for it. In the kernel PD's user half, which nothing else uses.
+        let page = 0x1000_0000;
+        let mut taken = alloc::vec::Vec::with_capacity(frames::counts().0 + 16);
+        let frame = frames::alloc().unwrap();
+        without_interrupts(|| {
+            while let Some(other) = frames::alloc() {
+                taken.push(other);
+            }
+            assert_eq!(map(page, frame, USER | WRITABLE), Err(MapError::OutOfMemory));
+            for other in taken.drain(..) {
+                frames::free(other);
+            }
+        });
+        assert_eq!(translate(page), None, "nothing left behind");
         frames::free(frame);
     }
 

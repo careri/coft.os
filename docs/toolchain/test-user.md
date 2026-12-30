@@ -25,8 +25,8 @@ One boot with COM1 on a socket (run.py builds the programs and packs them into t
 | 9 | `run cat hello.txt`, `uptime` | The file's text, `cat exited (0)` |
 | 10 | `run ls`, `uptime` | Every file name on the disk, `ls exited (12)` |
 | 11 | `run parent`, `uptime` | `hello from ring 3` (the child), `parent exited (118)`; no `hello exited` line (it has a parent) |
-| 12 | `run spin`, then Ctrl+C (0x03) | `spin killed: Ctrl+C` |
-| 13 | `run parent spin`, then Ctrl+C | `spin killed: Ctrl+C`, `parent exited (200)`: the child it waits for ends, not the parent |
+| 12 | `run spin`, then Ctrl+C (0x03) once it prints `spin: spinning until Ctrl+C` | `spin killed: Ctrl+C` |
+| 13 | `run parent spin`, then Ctrl+C once spin prints its line (parent is then in `wait`) | `spin killed: Ctrl+C`, `parent exited (200)`: the child it waits for ends, not the parent |
 | 14 | `run hello.txt`, `uptime` | `run: hello.txt: bad ELF: no ELF magic` (a text file) |
 | 15 | `ps` | Only kmain |
 

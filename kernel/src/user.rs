@@ -195,7 +195,7 @@ fn load(file: &File) -> Result<u32, LoadError> {
     map_segments(file, &image)?;
     let stack = frames::alloc().ok_or(LoadError::OutOfMemory)?;
     zero(stack);
-    paging::map(STACK_PAGE, stack, USER | WRITABLE).expect("user: the stack page is already mapped");
+    map_user(STACK_PAGE, stack, USER | WRITABLE)?;
     Ok(image.entry)
 }
 
@@ -237,11 +237,24 @@ fn map_segments(file: &File, image: &Image) -> Result<(), LoadError> {
                 }
             }
             let flags = USER | if writable { WRITABLE } else { 0 };
-            paging::map(page, frame, flags).expect("user: a program page is already mapped");
+            map_user(page, frame, flags)?;
         }
         page += PAGE_SIZE;
     }
     Ok(())
+}
+
+/// Map a fresh frame at a user page. Out of frames for its page table: the frame is freed and the
+/// load fails (the caller's `finish` frees the rest).
+fn map_user(page: u32, frame: Frame, flags: u32) -> Result<(), LoadError> {
+    match paging::map(page, frame, flags) {
+        Ok(()) => Ok(()),
+        Err(paging::MapError::OutOfMemory) => {
+            frames::free(frame);
+            Err(LoadError::OutOfMemory)
+        }
+        Err(error) => panic!("user: mapping {page:#x}: {error:?}"),
+    }
 }
 
 fn zero(frame: Frame) {
@@ -563,6 +576,20 @@ mod tests {
         wait(parent);
         assert_eq!(exit_of(parent), Some(Exit::Code(200)), "wait gave killed, Ctrl+C (0)");
         assert_eq!(exit_of(target), Some(Exit::Killed(0)));
+        wait_for_no_processes();
+    }
+
+    #[test_case]
+    fn ctrl_c_ends_what_the_program_started() {
+        // A parent that does not wait, with a child and a grandchild: all three end.
+        let parent = run("spin").unwrap();
+        let child = process::spawn("spin", Some(parent), user_entry).unwrap();
+        let grandchild = process::spawn("spin", Some(child), user_entry).unwrap();
+        assert_eq!(process::interrupt(parent), parent, "not in wait: itself");
+        for id in [parent, child, grandchild] {
+            wait(id);
+            assert_eq!(exit_of(id), Some(Exit::Killed(0)), "task {id}");
+        }
         wait_for_no_processes();
     }
 

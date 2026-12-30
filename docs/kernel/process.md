@@ -25,7 +25,7 @@ One entry per process, at most 64 (`MAX_TASKS`), in a spin lock taken with inter
 | `zombie` | Its status once it has ended, while its parent may still collect it |
 | `file` | The program's file on the disk ([tarfs.md](tarfs.md)) |
 | `fds` | The fd table: 8 entries (below) |
-| `waits_for` | The child it is blocked in `wait` for: Ctrl+C follows it ([user-mode.md](user-mode.md#ctrlc)) |
+| `waits_for` | The child it is blocked in `wait` for: Ctrl+C follows it, then also ends the target's running descendants (`parent` links) ([user-mode.md](user-mode.md#ctrlc)) |
 | `line` | The command line, up to 128 bytes, kept until the child has copied it to its stack |
 
 ## File descriptors
@@ -129,4 +129,5 @@ sequenceDiagram
 | `exec_and_wait` (`user.rs`) | `parent` exits 118, `parent kmem` 214 (killed by #PF), `parent nosuch` −2; the table is empty after and every frame is back |
 | `ctrl_c_kills_a_spinning_or_blocked_program` (`user.rs`) | `spin` ends within a few ticks of `interrupt`, status killed 0; a blocked `readkey` too |
 | `ctrl_c_follows_wait` (`user.rs`) | `parent spin`: `interrupt(parent)` asks spin; parent exits 200 |
+| `ctrl_c_ends_what_the_program_started` (`user.rs`) | A parent not in `wait`, its child and grandchild: `interrupt(parent)` ends all three |
 | `a_parent_exit_frees_its_zombies` (`user.rs`) | `parent nowait hello`: the parent ends first; the table is empty once hello has ended too |
