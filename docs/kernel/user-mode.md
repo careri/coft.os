@@ -36,7 +36,7 @@ Every page directory and page table entry has a U/S bit. Ring 3 may touch a page
 PDE and its PTE have it. The kernel's pages never do; user pages always do. Writes also need R/W
 in both. The 486 checks this on every access, reads included.
 
-## Memory: one program at a time
+## Memory: a page directory per program
 
 | Range | What |
 |-------|------|
@@ -44,11 +44,34 @@ in both. The 486 checks this on every access, reads included.
 | 0xBFFFF000–0xBFFFFFFF | The user stack: one page, writable. ESP starts at 0xBFFFFFFC, so at `_start` ESP + 4 is 16-aligned, as after a `call` |
 | 0xC0000000 up | The kernel, U/S = 0 |
 
-The kernel's own page directory is used; the low 3 GiB were empty since step 9. Both user page
-tables are reserved by `user::init` with U/S in their PDE and stay for good, so the free frame
-count is the same before and after a program. All programs use the same addresses, so only one
-runs at a time: `run` while one runs answers `a user program is running`. Step 13 gives each
-process its own page directory.
+Each program gets a page directory of its own (step 13, `paging::new_directory`): the kernel
+half (PDEs 768–1023) copied from the kernel PD, the user half empty. Every kernel-half page table
+exists before the first program (the direct map, the heap and task-stack windows), and `map` adds
+none there later (`MapError::NoTable`), so the copies never go stale. All programs use the same
+addresses, each in its own PD, so several run at once (`run` twice, or the kernel test
+`two_programs_run_at_once` with `ownmem`).
+
+```mermaid
+flowchart LR
+    pd1["PD of hello"] -->|"PDE 1 (0x00400000)"| pt1["PT: hello's pages"]
+    pd1 -->|"PDE 767 (stack)"| st1["PT: hello's stack"]
+    pd2["PD of ownmem"] -->|"PDE 1"| pt2["PT: ownmem's pages"]
+    pd2 -->|"PDE 767"| st2["PT: ownmem's stack"]
+    pd1 -->|"PDEs 768-1023"| k["the kernel's PTs (shared)"]
+    pd2 -->|"PDEs 768-1023"| k
+    kpd["kernel PD (task 0, kernel tasks)"] -->|"PDEs 768-1023"| k
+```
+
+| When | What |
+|------|------|
+| `run` | `new_directory`, then `tasks::spawn_in(…, directory)`; if the spawn fails, the PD is freed again |
+| A switch | `schedule` loads the new task's CR3 (and `MAIN.cr3`, [tss.md](tss.md)) when it differs; kernel tasks share the kernel PD, so switching between them reloads nothing |
+| Loading | `map` below 0xC0000000 works in the current PD and adds a user PT (U/S and R/W in the PDE; the PTE decides) |
+| The end (`finish`, in the program's own task) | Every user page unmapped and freed, then the user PTs (`free_user_tables`, which reloads CR3) |
+| The reap (`schedule`, on another task) | The PD frame freed: until the switch away CR3 still points to it |
+
+A program costs its pages, two PTs and its PD; the frame count is the same again once it is
+reaped.
 
 ## Running a program
 
@@ -70,8 +93,8 @@ flowchart TD
 | Loading | `user_entry` reads the program from the ramdisk ([ramdisk.md](ramdisk.md)), checks it ([elf.md](elf.md)), maps fresh zeroed frames and copies the file bytes through the direct map (CR0.WP: the kernel cannot write a read-only page itself) |
 | `enter_user` | Pushes SS, ESP, EFLAGS (0x202), CS, EIP and runs `iret`. The CS it pops has RPL 3, so the CPU drops to ring 3 and also pops SS:ESP. General registers are zeroed first, so no kernel address leaks |
 | Never returns | An interrupt from ring 3 starts at `esp0`, the top of this kernel stack, and overwrites what `user_entry` and `task_entry` left there |
-| Busy flag | Set by `run` before `spawn`; cleared once the pages are freed (with interrupts off, so the task has exited before anyone sees it clear), or when `spawn` fails |
-| Limit | A program that never ends (`loop {}`) keeps the busy flag set until reboot: no command stops it yet |
+| The end | `finish` records the exit with interrupts off until the switch away, so nobody sees it while the task is still Ready |
+| Limit | A program that never ends (`loop {}`) runs until reboot: no command stops it yet (Ctrl+C comes in step 13e). Other programs and the command line go on |
 
 ## Entering the kernel from ring 3
 
@@ -104,8 +127,9 @@ on, so a syscall runs as kernel code of the calling task and can be preempted.
 **The pointer check** (`user::check_range`): the range does not wrap, ends at or below
 0xC0000000, and every page in it has PRESENT | U/S in both its PDE and its PTE
 (`paging::user_page`). The whole range is checked before anything is printed. Then `write` copies
-256 bytes at a time into a kernel buffer and prints. With one page directory and no `munmap` the
-pages cannot vanish between the check and the copy; step 13 must look at this again.
+256 bytes at a time into a kernel buffer and prints. The pages cannot vanish between the check and
+the copy: only the process itself changes its user mappings (one task per process, no `munmap`),
+and only its own task frees them.
 
 ## Killing a faulting program
 
@@ -140,6 +164,9 @@ ring 0 path. A double fault goes to its task gate as before and stops the machin
 | `port` | `in al, 0x60` | `killed: … #GP general protection (13)` |
 | `kmem` | Reads a byte at 0xC0100000 | `killed: … #PF page fault (14), error code 0x5, address 0xc0100000 (read, protection, user)` |
 
-Kernel tests in `user.rs` run each and check the exit (`user::LAST_EXIT`), that the pages are
-unmapped, that the free frame count is back, and that FS and GS are the kernel's after. From
+| `ownmem` | Counts its starts in a static, spins about 0.3 s, exits with the count | `ownmem exited (1)`; two at once: both 1 (each in its own PD) |
+
+Kernel tests in `user.rs` run each and check the exit (`user::exit_of(id)`, the last 8 kept), that
+the pages are unmapped, that the free frame count is back once the task is reaped (pages, PTs, PD,
+stack), and that FS and GS are the kernel's after. From
 outside: [test-user.md](../toolchain/test-user.md).

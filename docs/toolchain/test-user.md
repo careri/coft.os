@@ -20,8 +20,9 @@ One boot with COM1 on a socket (run.py builds the programs and packs them into t
 | 4 | `run cli`, `uptime` | `cli killed: CPU exception #GP general protection (13)` |
 | 5 | `run port`, `uptime` | `port killed: CPU exception #GP general protection (13)` |
 | 6 | `run kmem`, `uptime` | `kmem killed: CPU exception #PF page fault (14), error code 0x5, address 0xc0100000 (read, protection, user)` |
-| 7 | `run hello.txt`, `uptime` | `run: hello.txt: bad ELF: no ELF magic` (a text file) |
-| 8 | `ps` | Only kmain |
+| 7 | `run ownmem`, `uptime` | `ownmem exited (1)`: its own address space |
+| 8 | `run hello.txt`, `uptime` | `run: hello.txt: bad ELF: no ELF magic` (a text file) |
+| 9 | `ps` | Only kmain |
 
 A program runs in its own task, so its lines arrive after the prompt; they are found by pattern
 anywhere in the COM1 text, not by position.
@@ -30,7 +31,7 @@ anywhere in the COM1 text, not by position.
 
 | Check | Passes when |
 |-------|-------------|
-| `run` lists | hello, badptr, cli, port, kmem, hello.txt, in that order |
+| `run` lists | hello, badptr, cli, port, kmem, ownmem, hello.txt, in that order |
 | hello printed its line | `hello from ring 3` on a line of its own (perhaps after the prompt) |
 | badptr printed nothing | Its exit line came, its text did not |
 | Each program ended | Its last line (table above) came, and `uptime` answered after it: the kernel goes on |

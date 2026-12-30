@@ -190,6 +190,15 @@ pub fn set_cr3(cr3: u32) {
     }
 }
 
+/// The main TSS's CR3 only, at each task switch to another PD (step 13). The double-fault TSS
+/// keeps the kernel PD: its handler uses only the kernel half, which every PD has. The CPU does
+/// not save CR3 into the old TSS on a task switch, so `MAIN.cr3` is what the double fault's
+/// `iret` would load.
+pub fn set_main_cr3(cr3: u32) {
+    // SAFETY: called with interrupts off (`tasks::schedule`).
+    unsafe { (*MAIN.get()).cr3 = cr3 };
+}
+
 /// The selector in the task register (`str`).
 #[cfg(test)]
 pub fn task_register() -> u16 {

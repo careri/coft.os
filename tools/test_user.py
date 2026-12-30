@@ -11,6 +11,7 @@ over COM1:
   * `run badptr`: `write` with a kernel pointer, `badptr exited (-14)` (-EFAULT)
   * `run cli`, `run port`: a privileged instruction, killed by #GP
   * `run kmem`: reads kernel memory, killed by #PF (read, protection, user)
+  * `run ownmem`: its own address space, `ownmem exited (1)`
   * `run hello.txt`: a text file, refused as a bad ELF
   * after each, `uptime` (the kernel goes on); at the end `ps` (only kmain)
 
@@ -27,7 +28,7 @@ from qemu_session import QemuSession, kernel_path, main_wrapper
 from test_command_line import answer, boot, check, typed
 from test_tasks import ps_names, uptime
 
-PROGRAMS = ["hello", "badptr", "cli", "port", "kmem"]
+PROGRAMS = ["hello", "badptr", "cli", "port", "kmem", "ownmem"]
 FILES = ["hello.txt"]
 # What ends each program, after the optional prompt the line may follow.
 ENDS = {
@@ -37,6 +38,7 @@ ENDS = {
     "port": r"port killed: CPU exception #GP general protection \(13\)",
     "kmem": r"kmem killed: CPU exception #PF page fault \(14\), error code 0x5, "
             r"address 0xc0100000 \(read, protection, user\)",
+    "ownmem": r"ownmem exited \(1\)",
     "hello.txt": r"run: hello\.txt: bad ELF: no ELF magic",
 }
 LISTED = re.compile(r"^([\w.]+)\s+\d+ bytes$", re.MULTILINE)
@@ -60,7 +62,7 @@ def test() -> int:
         after = ps_names(session)
         serial = session.serial_output()
 
-    checks = {"run: lists the five programs and hello.txt": listed == PROGRAMS + FILES,
+    checks = {"run: lists the six programs and hello.txt": listed == PROGRAMS + FILES,
               "hello: printed its line": re.search(r"^(?:> )?hello from ring 3$", results["hello"][0], re.MULTILINE) is not None,
               "badptr: printed nothing": "badptr exited (-14)" in results["badptr"][0]
                                          and "from ring 3" not in results["badptr"][0]}

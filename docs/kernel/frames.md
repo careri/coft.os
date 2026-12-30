@@ -2,7 +2,7 @@
 
 [`kernel/src/frames.rs`](../../kernel/src/frames.rs) hands out and takes back *frames*: 4 KiB
 blocks of physical RAM (step 8). Page tables (step 9), the heap (step 10), task stacks (step 11)
-and user pages (step 13) are built from them. Frames can lie anywhere in free RAM; from step 9
+and user pages (steps 12, 13) are built from them. Frames can lie anywhere in free RAM; from step 9
 paging makes scattered frames look contiguous to whoever uses them.
 
 | Abbreviation | Meaning |

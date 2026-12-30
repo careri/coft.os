@@ -77,6 +77,9 @@ struct Task {
     ticks: u32,
     /// Top of its kernel stack: the TSS's `esp0` while it runs (step 12).
     stack_top: u32,
+    /// Its page directory (physical): the kernel PD, or its process's own (step 13), freed at
+    /// the reap.
+    directory: u32,
 }
 
 struct Scheduler {
@@ -150,7 +153,7 @@ pub fn init() {
     paging::reserve_tables(STACK_WINDOW, STACK_WINDOW + MAX_TASKS as u32 * SLOT, 0);
     let mut tasks = [const { None }; MAX_TASKS];
     tasks[0] = Some(Task { id: 0, name: "kmain", state: State::Running, esp: 0, ticks: 0,
-                           stack_top: crate::boot::stack_top() });
+                           stack_top: crate::boot::stack_top(), directory: paging::kernel_directory() });
     let mut slot = SCHEDULER.lock();
     assert!(slot.is_none(), "tasks::init called twice");
     *slot = Some(Scheduler { tasks, current: 0, next_id: 1, slice: SLICE });
@@ -194,6 +197,12 @@ pub fn spawn(name: &'static str, entry: extern "C" fn(usize), arg: usize) -> Res
 /// [`spawn`] with the task's first EFLAGS. Tests start tasks with IF = 0, so a pending timer
 /// interrupt does not decide their order.
 pub fn spawn_with(name: &'static str, entry: extern "C" fn(usize), arg: usize, flags: u32) -> Result<u32, SpawnError> {
+    spawn_in(name, entry, arg, flags, paging::kernel_directory())
+}
+
+/// [`spawn_with`] in the page directory `directory` (a process's, step 13). The task owns it from
+/// here on: the reap frees it. On an error it is still the caller's.
+pub fn spawn_in(name: &'static str, entry: extern "C" fn(usize), arg: usize, flags: u32, directory: u32) -> Result<u32, SpawnError> {
     without_interrupts(|| {
         let mut guard = SCHEDULER.lock();
         let scheduler = guard.as_mut().expect("tasks::init not called");
@@ -209,7 +218,7 @@ pub fn spawn_with(name: &'static str, entry: extern "C" fn(usize), arg: usize, f
         unsafe { core::ptr::write(esp as usize as *mut [u32; 6], frame) };
         let id = scheduler.next_id;
         scheduler.next_id += 1;
-        scheduler.tasks[index] = Some(Task { id, name, state: State::Ready, esp, ticks: 0, stack_top: stack_top(index) });
+        scheduler.tasks[index] = Some(Task { id, name, state: State::Ready, esp, ticks: 0, stack_top: stack_top(index), directory });
         Ok(id)
     })
 }
@@ -274,6 +283,12 @@ fn schedule(exiting: bool) {
             // Before the switch, never after (a first run returns into `task_entry`): an
             // interrupt from ring 3 must land on this task's kernel stack.
             crate::tss::set_esp0(new.stack_top);
+            // The new task's address space (step 13). Its kernel half is the same in every PD, so
+            // this stack and the code go on as before; kernel tasks share one PD, no reload.
+            if new.directory != paging::cr3() {
+                paging::load(new.directory);
+                crate::tss::set_main_cr3(new.directory);
+            }
             (old_esp, new.esp)
         };
         debug_assert!(!crate::heap::locked() && !frames::locked() && !paging::locked(),
@@ -293,12 +308,17 @@ impl Scheduler {
             .find(|&i| matches!(&self.tasks[i], Some(task) if task.state == State::Ready))
     }
 
-    /// Free the stacks of Exited tasks other than the running one, and empty their slots.
+    /// Free the stacks (and process PDs) of Exited tasks other than the running one, and empty
+    /// their slots. The running task's PD is in CR3, so it is never freed here.
     fn reap(&mut self) {
+        let kernel = self.tasks[0].as_ref().unwrap().directory;
         for index in 1..MAX_TASKS {
             if index != self.current && matches!(&self.tasks[index], Some(task) if task.state == State::Exited) {
                 unmap_stack_above(index, stack_top(index) - STACK_SIZE);
-                self.tasks[index] = None;
+                let directory = self.tasks[index].take().unwrap().directory;
+                if directory != kernel {
+                    paging::free_directory(directory);
+                }
             }
         }
     }
@@ -311,6 +331,31 @@ pub fn current_stack_top() -> u32 {
         let scheduler = guard.as_ref().expect("tasks::init not called");
         scheduler.tasks[scheduler.current].as_ref().unwrap().stack_top
     })
+}
+
+/// The running task's name (a user program's name, step 13).
+pub fn current_name() -> &'static str {
+    without_interrupts(|| {
+        let guard = SCHEDULER.lock();
+        let scheduler = guard.as_ref().expect("tasks::init not called");
+        scheduler.tasks[scheduler.current].as_ref().unwrap().name
+    })
+}
+
+/// The running task's id.
+pub fn current_id() -> u32 {
+    without_interrupts(|| {
+        let guard = SCHEDULER.lock();
+        let scheduler = guard.as_ref().expect("tasks::init not called");
+        scheduler.tasks[scheduler.current].as_ref().unwrap().id
+    })
+}
+
+/// Whether task `id` still has a slot (running, ready, or exited but not yet reaped).
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn alive(id: u32) -> bool {
+    without_interrupts(|| SCHEDULER.lock().as_ref().expect("tasks::init not called")
+        .tasks.iter().flatten().any(|task| task.id == id))
 }
 
 /// Whether a task other than the running one is Ready (the idle loop then yields, not `hlt`).
@@ -526,6 +571,29 @@ mod tests {
         // SAFETY: as above.
         assert_eq!(unsafe { (*crate::tss::MAIN.get()).esp0 }, crate::boot::stack_top(), "back on task 0");
         run_others_to_the_end();
+    }
+
+    static CR3_SEEN: AtomicU32 = AtomicU32::new(0);
+    static MAIN_CR3_SEEN: AtomicU32 = AtomicU32::new(0);
+    extern "C" fn read_cr3(_: usize) {
+        CR3_SEEN.store(paging::cr3(), Ordering::Relaxed);
+        // SAFETY: only read; IF = 0 in this task.
+        MAIN_CR3_SEEN.store(unsafe { (*crate::tss::MAIN.get()).cr3 }, Ordering::Relaxed);
+    }
+
+    #[test_case]
+    fn schedule_loads_the_tasks_cr3() {
+        let before = frames::counts().0;
+        let directory = paging::new_directory().unwrap();
+        spawn_in("cr3", read_cr3, 0, FLAGS_NO_IF, directory).unwrap();
+        yield_now();
+        assert_eq!(CR3_SEEN.load(Ordering::Relaxed), directory, "its own PD");
+        assert_eq!(MAIN_CR3_SEEN.load(Ordering::Relaxed), directory, "and in the main TSS");
+        assert_eq!(paging::cr3(), paging::kernel_directory(), "back on task 0: the kernel PD");
+        // SAFETY: as above.
+        assert_eq!(unsafe { (*crate::tss::MAIN.get()).cr3 }, paging::kernel_directory());
+        run_others_to_the_end();
+        assert_eq!(frames::counts().0, before, "the reap freed the PD and the stack");
     }
 
     #[test_case]

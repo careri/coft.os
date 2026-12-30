@@ -34,3 +34,8 @@ bench = false
 name = "kmem"
 test = false
 bench = false
+
+[[bin]]
+name = "ownmem"
+test = false
+bench = false

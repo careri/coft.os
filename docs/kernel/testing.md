@@ -8,12 +8,12 @@ no OS underneath to run a normal test binary on, and Rust's normal test harness 
 ```
 
 ```text
-running 121 tests
+running 125 tests
 kernel::interrupts::tests::breakpoint_is_logged_and_goes_on ... breakpoint at 0x001076f3
 ok
 ...
 kernel::vga::tests::writes_character_and_colour ... ok
-test result: ok. 121 passed
+test result: ok. 125 passed
 run.py: all kernel tests passed
 ```
 
@@ -33,7 +33,7 @@ flowchart LR
 |------|-------|--------------|
 | `test = true` | [`kernel/Cargo.toml`](../../kernel/Cargo.toml) | `cargo test` builds the kernel binary a second time, with `cfg(test)` |
 | `custom_test_frameworks` | [`main.rs`](../../kernel/src/main.rs), only with `cfg(test)` | A nightly feature: the compiler collects every `#[test_case]` function and passes them to `testing::run`, through a generated `test_main()`. `reexport_test_harness_main` gives that function its name |
-| `test_main()` call | `kmain`, after the console, interrupt tables, PIC, timer, keyboard, the Multiboot magic check, `frames::init`, `paging::init`, `heap::init`, `tasks::init` and `user::init` | Tests run with a working console, the real frame allocator, the kernel's own page directory (no low mapping) and the heap. `test_main()` never returns, so the rest of `kmain` does not run in a test build |
+| `test_main()` call | `kmain`, after the console, interrupt tables, PIC, timer, keyboard, the Multiboot magic check, `frames::init`, `paging::init`, `heap::init`, `tasks::init` and `ramdisk::init` | Tests run with a working console, the real frame allocator, the kernel's own page directory (no low mapping) and the heap. `test_main()` never returns, so the rest of `kmain` does not run in a test build |
 | `run` | [`testing.rs`](../../kernel/src/testing.rs) | Prints `running N tests`, then each test's full path (`core::any::type_name`) and `ok`, all to COM1. Then exits QEMU with *Success* |
 | Panic handler | `testing::panic`, used instead of the normal one in a test build | A failed `assert!` panics: it prints `[failed]` and the message, then exits QEMU with *Failed* |
 | `exit_qemu` | `testing.rs` | Writes the code to I/O port 0xF4, QEMU's `isa-debug-exit` device. QEMU then exits with status (code << 1) \| 1 |

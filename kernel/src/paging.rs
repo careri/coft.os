@@ -150,7 +150,65 @@ pub fn init() -> u32 {
     // The double-fault task switch loads CR3 from its TSS, and its `iret` back from the main TSS.
     crate::tss::set_cr3(directory);
     *PAGING.lock() = Some(Paging { directory, direct_end });
+    // A kernel-half page for the paging tests (`map` adds no kernel PT any more, step 13).
+    #[cfg(test)]
+    reserve_tables(tests::PLACE, tests::PLACE + PAGE_SIZE, 0);
     direct_end
+}
+
+/// Physical address of the kernel page directory: CR3 of task 0 and every kernel task.
+pub fn kernel_directory() -> u32 {
+    with(|paging| paging.directory)
+}
+
+/// A new page directory for a process (step 13): the kernel half (PDEs 768-1023) copied from the
+/// kernel PD, so every PD sees the same kernel page tables; the user half empty. `None` when out
+/// of frames.
+pub fn new_directory() -> Option<u32> {
+    with(|paging| {
+        let frame = frames::alloc()?;
+        let physical = frame.address();
+        // SAFETY: a fresh frame in the direct map; the kernel PD too.
+        let (new, kernel) = unsafe { (table(physical), table(paging.directory)) };
+        let first_kernel = KERNEL_BASE as usize >> 22;
+        new[..first_kernel].fill(0);
+        new[first_kernel..].copy_from_slice(&kernel[first_kernel..]);
+        Some(physical)
+    })
+}
+
+/// Free a process PD made by [`new_directory`]. Its user PTs must be gone ([`free_user_tables`])
+/// and it must not be in CR3.
+pub fn free_directory(directory: u32) {
+    debug_assert_ne!(directory & !FLAGS, cr3() & !FLAGS, "paging: freeing the PD in CR3");
+    // SAFETY: a PD frame, in the direct map.
+    debug_assert!(unsafe { table(directory) }[..KERNEL_BASE as usize >> 22].iter().all(|&pde| pde == 0),
+                  "paging: freeing a PD that still has user page tables");
+    frames::free(Frame::containing(directory));
+}
+
+/// Free every user page table of the current PD and clear its PDEs; the pages in them must be
+/// unmapped already. Then reload CR3, so no stale entry is left in the TLB.
+pub fn free_user_tables() {
+    with(|_| {
+        // SAFETY: CR3 holds the current PD; it and its tables are in the direct map.
+        let pd = unsafe { table(cr3() & !FLAGS) };
+        for pde in &mut pd[..KERNEL_BASE as usize >> 22] {
+            if *pde & PRESENT != 0 {
+                frames::free(Frame::containing(*pde & !FLAGS));
+                *pde = 0;
+            }
+        }
+        // SAFETY: the same PD again; the kernel half is unchanged.
+        unsafe { asm!("mov {0}, cr3", "mov cr3, {0}", out(reg) _, options(nostack, preserves_flags)) };
+    })
+}
+
+/// Load `directory` into CR3. Interrupts off (`tasks::schedule`); its kernel half is the kernel's.
+pub fn load(directory: u32) {
+    // SAFETY: a PD from `new_directory` or the kernel PD: the kernel half, where the code, stacks
+    // and statics are, is the same in all of them.
+    unsafe { asm!("mov cr3, {}", in(reg) directory, options(nostack, preserves_flags)) };
 }
 
 /// The physical address `virtual_address` maps to, and its entry's flags; `None` if not mapped.
@@ -189,6 +247,9 @@ pub enum MapError {
     NotMapped,
     /// Inside the direct map: those pages are fixed.
     DirectMap,
+    /// In the kernel half, where no page table was reserved (step 13): a PT added now would be
+    /// missing from every process PD, which copied the kernel PDEs when it was made.
+    NoTable,
 }
 
 fn check_outside_direct_map(paging: &Paging, page: u32) -> Result<(), MapError> {
@@ -201,7 +262,7 @@ fn check_outside_direct_map(paging: &Paging, page: u32) -> Result<(), MapError> 
 /// Allocate the page tables for `start..end` now, before any page there is mapped. Their PDEs then
 /// never change, so a copy of the kernel's PDEs (each process PD, step 13) stays right, and the
 /// free-frame count does not move when pages come and go. The heap and the task stacks reserve
-/// their windows this way (`flags` 0), the user ranges with `USER` (step 12). `unmap` keeps a PT.
+/// their windows this way (`flags` 0). `unmap` keeps a PT.
 pub fn reserve_tables(start: u32, end: u32, flags: u32) {
     with(|paging| {
         // SAFETY: the kernel PD is in the direct map.
@@ -216,18 +277,27 @@ pub fn reserve_tables(start: u32, end: u32, flags: u32) {
     })
 }
 
-/// Map the page at `virtual_address` to `frame` with `flags` (PRESENT is added). A missing page
-/// table is allocated. Kernel half only for now: a PT added there is in the kernel PD only (step
-/// 12 decides how every process's PD sees it; [`reserve_tables`] avoids the question).
+/// The PD a page belongs in: the current one (CR3) for the user half, the kernel PD for the
+/// kernel half (whose PTs every PD shares).
+fn directory_for(paging: &Paging, page: u32) -> u32 {
+    if page < KERNEL_BASE { cr3() & !FLAGS } else { paging.directory }
+}
+
+/// Map the page at `virtual_address` to `frame` with `flags` (PRESENT is added). User half: in the
+/// current PD, adding a user PT (U/S and R/W in its PDE; the PTE decides) if needed. Kernel half:
+/// only where a PT exists ([`reserve_tables`]), else [`MapError::NoTable`].
 pub fn map(virtual_address: u32, frame: Frame, flags: u32) -> Result<(), MapError> {
     with(|paging| {
         let page = virtual_address & !FLAGS;
         check_outside_direct_map(paging, page)?;
-        // SAFETY: the kernel PD and its tables are in the direct map.
-        let pd = unsafe { table(paging.directory) };
+        // SAFETY: the PDs and their tables are in the direct map.
+        let pd = unsafe { table(directory_for(paging, page)) };
         let pde = &mut pd[page as usize >> 22];
         if *pde & PRESENT == 0 {
-            *pde = new_table(false) | PRESENT | WRITABLE | (flags & USER);
+            if page >= KERNEL_BASE {
+                return Err(MapError::NoTable);
+            }
+            *pde = new_table(false) | PRESENT | WRITABLE | USER;
         }
         let pt = unsafe { table(*pde & !FLAGS) };
         let pte = &mut pt[(page as usize >> 12) & (ENTRIES - 1)];
@@ -248,7 +318,7 @@ fn unmap_locked(paging: &Paging, virtual_address: u32) -> Result<Frame, MapError
     let page = virtual_address & !FLAGS;
     check_outside_direct_map(paging, page)?;
     // SAFETY: as in `map`.
-    let pde = unsafe { table(paging.directory) }[page as usize >> 22];
+    let pde = unsafe { table(directory_for(paging, page)) }[page as usize >> 22];
     if pde & PRESENT == 0 {
         return Err(MapError::NotMapped);
     }
@@ -362,11 +432,12 @@ mod tests {
         assert!(translate(guard + PAGE_SIZE).is_some(), "the boot stack above it");
     }
 
+    /// Above the heap window (0xF0000000-0xF0FFFFFF) and the task stacks; `init` reserves its PT
+    /// in a test build.
+    pub const PLACE: u32 = 0xFF00_0000;
+
     #[test_case]
     fn a_mapped_page_works_until_unmapped() {
-        // Above the heap window (0xF0000000-0xF0FFFFFF), which `heap::init` maps before the tests.
-        // The PT this adds stays in the kernel PD.
-        const PLACE: u32 = 0xFF00_0000;
         let frame = frames::alloc().unwrap();
         map(PLACE, frame, WRITABLE).unwrap();
         assert_eq!(map(PLACE, frame, WRITABLE), Err(MapError::AlreadyMapped));
@@ -380,6 +451,26 @@ mod tests {
         assert_eq!(page_fault(|| { read(PLACE + 8); }), (0, PLACE + 8));
         assert_eq!(map(0xC010_0000, frame, 0), Err(MapError::DirectMap));
         frames::free(frame);
+    }
+
+    #[test_case]
+    fn map_refuses_a_new_kernel_table() {
+        let frame = frames::alloc().unwrap();
+        assert_eq!(map(PLACE + (4 << 20), frame, WRITABLE), Err(MapError::NoTable));
+        frames::free(frame);
+    }
+
+    #[test_case]
+    fn a_process_directory_shares_the_kernel_half() {
+        let before = frames::counts().0;
+        let directory = new_directory().unwrap();
+        // SAFETY: both PDs are in the direct map; only read.
+        let (new, kernel) = unsafe { (table(directory), table(kernel_directory())) };
+        let first_kernel = KERNEL_BASE as usize >> 22;
+        assert!(new[..first_kernel].iter().all(|&pde| pde == 0), "user half empty");
+        assert_eq!(new[first_kernel..], kernel[first_kernel..], "kernel half the same");
+        free_directory(directory);
+        assert_eq!(frames::counts().0, before);
     }
 
     #[test_case]

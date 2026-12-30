@@ -1,17 +1,16 @@
 //! User programs in ring 3 (step 12): load one from the ramdisk (step 13), enter it, end it.
 //!
-//! A program runs in an ordinary kernel task (`tasks::spawn`) whose entry, [`user_entry`], maps
-//! the program's ELF segments from 0x00400000 and a stack page below 0xC0000000, all with U/S = 1,
-//! then drops to ring 3 with `iret` ([`enter_user`]). From there the task enters the kernel only
-//! through an interrupt: a syscall (`syscall`), an IRQ, or an exception, which [`kill`]s it.
+//! A program runs in a kernel task with a page directory of its own (`tasks::spawn_in`, step 13).
+//! The task's entry, [`user_entry`], maps the program's ELF segments from 0x00400000 and a stack
+//! page below 0xC0000000, all with U/S = 1, then drops to ring 3 with `iret` ([`enter_user`]).
+//! From there the task enters the kernel only through an interrupt: a syscall (`syscall`), an
+//! IRQ, or an exception, which [`kill`]s it.
 //!
-//! One page directory (the kernel's) and one program at a time: every program uses the same
-//! addresses. [`run`] refuses a second one while [`BUSY`] is set. Step 13 lifts both limits.
-//! See `docs/kernel/user-mode.md`.
+//! Every program uses the same addresses, each in its own PD, so several run at once. See
+//! `docs/kernel/user-mode.md`.
 
 use core::arch::asm;
 use core::fmt::{self, Write};
-use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use crate::elf::{self, Image, PROGRAM_END, PROGRAM_START};
 use crate::frames::{self, Frame, FRAME_SIZE};
@@ -30,11 +29,6 @@ const STACK_TABLE: u32 = KERNEL_BASE - (4 << 20);
 /// EFLAGS in ring 3: IF and the always-one bit; IOPL 0, so `in`, `out`, `cli` are a #GP.
 const USER_FLAGS: u32 = 0x202;
 
-/// A program is running (or being loaded or freed): set by [`run`], cleared once its pages are
-/// freed.
-pub static BUSY: AtomicBool = AtomicBool::new(false);
-/// The index of the running program in `ramdisk::files()`.
-static RUNNING: AtomicUsize = AtomicUsize::new(0);
 
 /// How the last program ended, for the tests.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -47,21 +41,32 @@ pub enum Exit {
     LoadFailed,
 }
 
+/// How the last few programs ended, by task id, for the tests (two may run at once). Step 13d
+/// keeps the status in the process table.
+const EXITS_KEPT: usize = 8;
 #[cfg_attr(not(test), allow(dead_code))]
-pub static LAST_EXIT: SpinLock<Option<Exit>> = SpinLock::new(None);
+static EXITS: SpinLock<([Option<(u32, Exit)>; EXITS_KEPT], usize)> = SpinLock::new(([None; EXITS_KEPT], 0));
 
-/// Reserve the two user page tables (with U/S in their PDEs, so the frame count never moves when
-/// a program comes and goes). Once, after `tasks::init`.
-pub fn init() {
-    paging::reserve_tables(PROGRAM_START, PROGRAM_END, USER);
-    paging::reserve_tables(STACK_TABLE, KERNEL_BASE, USER);
+fn record_exit(id: u32, exit: Exit) {
+    without_interrupts(|| {
+        let mut exits = EXITS.lock();
+        let (list, next) = &mut *exits;
+        list[*next] = Some((id, exit));
+        *next = (*next + 1) % EXITS_KEPT;
+    })
+}
+
+/// How task `id`'s program ended, if it is among the last few.
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn exit_of(id: u32) -> Option<Exit> {
+    without_interrupts(|| EXITS.lock().0.iter().flatten().find(|(task, _)| *task == id).map(|(_, exit)| *exit))
 }
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum RunError {
     NoPrograms,
     NotFound,
-    Busy,
+    OutOfMemory,
     Spawn(tasks::SpawnError),
 }
 
@@ -70,7 +75,7 @@ impl fmt::Display for RunError {
         match self {
             RunError::NoPrograms => f.write_str("no user programs (boot with run.py)"),
             RunError::NotFound => f.write_str("no such program (run lists them)"),
-            RunError::Busy => f.write_str("a user program is running"),
+            RunError::OutOfMemory => f.write_str("out of memory for a page directory"),
             RunError::Spawn(error) => write!(f, "{error}"),
         }
     }
@@ -83,12 +88,9 @@ pub fn run(name: &str) -> Result<u32, RunError> {
         return Err(RunError::NoPrograms);
     }
     let index = files.iter().position(|file| file.name() == name).ok_or(RunError::NotFound)?;
-    if BUSY.swap(true, Ordering::Acquire) {
-        return Err(RunError::Busy);
-    }
-    RUNNING.store(index, Ordering::Relaxed);
-    tasks::spawn(files[index].name(), user_entry, index).map_err(|error| {
-        BUSY.store(false, Ordering::Release);
+    let directory = paging::new_directory().ok_or(RunError::OutOfMemory)?;
+    tasks::spawn_in(files[index].name(), user_entry, index, tasks::FLAGS_IF, directory).map_err(|error| {
+        paging::free_directory(directory);
         RunError::Spawn(error)
     })
 }
@@ -106,10 +108,11 @@ pub fn list(out: &mut dyn Write) -> fmt::Result {
 }
 
 fn name() -> &'static str {
-    ramdisk::files()[RUNNING.load(Ordering::Relaxed)].name()
+    tasks::current_name()
 }
 
-/// The task's entry, in ring 0 on its own kernel stack: load the program, then enter it.
+/// The task's entry, in ring 0 on its own kernel stack and in its own PD: load the program, then
+/// enter it.
 extern "C" fn user_entry(index: usize) {
     let file = &ramdisk::files()[index];
     match load(file) {
@@ -135,8 +138,8 @@ impl fmt::Display for LoadError {
     }
 }
 
-/// Map the program and its stack. Returns the entry address. On failure nothing stays mapped
-/// (the caller's `finish` frees what was).
+/// Map the program and its stack in the current PD. Returns the entry address. On failure the
+/// caller's `finish` frees what was mapped.
 fn load(file: &File) -> Result<u32, LoadError> {
     let file = file.bytes();
     let image = elf::parse(file).map_err(LoadError::Elf)?;
@@ -188,7 +191,7 @@ fn zero(frame: Frame) {
     unsafe { core::ptr::write_bytes(paging::phys_to_virt(frame.address()) as usize as *mut u8, 0, FRAME_SIZE) };
 }
 
-/// Unmap and free every page in the two user page tables.
+/// Unmap and free every page in the two user ranges, then the user page tables.
 fn free_pages() {
     for (start, end) in [(PROGRAM_START, PROGRAM_END), (STACK_TABLE, KERNEL_BASE)] {
         let mut page = start;
@@ -199,6 +202,7 @@ fn free_pages() {
             page += PAGE_SIZE;
         }
     }
+    paging::free_user_tables();
 }
 
 /// Drop to ring 3 at `eip` with the stack at `esp`. Never returns: an interrupt from ring 3
@@ -263,15 +267,15 @@ pub fn kill(frame: &InterruptFrame) -> ! {
     finish(Exit::Killed(frame.vector))
 }
 
-/// Free the program's pages, record how it ended, let the next one run, and end the task.
+/// Free the program's pages, record how it ended, and end the task. The PD goes at the reap,
+/// once CR3 no longer points to it.
 fn finish(exit: Exit) -> ! {
     free_pages();
-    without_interrupts(|| *LAST_EXIT.lock() = Some(exit));
-    // Interrupts off until the switch away: a tick between clearing BUSY and `tasks::exit` would let
-    // a waiter see the program done while its task is still Ready, so its stack is not reaped yet.
-    // The next task restores its own IF.
+    // Interrupts off from the record to the switch away, so nobody sees the exit while the task is
+    // still Ready. The next task restores its own IF.
+    // SAFETY: we are about to leave this task for good.
     unsafe { asm!("cli", options(nostack)) };
-    BUSY.store(false, Ordering::Release);
+    record_exit(tasks::current_id(), exit);
     tasks::exit()
 }
 
@@ -300,21 +304,19 @@ mod tests {
     use super::*;
     use crate::interrupts;
 
-    /// Wait with interrupts on until the program has ended and its task is reaped. Prints nothing
+    /// Wait with interrupts on until task `id` is reaped (its stack and PD freed). Prints nothing
     /// meanwhile; task 0 runs the tests with IF = 0.
-    fn wait() {
-        while BUSY.load(Ordering::Acquire) {
+    fn wait(id: u32) {
+        while tasks::alive(id) {
             // SAFETY: as in the preemption test: sleep until the timer switches tasks.
             unsafe { asm!("sti", "hlt", "cli", options(nomem, nostack)) };
         }
-        tasks::yield_now(); // reaps the program's task
     }
 
     fn run_to_end(name: &str) -> Exit {
-        *LAST_EXIT.lock() = None;
-        run(name).unwrap();
-        wait();
-        LAST_EXIT.lock().take().expect("the program left no exit")
+        let id = run(name).unwrap();
+        wait(id);
+        exit_of(id).expect("the program left no exit")
     }
 
     fn fs_gs() -> (u16, u16) {
@@ -337,6 +339,8 @@ mod tests {
         assert!(!check_range(0xFFFF_FFF0, 0x20, false), "wraps around");
         assert!(check_range(0x1234, 0, false), "nothing to check");
         frames::free(paging::unmap(PROGRAM_START).unwrap());
+        // The user PT this added to the kernel PD (task 0) goes too: the frame count stays.
+        paging::free_user_tables();
         // Mapped, but without U/S: a page in a kernel page table.
         assert!(!check_range(crate::heap::START as u32, 16, false));
     }
@@ -344,10 +348,23 @@ mod tests {
     #[test_case]
     fn hello_writes_and_exits_with_the_count() {
         let before = frames::counts().0;
+        let kernel_tables = without_interrupts(|| paging::cr3());
         assert_eq!(run_to_end("hello"), Exit::Code(18));
         assert_eq!(paging::translate(PROGRAM_START), None, "program unmapped");
         assert_eq!(paging::translate(STACK_PAGE), None, "stack unmapped");
-        assert_eq!(frames::counts().0, before, "every frame back");
+        assert_eq!(frames::counts().0, before, "every frame back: pages, PTs, PD, stack");
+        assert_eq!(kernel_tables, paging::kernel_directory(), "task 0 stays on the kernel PD");
+    }
+
+    #[test_case]
+    fn two_programs_run_at_once() {
+        // Each counts its starts in a static, spins past several time slices, and exits with the
+        // count: 1 in its own PD, 2 if they shared memory.
+        let first = run("ownmem").unwrap();
+        let second = run("ownmem").unwrap();
+        wait(first);
+        wait(second);
+        assert_eq!((exit_of(first), exit_of(second)), (Some(Exit::Code(1)), Some(Exit::Code(1))));
     }
 
     #[test_case]
@@ -369,11 +386,8 @@ mod tests {
     }
 
     #[test_case]
-    fn run_refuses_a_second_program_and_unknown_names() {
+    fn run_refuses_unknown_names_and_files_that_are_not_elf() {
         assert_eq!(run("nosuch"), Err(RunError::NotFound));
         assert_eq!(run_to_end("hello.txt"), Exit::LoadFailed, "not an ELF");
-        run("hello").unwrap();
-        assert_eq!(run("hello"), Err(RunError::Busy));
-        wait();
     }
 }

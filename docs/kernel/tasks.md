@@ -19,10 +19,11 @@ memory. The timer switches between them, so a busy task cannot stop the rest.
 
 | Part | What |
 |------|------|
-| `Task` | `id`, `name`, `state` (ready, running, exited), saved `esp`, `ticks` (timer ticks while it ran, for `ps`), `stack_top` (step 12: its `esp0`) |
+| `Task` | `id`, `name`, `state` (ready, running, exited), saved `esp`, `ticks` (timer ticks while it ran, for `ps`), `stack_top` (step 12: its `esp0`), `directory` (step 13: its page directory, the kernel PD for kernel tasks) |
 | Table | 64 slots of `Option<Task>` in `SCHEDULER`. A slot never moves: its index is also the task's stack slot |
 | Task 0 | `kmain` on the boot stack. `tasks::init` (after `heap::init`) makes it the running task; its idle loop is the command line |
 | `spawn(name, entry, arg)` | Starts `entry(arg)` (`extern "C" fn(usize)`; step 12 passes a user program's index). Takes a free slot, maps its stack (4 frames), builds the first frame, adds the task as ready. Errors: too many tasks, out of memory (pages mapped so far are freed again) |
+| `spawn_in(name, entry, arg, flags, directory)` | `spawn` with the first EFLAGS and a page directory (a user program's, step 13). The task owns the PD from then on; the reap frees it |
 | `yield_now()` | Switch to the next ready task; this one stays ready |
 | `exit()` | Mark this task exited and switch away; never returns. A task whose function returns exits |
 
@@ -101,8 +102,8 @@ flowchart TD
 |------|-----|
 | Round robin: the next ready slot after the current one, wrapping; the current task again if none | Simple and fair |
 | `schedule` runs with interrupts off | Nothing can run between choosing and switching |
-| Everything is changed before `switch_stacks`, nothing after | A task that runs for the first time returns into `task_entry`, not into `schedule`: code after the switch would be skipped for it. Step 12 sets the TSS's `esp0` here, so an interrupt from ring 3 lands on the new task's kernel stack (step 13 adds CR3) |
-| Reap at the start of `schedule` | Frees stacks of exited tasks other than the running one: a task never frees the stack it runs on |
+| Everything is changed before `switch_stacks`, nothing after | A task that runs for the first time returns into `task_entry`, not into `schedule`: code after the switch would be skipped for it. Step 12 sets the TSS's `esp0` here, so an interrupt from ring 3 lands on the new task's kernel stack. Step 13 loads the new task's CR3 here too (and `MAIN.cr3`), when it differs |
+| Reap at the start of `schedule` | Frees stacks (and process PDs, step 13) of exited tasks other than the running one: a task never frees the stack it runs on, nor the PD in CR3 |
 | The lock guard is dropped before `switch_stacks` | The other task must be able to take it. With interrupts off and a static table, the pointer to the old task's `esp` stays valid |
 | `preempt` does nothing before `tasks::init` | The timer runs from step 7 |
 | Idle loop | With no input and another task ready, `kmain` calls `yield_now` instead of `hlt` (`tasks::others_ready`) |
@@ -150,6 +151,7 @@ flowchart TD
 | `a_task_stack_has_a_guard_below_it` | The lowest stack page is mapped, the 16 KiB below it are not |
 | `spawn_refuses_more_than_max_tasks` | 63 spawns fill the table, the next gives `TooManyTasks` and adds nothing; every stack frame comes back after the reap. Out of frames in `spawn` is not tested (the real allocator would have to run out) |
 | `schedule_sets_esp0_and_passes_the_argument` | A task sees `esp0` = its own stack top and gets its argument (0x1234); back on task 0, `esp0` is the boot stack top |
+| `schedule_loads_the_tasks_cr3` | A task spawned in a new PD sees CR3 and `MAIN.cr3` = its PD; back on task 0 both are the kernel PD; the reap frees the PD and the stack |
 | `the_report_lists_kmain` | `ps` has a `  0  running … kmain` line (not the tick column: its width changes) |
 | [`test_tasks.py`](../toolchain/test-tasks.md) | In QEMU: `count 20` interleaves, `ps` during and after, the uptime keeps growing for 10 s |
 

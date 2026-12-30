@@ -96,7 +96,7 @@ buffer in the tests.
 | `peek ADDR` | `0xc00b8000: 0x0720073e` (the cells "> " after `clear`) | Reads 4 bytes at any address, also one that is not a multiple of 4. An unmapped address panics with the page-fault message, on purpose |
 | `ps` | ` id  state     ticks  name`, then one line per task: `  0  running      29  kmain` | `tasks::report` ([tasks.md](tasks.md)) |
 | `reboot` | `rebooting` | `power::reboot()`, below. Under `run.py` QEMU exits (`-no-reboot`) |
-| `run [NAME]` | without NAME: one line per program, `hello           9408 bytes`; with NAME: nothing, then the program's output and `hello exited (18)` or `NAME killed: …` | Starts a user program in ring 3 in its own task ([user-mode.md](user-mode.md)). `run: NAME: no such program`, `a user program is running`, `no user programs (boot with run.py)` |
+| `run [NAME]` | without NAME: one line per program, `hello           9408 bytes`; with NAME: nothing, then the program's output and `hello exited (18)` or `NAME killed: …` | Starts a user program in ring 3 in its own task ([user-mode.md](user-mode.md)). `run: NAME: no such program`, `no user programs (boot with run.py)`, `out of memory for a page directory`. Several programs can run at once (step 13) |
 | `time` | `Time (RTC, UTC): 2026-12-28 12:00:00` | The boot line's format ([rtc.md](rtc.md)); `Time: RTC not ready` if the clock does not answer |
 | `uptime` | `uptime 123 s (12345 ticks)` | [pit.md](pit.md) |
 | anything else | `unknown command: NAME (try help)` | |

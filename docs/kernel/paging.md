@@ -20,7 +20,7 @@ The 4 GiB of virtual addresses are split at 0xC0000000:
 
 | Half | Range | Who | Flag |
 |------|-------|-----|------|
-| Low (user space) | 0x00000000 – 0xBFFFFFFF, 3 GiB | One user program at a time from step 12 (its own page directory from step 13): the program from 0x00400000, its stack page at 0xBFFFF000; the rest is a #PF ([user-mode.md](user-mode.md)) | U/S = 1 |
+| Low (user space) | 0x00000000 – 0xBFFFFFFF, 3 GiB | Per process, in its own page directory (step 13): the program from 0x00400000, its stack page at 0xBFFFF000; the rest is a #PF ([user-mode.md](user-mode.md)). Empty in the kernel PD | U/S = 1 |
 | High (kernel space, the higher half) | 0xC0000000 – 0xFFFFFFFF, 1 GiB | The kernel, the same in every address space | U/S = 0: ring 0 only |
 
 So on a system call or an interrupt the kernel is already mapped, whichever program runs. Linux
@@ -100,9 +100,14 @@ Now about 0.7 million.
 |----------|------|
 | `phys_to_virt(p)`, `virt_to_phys(v)` | ± 0xC0000000: the direct map and the kernel image only |
 | `translate(v)` | Walks the current PD: `Some((physical, flags))` (P, R/W, U/S) or `None` |
-| `map(v, frame, flags)` | Maps one page outside the direct map; allocates a PT if needed. `AlreadyMapped`, `DirectMap` errors |
-| `unmap(v)` | Removes the mapping, `invlpg` drops the TLB entry; returns the frame (not freed) |
-| `reserve_tables(start, end, flags)` | Allocates the PTs for a range now, so its PDEs never change later and the free frame count does not move when pages come and go; `unmap` keeps a PT. The heap and task stacks reserve their windows this way (`flags` 0); `user::init` the two user ranges with `USER`, so their PDEs have U/S ([heap.md](heap.md), [user-mode.md](user-mode.md)) |
+| `map(v, frame, flags)` | Maps one page outside the direct map. User half: in the current PD, allocating a user PT if needed. Kernel half: only where a PT exists. Errors `AlreadyMapped`, `DirectMap`, `NoTable` (kernel half, no PT) |
+| `unmap(v)` | Removes the mapping (current PD for the user half), `invlpg` drops the TLB entry; returns the frame (not freed) |
+| `reserve_tables(start, end, flags)` | Allocates the kernel-half PTs for a range now, so its PDEs never change later and the free frame count does not move when pages come and go; `unmap` keeps a PT. The heap and task stacks reserve their windows this way ([heap.md](heap.md)); a test build also reserves one PT at 0xFF000000 for the paging tests |
+| `kernel_directory()` | The kernel PD: CR3 of task 0 and every kernel task |
+| `new_directory()` | A process PD (step 13): PDEs 768–1023 copied from the kernel PD, the rest empty |
+| `free_user_tables()` | Frees the current PD's user PTs (their pages already unmapped), clears the PDEs, reloads CR3 |
+| `free_directory(pd)` | Frees a process PD; its user PTs must be gone and it must not be in CR3 |
+| `load(pd)` | Loads CR3 (`tasks::schedule`) |
 | `user_page(v, writable)` | Whether ring 3 may access the page: PRESENT and U/S (and R/W if `writable`) in both its PDE and its PTE. The syscall pointer check uses it |
 | `direct_end()` | Physical end of the direct map (the ELF loader checks a module lies below it) |
 | `cr3()` | The current PD |
@@ -110,9 +115,12 @@ Now about 0.7 million.
 `map`, `unmap`, `reserve_tables` take the paging lock with interrupts off (`sync::without_interrupts`,
 [heap.md](heap.md#locking-interrupts-off)). The heap (step 10) is the first user of `map`.
 
-Open for step 13: a PT that `map` adds to the kernel half exists only in the kernel PD. Each
-process's PD needs it too: either create all 256 kernel PTs up front (1 MiB) or copy PDEs 768–1023
-on each change.
+**The kernel half is shared by copying PDEs** (step 13): every process PD gets PDEs 768–1023 of
+the kernel PD when it is made. That stays right only if those PDEs never change afterwards, so
+every kernel-half PT is made before the first process (the direct map in `init`, the heap and
+task-stack windows with `reserve_tables`) and `map` refuses to add one (`NoTable`). A page mapped
+into an existing kernel PT appears in every PD at once, since they share the PT. The other way,
+allocating all 256 kernel PTs up front, would cost 1 MiB.
 
 ## Page faults
 
@@ -150,6 +158,8 @@ stack: a fault while delivering a fault is a double fault, which runs on its own
 | `data_and_the_cpu_tables_are_writable` | A `.bss` static and the GDT's page (the CPU writes the TSS busy bit) |
 | `the_direct_map_covers_ram_and_vga` | 0xC00B8000 → 0xB8000; the first and last frame; nothing past the end |
 | `the_guard_page_is_not_mapped` | Not present, the stack page above it is |
-| `a_mapped_page_works_until_unmapped` | At 0xFF000000, above the heap window: `map`, write, read back through the direct map, `unmap`, then a read faults (`invlpg` worked) |
+| `a_mapped_page_works_until_unmapped` | At 0xFF000000, above the heap window (its PT reserved in a test build): `map`, write, read back through the direct map, `unmap`, then a read faults (`invlpg` worked) |
+| `map_refuses_a_new_kernel_table` | `map` at 0xFF400000 (kernel half, no PT): `NoTable` |
+| `a_process_directory_shares_the_kernel_half` | A new PD: PDEs 0–767 empty, 768–1023 equal to the kernel PD's; freeing it gives the frame back |
 | `both_tss_load_the_kernel_directory` | `MAIN.cr3` = `DOUBLE_FAULT.cr3` = CR3 |
 | [`test_paging.py`](../toolchain/test-paging.md) | In QEMU: guard page → logged #DF, `peek` → logged #PF, `map` |

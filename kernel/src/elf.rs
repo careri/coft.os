@@ -6,7 +6,7 @@
 
 use core::fmt;
 
-/// The user program window: one page table, reserved by `user::init`.
+/// The user program window: one page table in each process PD (step 13).
 pub const PROGRAM_START: u32 = 0x0040_0000;
 pub const PROGRAM_END: u32 = 0x0080_0000;
 /// Most `PT_LOAD` segments kept; the linker script makes four at most.

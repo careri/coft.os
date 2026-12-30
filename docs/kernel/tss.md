@@ -81,8 +81,10 @@ leaves. Both directions matter:
 
 `tss::init` writes the boot page directory into both; `paging::init` calls `tss::set_cr3` with the
 kernel's own. Left at 0, the return would load a page directory at address 0 and triple fault.
-Every CR3 change must update the main TSS too; step 12 keeps one page directory, so CR3 does not
-change yet (step 13: a page directory per process). The GDT stays writable (its
+Every CR3 change must update the main TSS too: since step 13 each process has its own page
+directory, and `tasks::schedule` writes the new task's PD with `tss::set_main_cr3` when it loads
+CR3. The double-fault TSS keeps the kernel PD: its handler uses only the kernel half, which every
+PD has. The GDT stays writable (its
 `CpuShared` static is in `.bss`), so the CPU can set the busy bit; a paging test checks its page.
 
 ## Checks

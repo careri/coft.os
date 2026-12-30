@@ -75,7 +75,6 @@ pub extern "C" fn kmain(magic: u32, multiboot_info: u32) -> ! {
     heap::init();
     tasks::init(); // kmain becomes task 0
     ramdisk::init(); // the files: programs and data (step 13)
-    user::init(); // the user page tables (step 12)
 
     #[cfg(test)]
     test_main(); // runs every #[test_case], then exits QEMU
