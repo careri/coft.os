@@ -9,7 +9,7 @@ is its own ELF file; `run.py` packs them, with the data files in `user/files/`, 
 
 | File | Purpose |
 |------|---------|
-| [`user/Cargo.toml`](../../user/Cargo.toml) | The crate: a library and the binaries `hello`, `badptr`, `cli`, `port`, `kmem`, `ownmem`, `readkey`, `cat`, `ls`, `parent`; no tests of its own. `run.py` reads the binary names from here |
+| [`user/Cargo.toml`](../../user/Cargo.toml) | The crate: a library and the binaries `hello`, `badptr`, `cli`, `port`, `kmem`, `ownmem`, `readkey`, `cat`, `ls`, `parent`, `spin`; no tests of its own. `run.py` reads the binary names from here |
 | [`user/build.rs`](../../user/build.rs) | Passes `linker.ld` and `--strip-debug` to the linker |
 | [`user/files/`](../../user/files) | Data files packed into the ramdisk next to the programs: `hello.txt` |
 | [`user/linker.ld`](../../user/linker.ld) | Everything from 0x00400000, each section on its own page |

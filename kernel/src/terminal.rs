@@ -76,18 +76,17 @@ pub fn push(key: Key) {
 }
 
 /// Block until at least one byte is there, then take up to `buffer.len()`. Returns the count
-/// (0 only for an empty buffer).
-pub fn read(buffer: &mut [u8]) -> usize {
+/// (0 for an empty buffer), or `None` if the task's end was requested meanwhile (Ctrl+C).
+pub fn read(buffer: &mut [u8]) -> Option<usize> {
     if buffer.is_empty() {
-        return 0;
+        return Some(0);
     }
     let mut count = 0;
     // Taken inside the check: two readers never both see one byte.
     tasks::wait_until(&READERS, || {
         count = INPUT.lock().take(buffer);
         count > 0
-    });
-    count
+    }).then_some(count)
 }
 
 /// The program that gets the keys: task `id`.

@@ -305,6 +305,17 @@ pub fn kill(frame: &InterruptFrame) -> ! {
     finish(Exit::Killed(frame.vector))
 }
 
+/// Ctrl+C asked for this program's end; called by `interrupt_handler` on the way back to ring 3,
+/// on this task's kernel stack. Never returns.
+pub fn kill_by_request() -> ! {
+    // As in `kill`: interrupts on before printing (after an IRQ they are off). No IRQ is in
+    // service: the EOI was sent before the handler.
+    // SAFETY: we are in a task's own context, as in a syscall.
+    unsafe { asm!("sti", options(nomem, nostack)) };
+    crate::println!("{} killed: Ctrl+C", name());
+    finish(Exit::Killed(0))
+}
+
 /// Free the program's pages, record how it ended, and end the task. The PD goes at the reap,
 /// once CR3 no longer points to it.
 fn finish(exit: Exit) -> ! {
@@ -487,6 +498,47 @@ mod tests {
             unsafe { asm!("sti", "hlt", "cli", options(nomem, nostack)) };
         }
         assert_eq!(process::count(), 0);
+    }
+
+    /// Wait with interrupts on until task `id` is in `state`.
+    fn wait_for_state(id: u32, state: tasks::State) {
+        while tasks::state_of(id).map(|(now, _)| now) != Some(state) {
+            // SAFETY: as in `wait`.
+            unsafe { asm!("sti", "hlt", "cli", options(nomem, nostack)) };
+        }
+    }
+
+    #[test_case]
+    fn ctrl_c_kills_a_spinning_or_blocked_program() {
+        let spin = run("spin").unwrap();
+        while tasks::state_of(spin).is_some_and(|(_, ticks)| ticks == 0) {
+            // SAFETY: as in `wait`: until it has run in ring 3.
+            unsafe { asm!("sti", "hlt", "cli", options(nomem, nostack)) };
+        }
+        assert_eq!(process::interrupt(spin), spin, "no wait chain: itself");
+        let asked = crate::pit::TICKS.load(core::sync::atomic::Ordering::Relaxed);
+        wait(spin);
+        assert_eq!(exit_of(spin), Some(Exit::Killed(0)));
+        assert!(crate::pit::TICKS.load(core::sync::atomic::Ordering::Relaxed) - asked <= 3, "within a few ticks");
+
+        crate::terminal::clear();
+        let reader = run("readkey").unwrap();
+        wait_for_state(reader, tasks::State::Blocked);
+        process::interrupt(reader);
+        wait(reader);
+        assert_eq!(exit_of(reader), Some(Exit::Killed(0)), "woken with -EINTR, then killed");
+    }
+
+    #[test_case]
+    fn ctrl_c_follows_wait() {
+        let parent = run("parent spin").unwrap();
+        wait_for_state(parent, tasks::State::Blocked); // in `wait` for spin
+        let target = process::interrupt(parent);
+        assert_ne!(target, parent, "the child it waits for");
+        wait(parent);
+        assert_eq!(exit_of(parent), Some(Exit::Code(200)), "wait gave killed, Ctrl+C (0)");
+        assert_eq!(exit_of(target), Some(Exit::Killed(0)));
+        wait_for_no_processes();
     }
 
     #[test_case]

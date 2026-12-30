@@ -308,16 +308,27 @@ static DEPTH: AtomicU32 = AtomicU32::new(0);
 pub static BREAKPOINTS: AtomicU32 = AtomicU32::new(0);
 
 /// Called by `interrupt_common` for every vector except the double fault.
+/// On the way back to ring 3, after an IRQ or a syscall: a program whose end Ctrl+C asked for
+/// dies here, in its own task, with no kernel lock held (step 13). The timer comes every 10 ms, so
+/// a program that never makes a syscall still ends within a tick.
+fn end_if_asked(frame: &Frame) {
+    if frame.from_user() && crate::tasks::kill_requested() {
+        crate::user::kill_by_request();
+    }
+}
+
 extern "C" fn interrupt_handler(frame: &mut Frame) {
     // Hardware interrupts first: they are not exceptions, and must not count as a nested one (a
     // fault inside an IRQ handler then still gets the full report).
     if (IRQ_BASE..IRQ_BASE + 16).contains(&frame.vector) {
         crate::irq::handle(frame.vector - IRQ_BASE);
+        end_if_asked(frame);
         return;
     }
     // A syscall (step 12): through a trap gate, so interrupts are on.
     if frame.vector == SYSCALL {
         crate::syscall::dispatch(frame);
+        end_if_asked(frame);
         return;
     }
     // An exception in a user program kills that program, not the kernel. Never returns. NMI is

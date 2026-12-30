@@ -49,6 +49,8 @@ struct Process {
     zombie: Option<Status>,
     file: &'static File,
     fds: [Option<Open>; MAX_FDS],
+    /// The child it is blocked in `wait` for: Ctrl+C follows this (step 13e).
+    waits_for: Option<u32>,
     /// The command line, until the child has loaded and copied it.
     line: [u8; LINE_MAX],
     line_length: usize,
@@ -132,7 +134,8 @@ pub fn spawn(line: &str, parent: Option<u32>, entry: extern "C" fn(usize)) -> Re
         fds[2] = Some(Open::Screen);
         let mut saved = [0u8; LINE_MAX];
         saved[..line.len()].copy_from_slice(line.as_bytes());
-        table[slot] = Some(Process { pid, parent, zombie: None, file, fds, line: saved, line_length: line.len() });
+        table[slot] = Some(Process { pid, parent, zombie: None, file, fds, waits_for: None, line: saved,
+                                     line_length: line.len() });
         Ok(pid)
     })
 }
@@ -191,6 +194,8 @@ pub fn exited(status: Status) {
 pub enum WaitError {
     /// Not a child of the caller, or already collected.
     NotAChild,
+    /// Ctrl+C asked for the caller's end while it waited.
+    Interrupted,
 }
 
 /// Block until the caller's child `pid` has ended; collect its status (the entry goes).
@@ -200,8 +205,9 @@ pub fn wait(pid: u32) -> Result<Status, WaitError> {
     if !is_child || pid == me {
         return Err(WaitError::NotAChild);
     }
+    set_waits_for(me, Some(pid));
     let mut status = None;
-    tasks::wait_until(&EXITS, || {
+    let done = tasks::wait_until(&EXITS, || {
         status = with(|table| {
             let entry = table.iter_mut().find(|entry| matches!(entry, Some(p) if p.pid == pid))?;
             let ended = entry.as_ref()?.zombie?;
@@ -210,7 +216,38 @@ pub fn wait(pid: u32) -> Result<Status, WaitError> {
         });
         status.is_some()
     });
+    set_waits_for(me, None);
+    if !done {
+        return Err(WaitError::Interrupted);
+    }
     Ok(status.unwrap())
+}
+
+fn set_waits_for(pid: u32, child: Option<u32>) {
+    with(|table| {
+        if let Some(process) = find(table, pid) {
+            process.waits_for = child;
+        }
+    })
+}
+
+/// Ctrl+C for the foreground process `pid`: follow the `wait` chain (while a process waits for a
+/// child, go to the child) and ask the last one to end. In step 14 the shell waits for its
+/// program, so this ends the program, not the shell. Returns the pid asked.
+pub fn interrupt(pid: u32) -> u32 {
+    let target = with(|table| {
+        let mut target = pid;
+        // At most one step per entry: a chain can never be longer than the table.
+        for _ in 0..MAX_TASKS {
+            match find(table, target).and_then(|process| process.waits_for) {
+                Some(child) if find(table, child).is_some_and(|c| c.zombie.is_none()) => target = child,
+                _ => break,
+            }
+        }
+        target
+    });
+    tasks::request_kill(target);
+    target
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

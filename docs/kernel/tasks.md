@@ -119,9 +119,10 @@ task slots in a spin lock.
 
 | Function | Does |
 |----------|------|
-| `wait_until(&queue, done)` | With interrupts off: while `done()` is false, add this task's slot to the queue and `schedule(Blocked)`. When woken it checks `done()` again |
+| `wait_until(&queue, done) -> bool` | With interrupts off: while `done()` is false, add this task's slot to the queue and `schedule(Blocked)`. When woken it checks `done()` again. `true` once done; `false` if the task's end was asked for (Ctrl+C), so the caller gives up |
 | `wake_all(&queue)` | Takes the mask (emptying the queue) and makes each Blocked task in it Ready |
 | `state_of(id)` | A task's state and ticks (tests: a blocked task's ticks do not grow) |
+| `request_kill(id)`, `kill_requested()` | Ctrl+C: set a task's flag, and make it Ready if Blocked; the flag of the running task. The task ends itself on its way back to ring 3 ([user-mode.md](user-mode.md#ctrlc)) |
 
 ```mermaid
 sequenceDiagram
@@ -167,7 +168,7 @@ sequenceDiagram
 | Never wait for a plain lock with interrupts off, unless every holder has interrupts off too | The holder cannot run again to let go |
 | The timer handler may take the scheduler lock | Every other holder has interrupts off, so the handler never finds it taken |
 | A test task does not print | Tests run with IF = 0: task 0 printing while a test task holds a console lock would wait forever |
-| RTC and PIT reads are unlocked | Index/data port pairs; safe while only task 0 uses them. Step 13 must lock them if other tasks do |
+| RTC and PIT reads are unlocked | Index/data port pairs; safe while only task 0 uses them. Still true after step 13: no syscall reads them. Lock them if other tasks ever do |
 
 ## Commands
 

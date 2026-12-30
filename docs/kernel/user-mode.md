@@ -95,7 +95,7 @@ flowchart TD
 | Never returns | An interrupt from ring 3 starts at `esp0`, the top of this kernel stack, and overwrites what `user_entry` and `task_entry` left there |
 | Arguments | `user_entry` copies the command line (kept in the process entry, [process.md](process.md)) to the top of the user stack, 16-aligned, and below it `_start`'s cdecl arguments: a return address 0, the line's address, its length. ESP + 4 is 16-aligned at `_start`, as after a `call`; the registers stay zeroed |
 | The end | `finish` frees the pages, then with interrupts off until the switch away: records the exit, tells the process table (a zombie for its parent, or gone; [process.md](process.md)), gives the terminal back. Nobody sees the end while the task is still Ready. `NAME exited (CODE)` is printed only for a program without a parent; a parent learns it from `wait` |
-| Limit | A program that never ends (`loop {}`) runs until reboot: no command stops it yet (Ctrl+C comes in step 13e). Other programs and the command line go on |
+| A program that never ends | Ctrl+C ends the foreground program (below); a program that is not in the foreground and never ends runs until reboot. Other programs and the command line go on meanwhile |
 
 ## Entering the kernel from ring 3
 
@@ -141,6 +141,23 @@ been preempted while holding the console lock, and must get to run.
 A #DB from ring 3 (the program set TF) kills it too. NMI is never a program's fault: it takes the
 ring 0 path. A double fault goes to its task gate as before and stops the machine.
 
+## Ctrl+C
+
+Step 13. Ctrl+C (the keyboard, or byte 0x03 over COM1) while a program is in the foreground ends a
+program; the byte does not reach it.
+
+| Step | What |
+|------|------|
+| Target | `process::interrupt(foreground)` follows the `wait` chain: while a process is blocked in `wait` for a child, go to the child. The last one is asked to end. So `parent spin` + Ctrl+C ends `spin`, and `parent` gets "killed" from `wait` and goes on ([process.md](process.md)) |
+| Ask | `tasks::request_kill(pid)` sets the task's `kill_requested` flag and, if it is Blocked, makes it Ready: its `wait_until` returns `false`, and `read` or `wait` returns −EINTR ([tasks.md](tasks.md#blocking-step-13)) |
+| End | In its own task, only on the way back to ring 3: `interrupt_handler`, after an IRQ or a syscall, sees `from_user()` and the flag and calls `user::kill_by_request`. It turns interrupts on (they are off after an IRQ; the EOI was already sent), prints `NAME killed: Ctrl+C` and ends the program with status killed, number 0 |
+
+| Why there | |
+|-----------|-|
+| No kernel lock is held on the way back to ring 3 | Ending a task anywhere else could leave a lock taken |
+| The process's own task frees its pages | The rule that keeps the syscall pointer check safe ([syscalls.md](syscalls.md#user-pointers)) |
+| The timer interrupt returns to ring 3 every 10 ms | A program that loops without a syscall (`spin`) still ends within a tick |
+
 ## The test programs
 
 | Program | Does | Ends |
@@ -152,7 +169,8 @@ ring 0 path. A double fault goes to its task gate as before and stops the machin
 | `kmem` | Reads a byte at 0xC0100000 | `killed: … #PF page fault (14), error code 0x5, address 0xc0100000 (read, protection, user)` |
 | `readkey` | `read(0, buf, 1)`, exits with the byte | Blocks until a key; `readkey exited (120)` after `x` |
 | `cat NAME` | Opens NAME, reads it in 64-byte pieces, writes it to fd 1 | `cat exited (0)`; 1 with a message if NAME cannot be opened |
-| `ls` | `listdir` until 0, one name per line | `ls exited (11)`: the file count |
+| `ls` | `listdir` until 0, one name per line | `ls exited (12)`: the file count |
+| `spin` | `loop {}` without a syscall | Only Ctrl+C ends it: `spin killed: Ctrl+C` |
 | `parent [NAME …]` | `exec(NAME, default hello)`, `wait`; first checks `wait(0)` gives −ECHILD. `parent nowait NAME` exits at once | `parent exited (118)`: 100 + hello's 18; 200 + the exception if the child was killed |
 | `ownmem` | Counts its starts in a static, spins about 0.3 s, exits with the count | `ownmem exited (1)`; two at once: both 1 (each in its own PD) |
 

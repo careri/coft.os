@@ -12,7 +12,9 @@ kmain's idle loop decodes every key, from the PS/2 keyboard and from COM1
 flowchart TD
     key["decoded Key"] --> fg{"a foreground program?"}
     fg -->|no| cl["CommandLine::key"]
-    fg -->|yes| push["terminal::push: byte into the ring,<br/>wake_all(readers)"]
+    fg -->|yes| ctrlc{"Ctrl+C?"}
+    ctrlc -->|yes| kill["process::interrupt: the end of the program<br/>(or the child it waits for) is asked"]
+    ctrlc -->|no| push["terminal::push: byte into the ring,<br/>wake_all(readers)"]
     push --> reader["a task blocked in read: Ready"]
 ```
 
@@ -32,7 +34,8 @@ flowchart TD
 | Backspace | 0x08 |
 | Tab | `\t` |
 | Escape | 0x1B |
-| Ctrl+letter | 1–26 (Ctrl+C is 3) |
+| Ctrl+letter | 1–26, except Ctrl+C |
+| Ctrl+C | No byte: it ends the foreground program, or the child it waits for ([user-mode.md](user-mode.md#ctrlc)) |
 | Arrows | Nothing |
 
 The ring holds 64 bytes; a key that finds it full is dropped. Nothing is echoed: a program prints
@@ -44,7 +47,9 @@ what it wants (step 14's shell does its own line editing).
 `tasks::wait_until(&READERS, …)` ([tasks.md](tasks.md#blocking-step-13)) with a check that takes
 up to `buffer.len()` bytes from the ring and is true once it took at least one. Taking inside the
 check, with interrupts off, means two readers never both get one byte, and a key that comes between
-the check and the block still wakes the reader. The `read` syscall checks the user buffer
+the check and the block still wakes the reader. If Ctrl+C asks for the reader's end meanwhile,
+`read` returns `None` (the syscall: −EINTR), and the program ends on its way back to ring 3. The
+`read` syscall checks the user buffer
 (writable) before it blocks, reads into a 256-byte kernel buffer, then copies out
 ([syscalls.md](syscalls.md)).
 

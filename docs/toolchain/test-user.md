@@ -23,10 +23,12 @@ One boot with COM1 on a socket (run.py builds the programs and packs them into t
 | 7 | `run ownmem`, `uptime` | `ownmem exited (1)`: its own address space |
 | 8 | `run readkey`, then `x` | Nothing until the key (it blocks in `read`), then `readkey exited (120)` and the prompt |
 | 9 | `run cat hello.txt`, `uptime` | The file's text, `cat exited (0)` |
-| 10 | `run ls`, `uptime` | Every ramdisk name, `ls exited (11)` |
+| 10 | `run ls`, `uptime` | Every ramdisk name, `ls exited (12)` |
 | 11 | `run parent`, `uptime` | `hello from ring 3` (the child), `parent exited (118)`; no `hello exited` line (it has a parent) |
-| 12 | `run hello.txt`, `uptime` | `run: hello.txt: bad ELF: no ELF magic` (a text file) |
-| 13 | `ps` | Only kmain |
+| 12 | `run spin`, then Ctrl+C (0x03) | `spin killed: Ctrl+C` |
+| 13 | `run parent spin`, then Ctrl+C | `spin killed: Ctrl+C`, `parent exited (200)`: the child it waits for ends, not the parent |
+| 14 | `run hello.txt`, `uptime` | `run: hello.txt: bad ELF: no ELF magic` (a text file) |
+| 15 | `ps` | Only kmain |
 
 A program started by `run` is in the foreground: the next prompt comes once it has ended. Its lines
 are found by pattern anywhere in the COM1 text, not by position.
@@ -35,7 +37,7 @@ are found by pattern anywhere in the COM1 text, not by position.
 
 | Check | Passes when |
 |-------|-------------|
-| `run` lists | hello, badptr, cli, port, kmem, ownmem, readkey, cat, ls, parent, hello.txt, in that order |
+| `run` lists | hello, badptr, cli, port, kmem, ownmem, readkey, cat, ls, parent, spin, hello.txt, in that order |
 | hello printed its line | `hello from ring 3` on a line of its own (perhaps after the prompt) |
 | badptr printed nothing | Its exit line came, its text did not |
 | Each program ended | Its last line (table above) came, and `uptime` answered after it: the kernel goes on |

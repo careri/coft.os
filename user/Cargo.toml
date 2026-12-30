@@ -59,3 +59,8 @@ bench = false
 name = "parent"
 test = false
 bench = false
+
+[[bin]]
+name = "spin"
+test = false
+bench = false

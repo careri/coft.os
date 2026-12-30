@@ -25,7 +25,7 @@
 //! - The timer handler takes the scheduler lock. That is allowed because every other holder has
 //!   interrupts off, so the handler can never find it taken.
 //! - RTC and PIT reads (`time`, index/data port pairs) are unlocked: safe while only task 0 uses
-//!   them; step 13 must lock them if other tasks do.
+//!   them (still true in step 13: no syscall reads them); lock them if other tasks ever do.
 //!
 //! **Blocking** (step 13). A task waits in a [`WaitQueue`] with [`wait_until`]: Blocked, it is
 //! never chosen until [`wake_all`] makes it Ready. Task 0 never blocks, so there is always a task
@@ -87,6 +87,8 @@ struct Task {
     /// Its page directory (physical): the kernel PD, or its process's own (step 13), freed at
     /// the reap.
     directory: u32,
+    /// Ctrl+C asked for its end (step 13): acted on in its own task, on the way back to ring 3.
+    kill_requested: bool,
 }
 
 struct Scheduler {
@@ -160,7 +162,8 @@ pub fn init() {
     paging::reserve_tables(STACK_WINDOW, STACK_WINDOW + MAX_TASKS as u32 * SLOT, 0);
     let mut tasks = [const { None }; MAX_TASKS];
     tasks[0] = Some(Task { id: 0, name: "kmain", state: State::Running, esp: 0, ticks: 0,
-                           stack_top: crate::boot::stack_top(), directory: paging::kernel_directory() });
+                           stack_top: crate::boot::stack_top(), directory: paging::kernel_directory(),
+                           kill_requested: false });
     let mut slot = SCHEDULER.lock();
     assert!(slot.is_none(), "tasks::init called twice");
     *slot = Some(Scheduler { tasks, current: 0, next_id: 1, slice: SLICE });
@@ -225,7 +228,8 @@ pub fn spawn_in(name: &'static str, entry: extern "C" fn(usize), arg: usize, fla
         unsafe { core::ptr::write(esp as usize as *mut [u32; 6], frame) };
         let id = scheduler.next_id;
         scheduler.next_id += 1;
-        scheduler.tasks[index] = Some(Task { id, name, state: State::Ready, esp, ticks: 0, stack_top: stack_top(index), directory });
+        scheduler.tasks[index] = Some(Task { id, name, state: State::Ready, esp, ticks: 0, stack_top: stack_top(index),
+                                             directory, kill_requested: false });
         Ok(id)
     })
 }
@@ -360,16 +364,47 @@ impl WaitQueue {
     }
 }
 
-/// Block until `done()` is true. `done` runs with interrupts off, so a wake cannot slip in between
-/// the check and the block (no lost wakeup); it may take what it waited for (a byte) in the same
-/// step. Task code only, never task 0, never with a lock held.
-pub fn wait_until(queue: &WaitQueue, mut done: impl FnMut() -> bool) {
+/// Block until `done()` is true; returns `true`. Returns `false` instead if the task's end was
+/// requested ([`request_kill`]): the caller then gives up (`-EINTR`). `done` runs with interrupts
+/// off, so a wake cannot slip in between the check and the block (no lost wakeup); it may take
+/// what it waited for (a byte) in the same step. Task code only, never task 0, never with a lock
+/// held.
+pub fn wait_until(queue: &WaitQueue, mut done: impl FnMut() -> bool) -> bool {
     without_interrupts(|| {
-        while !done() {
+        loop {
+            if done() {
+                return true;
+            }
+            if kill_requested() {
+                return false;
+            }
             let current = SCHEDULER.lock().as_ref().expect("tasks::init not called").current;
             *queue.0.lock() |= 1 << current;
             schedule(State::Blocked);
         }
+    })
+}
+
+/// Ask task `id` to end (Ctrl+C, step 13): set its flag and, if it is Blocked, make it Ready so
+/// its `wait_until` returns. Nothing if there is no such task.
+pub fn request_kill(id: u32) {
+    without_interrupts(|| {
+        let mut guard = SCHEDULER.lock();
+        let scheduler = guard.as_mut().expect("tasks::init not called");
+        if let Some(task) = scheduler.tasks.iter_mut().flatten().find(|task| task.id == id) {
+            task.kill_requested = true;
+            if task.state == State::Blocked {
+                task.state = State::Ready;
+            }
+        }
+    })
+}
+
+/// Whether the running task's end was requested.
+pub fn kill_requested() -> bool {
+    without_interrupts(|| {
+        let guard = SCHEDULER.lock();
+        guard.as_ref().is_some_and(|scheduler| scheduler.tasks[scheduler.current].as_ref().unwrap().kill_requested)
     })
 }
 
@@ -657,7 +692,7 @@ mod tests {
     static OPEN: AtomicBool = AtomicBool::new(false);
     static PASSED: AtomicU32 = AtomicU32::new(0);
     extern "C" fn wait_for_open(_: usize) {
-        wait_until(&QUEUE, || OPEN.load(Ordering::Relaxed));
+        assert!(wait_until(&QUEUE, || OPEN.load(Ordering::Relaxed)));
         PASSED.fetch_add(1, Ordering::Relaxed);
     }
 

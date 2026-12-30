@@ -292,7 +292,7 @@ mod tests {
     #[test_case]
     fn the_ramdisk_holds_the_programs() {
         let names: Vec<&str> = files().iter().map(|f| f.name()).collect();
-        assert_eq!(names, ["hello", "badptr", "cli", "port", "kmem", "ownmem", "readkey", "cat", "ls", "parent", "hello.txt"]);
+        assert_eq!(names, ["hello", "badptr", "cli", "port", "kmem", "ownmem", "readkey", "cat", "ls", "parent", "spin", "hello.txt"]);
         let text = find("hello.txt").unwrap().bytes();
         assert!(text.starts_with(b"Hello from the ramdisk."));
         assert_eq!(&find("hello").unwrap().bytes()[..4], b"\x7fELF");

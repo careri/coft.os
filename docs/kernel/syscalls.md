@@ -23,17 +23,18 @@ be preempted or block ([user-mode.md](user-mode.md#entering-the-kernel-from-ring
 |---|------|---------------|--------|
 | 0 | `exit` | status | Does not return ([user-mode.md](user-mode.md#running-a-program)). From ring 0: −ENOSYS |
 | 1 | `write` | fd, buffer, length | Bytes written to fd 1 or 2 (screen and COM1). −EBADF (another fd), −EFAULT, −EINVAL (length > 4096) |
-| 2 | `read` | fd, buffer, length | Up to `length` bytes, at most 256 a call. fd 0: blocks until a key is there ([terminal.md](terminal.md)). A file: from its offset, 0 at its end. −EBADF, −EFAULT, −EINVAL (length > 4096) |
+| 2 | `read` | fd, buffer, length | Up to `length` bytes, at most 256 a call. fd 0: blocks until a key is there ([terminal.md](terminal.md)). A file: from its offset, 0 at its end. −EBADF, −EFAULT, −EINVAL (length > 4096), −EINTR (Ctrl+C while it waited) |
 | 3 | `open` | path, length | fd ≥ 3 for the ramdisk file named. −ENOENT, −EMFILE (8 fds in use), −ENAMETOOLONG (> 31 bytes), −EFAULT, −EINVAL (not UTF-8) |
 | 4 | `close` | fd | 0. −EBADF |
 | 5 | `listdir` | index, buffer, length | The length of ramdisk file `index`'s name, copied to the buffer; 0 past the last file. −EINVAL (buffer too small), −EFAULT |
 | 6 | `exec` | command line, length | The pid of a new child running the line's program, with the rest as its arguments ([process.md](process.md#start-spawn)). −ENOENT, −ENOEXEC (not a valid ELF), −EAGAIN (no task slot, or the process table full), −ENOMEM, −EINVAL (empty, over 128 bytes, or not UTF-8), −EFAULT |
-| 7 | `wait` | pid, pointer to a status word | Blocks until child `pid` ends: 0 if it exited (the word: its code), 1 if it was killed (the word: the exception number). −ECHILD (not its child, or already collected), −EFAULT |
+| 7 | `wait` | pid, pointer to a status word | Blocks until child `pid` ends: 0 if it exited (the word: its code), 1 if it was killed (the word: the exception number, 0 for Ctrl+C). −ECHILD (not its child, or already collected), −EFAULT, −EINTR (Ctrl+C asked for the caller's own end) |
 | other | | | −ENOSYS (38) |
 
 | errno | Number |
 |-------|--------|
 | `ENOENT` | 2 |
+| `EINTR` | 4 |
 | `ENOEXEC` | 8 |
 | `EBADF` | 9 |
 | `ECHILD` | 10 |

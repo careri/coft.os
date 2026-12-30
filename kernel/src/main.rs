@@ -154,8 +154,12 @@ fn idle() -> ! {
         for key in keys.into_iter().flatten() {
             // Asked again per key: `run` in the command line may just have made a program the
             // foreground one.
-            if terminal::foreground().is_some() {
-                terminal::push(key);
+            if let Some(pid) = terminal::foreground() {
+                if key == input::Key::Control(b'c') {
+                    process::interrupt(pid); // the program, or the child it waits for, ends
+                } else {
+                    terminal::push(key);
+                }
             } else {
                 command_line.key(key);
             }

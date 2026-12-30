@@ -22,6 +22,7 @@ pub const EXEC: u32 = 6;
 pub const WAIT: u32 = 7;
 
 pub const ENOENT: i32 = 2;
+pub const EINTR: i32 = 4;
 pub const ENOEXEC: i32 = 8;
 pub const EBADF: i32 = 9;
 pub const ECHILD: i32 = 10;
@@ -126,7 +127,7 @@ fn read(fd: u32, buffer: u32, length: u32) -> i32 {
     match open {
         Open::Keyboard => {
             let mut chunk = [0u8; CHUNK];
-            let count = crate::terminal::read(&mut chunk[..size]);
+            let Some(count) = crate::terminal::read(&mut chunk[..size]) else { return -EINTR };
             copy_out(buffer, &chunk[..count]);
             count as i32
         }
@@ -204,6 +205,7 @@ fn wait(pid: u32, status: u32) -> i32 {
         Ok(Status::Exited(code)) => (0, code as u32),
         Ok(Status::Killed(vector)) => (1, vector),
         Err(WaitError::NotAChild) => return -ECHILD,
+        Err(WaitError::Interrupted) => return -EINTR,
     };
     copy_out(status, &word.to_le_bytes());
     result

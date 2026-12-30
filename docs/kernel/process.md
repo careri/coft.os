@@ -25,6 +25,7 @@ One entry per process, at most 64 (`MAX_TASKS`), in a spin lock taken with inter
 | `zombie` | Its status once it has ended, while its parent may still collect it |
 | `file` | The program's ramdisk file |
 | `fds` | The fd table: 8 entries (below) |
+| `waits_for` | The child it is blocked in `wait` for: Ctrl+C follows it ([user-mode.md](user-mode.md#ctrlc)) |
 | `line` | The command line, up to 128 bytes, kept until the child has copied it to its stack |
 
 ## File descriptors
@@ -88,12 +89,13 @@ without a parent; a parent learns the status from `wait`.
 `process::wait(pid)` returns `-ECHILD` (`NotAChild`) unless `pid` is a child of the caller. Then it
 blocks in `tasks::wait_until` ([tasks.md](tasks.md#blocking-step-13)) on one queue for all exits;
 woken by any exit, it checks its own child. Once the child is a zombie it takes the status and
-removes the entry, so a second `wait` on the same pid is `-ECHILD`.
+removes the entry, so a second `wait` on the same pid is `-ECHILD`. While it waits, its `waits_for`
+names the child. If Ctrl+C asks for the waiter's own end, `wait` returns `Interrupted` (−EINTR).
 
 | Status | Meaning |
 |--------|---------|
 | `Exited(code)` | `exit(code)`, or `main` returned it. A child that could not load (out of memory) exits with −12 (`-ENOMEM`) |
-| `Killed(exception)` | Killed by a CPU exception (13 for #GP, 14 for #PF) |
+| `Killed(exception)` | Killed by a CPU exception (13 for #GP, 14 for #PF), or 0 for Ctrl+C |
 
 ```mermaid
 sequenceDiagram
@@ -125,4 +127,6 @@ sequenceDiagram
 | `files_open_read_close` (`user.rs`) | `cat hello.txt` exits 0 (the argument reaches `main`); `cat nosuch` exits 1 |
 | `listdir_lists_the_ramdisk` (`user.rs`) | `ls` exits with the file count |
 | `exec_and_wait` (`user.rs`) | `parent` exits 118, `parent kmem` 214 (killed by #PF), `parent nosuch` −2; the table is empty after and every frame is back |
+| `ctrl_c_kills_a_spinning_or_blocked_program` (`user.rs`) | `spin` ends within a few ticks of `interrupt`, status killed 0; a blocked `readkey` too |
+| `ctrl_c_follows_wait` (`user.rs`) | `parent spin`: `interrupt(parent)` asks spin; parent exits 200 |
 | `a_parent_exit_frees_its_zombies` (`user.rs`) | `parent nowait hello`: the parent ends first; the table is empty once hello has ended too |

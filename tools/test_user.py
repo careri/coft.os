@@ -15,9 +15,12 @@ over COM1:
   * `run readkey`, then `x`: the program has the keys (foreground) and blocks in `read` until the
     key comes; `readkey exited (120)`, then the prompt again
   * `run cat hello.txt`: the file's lines (open, read, write; the argument names the file)
-  * `run ls`: the ramdisk's names, `ls exited (11)` (the file count)
+  * `run ls`: the ramdisk's names, `ls exited (12)` (the file count)
   * `run parent`: `exec` starts hello as its child, `wait` collects 18: `parent exited (118)`;
     hello's own end is not printed (it has a parent)
+  * `run spin`, then Ctrl+C (byte 0x03): `spin killed: Ctrl+C`
+  * `run parent spin`, then Ctrl+C: it follows parent's `wait` to spin, which is killed;
+    `parent exited (200)`
   * `run hello.txt`: a text file, refused as a bad ELF
   * after each, `uptime` (the kernel goes on); at the end `ps` (only kmain)
 
@@ -35,11 +38,11 @@ from qemu_session import QemuSession, kernel_path, main_wrapper
 from test_command_line import answer, boot, check, typed
 from test_tasks import ps_names, uptime
 
-PROGRAMS = ["hello", "badptr", "cli", "port", "kmem", "ownmem", "readkey", "cat", "ls", "parent"]
+PROGRAMS = ["hello", "badptr", "cli", "port", "kmem", "ownmem", "readkey", "cat", "ls", "parent", "spin"]
 FILES = ["hello.txt"]
 # The command lines typed after `run`, in order.
 RUNS = ["hello", "badptr", "cli", "port", "kmem", "ownmem", "readkey", "cat hello.txt", "ls", "parent",
-        "hello.txt"]
+        "spin", "parent spin", "hello.txt"]
 # What ends each run, after the optional prompt the line may follow.
 ENDS = {
     "hello": r"hello exited \(18\)",
@@ -51,12 +54,14 @@ ENDS = {
     "ownmem": r"ownmem exited \(1\)",
     "readkey": r"readkey exited \(120\)",
     "cat hello.txt": r"cat exited \(0\)",
-    "ls": r"ls exited \(11\)",
+    "ls": r"ls exited \(12\)",
     "parent": r"parent exited \(118\)",
+    "spin": r"spin killed: Ctrl\+C",
+    "parent spin": r"parent exited \(200\)",
     "hello.txt": r"run: hello\.txt: bad ELF: no ELF magic",
 }
 # Typed while the program runs (it has the keys).
-TYPED_AFTER = {"readkey": "x"}
+TYPED_AFTER = {"readkey": "x", "spin": "\x03", "parent spin": "\x03"}
 LISTED = re.compile(r"^([\w.]+)\s+\d+ bytes$", re.MULTILINE)
 
 
@@ -85,13 +90,14 @@ def test() -> int:
         after = ps_names(session)
         serial = session.serial_output()
 
-    checks = {"run: lists the ten programs and hello.txt": listed == PROGRAMS + FILES,
+    checks = {"run: lists the eleven programs and hello.txt": listed == PROGRAMS + FILES,
               "hello: printed its line": re.search(r"^(?:> )?hello from ring 3$", results["hello"][0], re.MULTILINE) is not None,
               "badptr: printed nothing": "badptr exited (-14)" in results["badptr"][0]
                                          and "from ring 3" not in results["badptr"][0]}
     checks["cat: printed hello.txt"] = "Hello from the ramdisk." in results["cat hello.txt"][0]
     checks["ls: listed every file"] = all(re.search(rf"^(?:> )?{re.escape(name)}$", results["ls"][0], re.MULTILINE)
                                           for name in PROGRAMS + FILES)
+    checks["parent spin: Ctrl+C killed the child, not the parent"] = "spin killed: Ctrl+C" in results["parent spin"][0]
     checks["parent: its child printed, its child's end not reported"] = (
         "hello from ring 3" in results["parent"][0] and "hello exited" not in results["parent"][0])
     for name in RUNS:

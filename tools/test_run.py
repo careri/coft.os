@@ -115,7 +115,7 @@ class TestMode(unittest.TestCase):
             run.qemu_args("k", gdb=False, trace=False, headless=True, modules=["/a,b/hello"])
 
     def test_user_program_names_come_from_the_manifest(self):
-        self.assertEqual(run.user_program_names(), ["hello", "badptr", "cli", "port", "kmem", "ownmem", "readkey", "cat", "ls", "parent"])
+        self.assertEqual(run.user_program_names(), ["hello", "badptr", "cli", "port", "kmem", "ownmem", "readkey", "cat", "ls", "parent", "spin"])
 
     def test_ramdisk_holds_programs_then_files(self):
         with tempfile.TemporaryDirectory() as folder:

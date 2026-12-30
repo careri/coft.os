@@ -114,6 +114,7 @@ frame has the same layout.
 |------|--------------|
 | IRQ (vectors 32–47) | `irq::handle`, then return. Checked first, before the nesting count: an IRQ is not an error |
 | Syscall (0x80) | `syscall::dispatch`, then return ([syscalls.md](syscalls.md)) |
+| Back to ring 3 after either (step 13) | `end_if_asked`: if the frame is from ring 3 and Ctrl+C asked for the task's end, `user::kill_by_request` instead of returning ([user-mode.md](user-mode.md#ctrlc)) |
 | Any exception from ring 3 but NMI | `user::kill`: the program ends, the kernel goes on ([user-mode.md](user-mode.md#killing-a-faulting-program)). Does not touch the nesting count |
 | #BP | `BREAKPOINTS` + 1, `breakpoint at EIP` on COM1 (EIP − 1: the CPU already moved past the 1-byte `int3`), return. The line is written only if COM1's lock is free (`try_lock`): the breakpoint may hit code that holds it |
 | Any other | `panic!` with the name, error code and registers (and CR2 for #PF). Returning would run the faulting instruction again |
