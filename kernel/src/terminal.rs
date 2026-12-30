@@ -67,12 +67,18 @@ pub fn byte_of(key: Key) -> Option<u8> {
     }
 }
 
-/// A key for the programs: into the ring (dropped when full), then wake the readers.
+/// A key for the programs: its byte into the ring ([`push_byte`]).
 pub fn push(key: Key) {
     if let Some(byte) = byte_of(key) {
-        without_interrupts(|| INPUT.lock().push(byte));
-        tasks::wake_all(&READERS);
+        push_byte(byte);
     }
+}
+
+/// A byte for the programs: into the ring (dropped when full), then wake the readers. Also used by
+/// Ctrl+C for a process in `Mode::Byte` (0x03, `process::interrupt`).
+pub fn push_byte(byte: u8) {
+    without_interrupts(|| INPUT.lock().push(byte));
+    tasks::wake_all(&READERS);
 }
 
 /// Block until at least one byte is there, then take up to `buffer.len()`. Returns the count
@@ -108,6 +114,12 @@ pub fn ended(id: u32) {
     if FOREGROUND.compare_exchange(id, 0, Ordering::AcqRel, Ordering::Acquire).is_ok() {
         clear();
     }
+}
+
+/// How many bytes wait in the ring, for the tests.
+#[cfg(test)]
+pub fn pending() -> usize {
+    without_interrupts(|| INPUT.lock().length)
 }
 
 /// Drop every byte in the ring.

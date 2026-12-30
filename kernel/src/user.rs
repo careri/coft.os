@@ -596,6 +596,75 @@ mod tests {
         wait_for_no_processes();
     }
 
+    /// Type `text` for the programs, as keys would.
+    fn type_text(text: &[u8]) {
+        for &byte in text {
+            crate::terminal::push_byte(byte);
+        }
+    }
+
+    /// Wait with interrupts on until `sh` has read every typed byte and blocks in `read` again.
+    fn wait_for_prompt(sh: u32) {
+        while crate::terminal::pending() > 0 || tasks::state_of(sh).map(|(state, _)| state) != Some(tasks::State::Blocked) {
+            // SAFETY: as in `wait`.
+            unsafe { asm!("sti", "hlt", "cli", options(nomem, nostack)) };
+        }
+    }
+
+    #[test_case]
+    fn interrupt_mode_byte_delivers_ctrl_c() {
+        crate::terminal::clear();
+        let sh = run("sh").unwrap();
+        wait_for_state(sh, tasks::State::Blocked); // at its prompt, in mode Byte
+        assert_eq!(process::interrupt(sh), sh, "no wait chain: itself");
+        wait_for_prompt(sh); // read the 0x03, printed ^C and a new prompt
+        assert!(tasks::alive(sh), "not killed");
+
+        type_text(b"spin\n");
+        let spin = loop {
+            if let Some(child) = process::waits_for(sh) {
+                break child;
+            }
+            // SAFETY: as in `wait`.
+            unsafe { asm!("sti", "hlt", "cli", options(nomem, nostack)) };
+        };
+        while !process::in_user(spin) {
+            // SAFETY: as in `wait`.
+            unsafe { asm!("sti", "hlt", "cli", options(nomem, nostack)) };
+        }
+        assert_eq!(process::interrupt(sh), spin, "the program the shell waits for");
+        wait(spin);
+        assert_eq!(exit_of(spin), Some(Exit::Killed(0)));
+
+        wait_for_prompt(sh);
+        type_text(b"exit 5\n");
+        wait(sh);
+        assert_eq!(exit_of(sh), Some(Exit::Code(5)));
+        wait_for_no_processes();
+    }
+
+    #[test_case]
+    fn interrupt_mode_byte_with_a_child_ends_the_child() {
+        // The shell between `exec` and `wait`: Ctrl+C is for the child, and no byte is left.
+        crate::terminal::clear();
+        let sh = run("sh").unwrap();
+        wait_for_state(sh, tasks::State::Blocked);
+        let child = process::spawn("spin", Some(sh), user_entry).unwrap();
+        while !process::in_user(child) {
+            // SAFETY: as in `wait`.
+            unsafe { asm!("sti", "hlt", "cli", options(nomem, nostack)) };
+        }
+        assert_eq!(process::interrupt(sh), sh, "not in wait: itself");
+        wait(child);
+        assert_eq!(exit_of(child), Some(Exit::Killed(0)));
+        assert_eq!(crate::terminal::pending(), 0, "no 0x03 for the shell");
+        assert!(tasks::alive(sh), "the shell goes on");
+        type_text(b"exit\n");
+        wait(sh);
+        assert_eq!(exit_of(sh), Some(Exit::Code(0)));
+        wait_for_no_processes();
+    }
+
     #[test_case]
     fn run_refuses_unknown_names_and_files_that_are_not_elf() {
         assert_eq!(run("nosuch"), Err(RunError::Spawn(SpawnError::NotFound)));

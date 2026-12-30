@@ -21,10 +21,12 @@ pub const CLOSE: u32 = 4;
 pub const LISTDIR: u32 = 5;
 pub const EXEC: u32 = 6;
 pub const WAIT: u32 = 7;
+pub const INTERRUPT_MODE: u32 = 8;
 
 /// Error numbers, returned negated.
 pub const ENOENT: i32 = 2;
 pub const EINTR: i32 = 4;
+pub const EIO: i32 = 5;
 pub const ENOEXEC: i32 = 8;
 pub const EBADF: i32 = 9;
 pub const ECHILD: i32 = 10;
@@ -132,6 +134,17 @@ pub fn wait(pid: u32) -> Result<Status, i32> {
         1 => Ok(Status::Killed(word)),
         error => Err(error),
     }
+}
+
+/// [`interrupt_mode`]: Ctrl+C ends the program (the default).
+pub const MODE_KILL: u32 = 0;
+/// [`interrupt_mode`]: Ctrl+C reaches the program as the byte 0x03 on fd 0 instead.
+pub const MODE_BYTE: u32 = 1;
+
+/// What Ctrl+C does to this program: [`MODE_KILL`] or [`MODE_BYTE`]. Returns 0, or `-EINVAL`.
+pub fn interrupt_mode(mode: u32) -> i32 {
+    // SAFETY: no pointer.
+    unsafe { syscall(INTERRUPT_MODE, mode, 0, 0) }
 }
 
 /// Write `number` in decimal to fd 1.

@@ -20,6 +20,7 @@ pub const CLOSE: u32 = 4;
 pub const LISTDIR: u32 = 5;
 pub const EXEC: u32 = 6;
 pub const WAIT: u32 = 7;
+pub const INTERRUPT_MODE: u32 = 8;
 
 pub const ENOENT: i32 = 2;
 pub const EINTR: i32 = 4;
@@ -52,6 +53,7 @@ pub fn dispatch(frame: &mut Frame) {
         LISTDIR => listdir(a, b, c),
         EXEC => exec(a, b),
         WAIT => wait(a, b),
+        INTERRUPT_MODE => interrupt_mode(a),
         _ => -ENOSYS,
     };
     frame.eax = result as u32;
@@ -214,6 +216,17 @@ fn wait(pid: u32, status: u32) -> i32 {
     result
 }
 
+/// What Ctrl+C does to the caller: 0 ends it (the default), 1 gives it the byte 0x03 on fd 0.
+fn interrupt_mode(mode: u32) -> i32 {
+    let mode = match mode {
+        0 => process::Mode::Kill,
+        1 => process::Mode::Byte,
+        _ => return -EINVAL,
+    };
+    process::set_mode(mode);
+    0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -263,5 +276,12 @@ mod tests {
         assert_eq!(call(EXEC, 0xC010_0000, 5, 0), -EFAULT);
         assert_eq!(call(EXEC, 0, LINE_MAX as u32 + 1, 0), -EINVAL);
         assert_eq!(call(WAIT, 1, 0xC010_0000, 0), -EFAULT);
+    }
+
+    #[test_case]
+    fn interrupt_mode_checks_its_argument() {
+        assert_eq!(call(INTERRUPT_MODE, 2, 0, 0), -EINVAL);
+        assert_eq!(call(INTERRUPT_MODE, u32::MAX, 0, 0), -EINVAL);
+        assert_eq!(call(INTERRUPT_MODE, 0, 0, 0), 0, "task 0 is not a process: nothing to set");
     }
 }

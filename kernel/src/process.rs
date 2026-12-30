@@ -44,6 +44,15 @@ pub enum Status {
     Killed(u32),
 }
 
+/// What Ctrl+C does to a process (step 14, syscall 8 `interrupt_mode`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    /// It ends, and every running process it started (the default).
+    Kill,
+    /// It goes on, and gets the byte 0x03 on fd 0 instead: a shell at its prompt.
+    Byte,
+}
+
 struct Process {
     pid: u32,
     parent: Option<u32>,
@@ -59,6 +68,8 @@ struct Process {
     /// Set by [`loaded`] right before the program enters ring 3: from then on Ctrl+C acts within
     /// a tick (during the load, in ring 0, a kill waits).
     in_user: bool,
+    /// What Ctrl+C does when this process is the target ([`interrupt`]).
+    on_interrupt: Mode,
 }
 
 static TABLE: SpinLock<[Option<Process>; MAX_TASKS]> = SpinLock::new([const { None }; MAX_TASKS]);
@@ -162,7 +173,7 @@ pub fn spawn(line: &str, parent: Option<u32>, entry: extern "C" fn(usize)) -> Re
         let mut saved = [0u8; LINE_MAX];
         saved[..line.len()].copy_from_slice(line.as_bytes());
         table[slot] = Some(Process { pid, parent, zombie: None, file, fds, waits_for: None, line: saved,
-                                     line_length: line.len(), in_user: false });
+                                     line_length: line.len(), in_user: false, on_interrupt: Mode::Kill });
         Ok(pid)
     })
 }
@@ -192,6 +203,23 @@ pub fn loaded() {
 #[cfg_attr(not(test), allow(dead_code))]
 pub fn in_user(pid: u32) -> bool {
     with(|table| find(table, pid).is_some_and(|process| process.in_user))
+}
+
+/// Set what Ctrl+C does to the running process. A task that is not a process (task 0 in the
+/// tests) has nothing to set: ignored.
+pub fn set_mode(mode: Mode) {
+    let pid = tasks::current_id();
+    with(|table| {
+        if let Some(process) = find(table, pid) {
+            process.on_interrupt = mode;
+        }
+    })
+}
+
+/// The child process `pid` is blocked in `wait` for, for the tests.
+#[cfg(test)]
+pub fn waits_for(pid: u32) -> Option<u32> {
+    with(|table| find(table, pid).and_then(|process| process.waits_for))
 }
 
 /// Whether the running process was started by another one (its end is then reported by `wait`,
@@ -277,10 +305,13 @@ fn set_waits_for(pid: u32, child: Option<u32>) {
 /// Ctrl+C for the foreground process `pid`: follow the `wait` chain (while a process waits for a
 /// child, go to the child) and ask the last one to end, and with it every running process it
 /// started (children, their children, …): otherwise a child it did not wait for would run on as an
-/// orphan that nothing can stop. In step 14 the shell waits for its program, so this ends the
-/// program and what it started, not the shell. Returns the pid asked first.
+/// orphan that nothing can stop. A target in [`Mode::Byte`] is not ended itself: with no running
+/// child it gets the byte 0x03 on fd 0 (a shell at its prompt); with one it is between `exec` and
+/// `wait`, so its descendants are ended and no byte is pushed. The mode counts only for the target:
+/// a mode Byte descendant is ended like the rest. In step 14 the shell waits for its program, so
+/// this ends the program and what it started. Returns the target.
 pub fn interrupt(pid: u32) -> u32 {
-    let (asked, count) = with(|table| {
+    let (asked, count, mode) = with(|table| {
         let mut target = pid;
         // At most one step per entry: a chain can never be longer than the table.
         for _ in 0..MAX_TASKS {
@@ -289,6 +320,7 @@ pub fn interrupt(pid: u32) -> u32 {
                 _ => break,
             }
         }
+        let mode = find(table, target).map_or(Mode::Kill, |process| process.on_interrupt);
         // The target, then its running descendants: each pass adds the children of the pids
         // found so far. A pid is in the table once, so the list never holds more than the table.
         let mut asked = [0u32; MAX_TASKS];
@@ -305,9 +337,17 @@ pub fn interrupt(pid: u32) -> u32 {
             }
             next += 1;
         }
-        (asked, count)
+        (asked, count, mode)
     });
-    for &id in &asked[..count] {
+    let first = match mode {
+        Mode::Kill => 0,
+        Mode::Byte if count == 1 => {
+            crate::terminal::push_byte(0x03);
+            return asked[0];
+        }
+        Mode::Byte => 1, // its children and theirs, not itself
+    };
+    for &id in &asked[first..count] {
         tasks::request_kill(id);
     }
     asked[0]

@@ -347,7 +347,7 @@ mod tests {
     #[test_case]
     fn the_files_are_on_the_disk() {
         let names: Vec<&str> = files().iter().map(|f| f.name()).collect();
-        assert_eq!(names, ["hello", "badptr", "cli", "port", "kmem", "ownmem", "readkey", "cat", "ls", "parent", "spin", "hello.txt"]);
+        assert_eq!(names, ["hello", "badptr", "cli", "port", "kmem", "ownmem", "readkey", "cat", "ls", "parent", "spin", "sh", "hello.txt"]);
         let last = files().last().unwrap();
         assert!(last.start as usize + last.size().div_ceil(BLOCK) <= ata::sectors().unwrap() as usize,
                 "the last file ends inside the disk");
