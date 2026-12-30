@@ -31,6 +31,7 @@ mod idt;
 mod input;
 mod port;
 mod power;
+mod ramdisk;
 mod ring;
 mod rtc;
 mod serial;
@@ -73,7 +74,8 @@ pub extern "C" fn kmain(magic: u32, multiboot_info: u32) -> ! {
     let direct_end = paging::init(); // the low identity mapping is gone from here on
     heap::init();
     tasks::init(); // kmain becomes task 0
-    user::init(); // the user page tables, the programs (step 12)
+    ramdisk::init(); // the files: programs and data (step 13)
+    user::init(); // the user page tables (step 12)
 
     #[cfg(test)]
     test_main(); // runs every #[test_case], then exits QEMU

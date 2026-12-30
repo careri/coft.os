@@ -67,7 +67,7 @@ flowchart TD
 | Part | How |
 |------|-----|
 | Task | An ordinary kernel task; its name is the program's (`ps` shows it) |
-| Loading | `user_entry` reads the module (a Multiboot module, [multiboot.md](multiboot.md)), checks it ([elf.md](elf.md)), maps fresh zeroed frames and copies the file bytes through the direct map (CR0.WP: the kernel cannot write a read-only page itself) |
+| Loading | `user_entry` reads the program from the ramdisk ([ramdisk.md](ramdisk.md)), checks it ([elf.md](elf.md)), maps fresh zeroed frames and copies the file bytes through the direct map (CR0.WP: the kernel cannot write a read-only page itself) |
 | `enter_user` | Pushes SS, ESP, EFLAGS (0x202), CS, EIP and runs `iret`. The CS it pops has RPL 3, so the CPU drops to ring 3 and also pops SS:ESP. General registers are zeroed first, so no kernel address leaks |
 | Never returns | An interrupt from ring 3 starts at `esp0`, the top of this kernel stack, and overwrites what `user_entry` and `task_entry` left there |
 | Busy flag | Set by `run` before `spawn`; cleared once the pages are freed (with interrupts off, so the task has exited before anyone sees it clear), or when `spawn` fails |

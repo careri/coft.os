@@ -33,7 +33,7 @@ Other segment types (`PT_GNU_STACK`, `PT_PHDR`) are ignored. `run` prints
 
 | Step | Detail |
 |------|--------|
-| Bytes | The module through the direct map (modules lie in RAM `frames` reserved at step 8) |
+| Bytes | The ramdisk file, in place through the direct map (the module lies in RAM `frames` reserved at step 8; [ramdisk.md](ramdisk.md)) |
 | Pages | Each page any segment touches gets one fresh zeroed frame, U/S = 1, writable if any segment on it has `PF_W` (two segments may share a page) |
 | Copy | The file bytes, written through the direct map, not the user address: CR0.WP stops the kernel from writing a read-only page. The rest of `memsz` stays zero (`.bss`) |
 | Failure | `finish` unmaps and frees every page in the user page tables, so a half-loaded program leaves nothing |

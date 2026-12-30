@@ -29,10 +29,11 @@ A debug option (--gdb, --gdb-socket, --monitor-socket, --trace, --exec-log, --se
 mode off, so a failing test kernel can be debugged: it boots as usual, the tests run, and QEMU
 exits with 33 or 35 as its own status. `--test` with a debug option is an error.
 
-User programs (step 12): before booting, run.py builds the `user` crate (`cargo build -p user`, in
-its own target directory target/user, so it never waits for the lock of a running `cargo test`)
-and passes every program ELF to QEMU with `-initrd a,b,…`: QEMU's Multiboot loader puts each in
-memory as a module, which the kernel's `run NAME` loads. --no-user boots without them.
+User programs (steps 12 and 13): before booting, run.py builds the `user` crate (`cargo build -p
+user`, in its own target directory target/user, so it never waits for the lock of a running `cargo
+test`), packs every program ELF and the files in user/files/ into one tar archive,
+target/user/ramdisk.tar, and passes it to QEMU with `-initrd`: QEMU's Multiboot loader puts it in
+memory as a module, the kernel's ramdisk. --no-user boots without it.
 
 Before booting, tools/check_elf.py must pass: QEMU's -cpu 486 does not trap every instruction a
 486 lacks, so the static check is the only reliable one.
@@ -41,7 +42,9 @@ The QEMU monitor is on Ctrl-A C when headless; in the window, use Ctrl+Alt+2.
 """
 
 import argparse
+import io
 import os
+import tarfile
 import tomllib
 import re
 import shutil
@@ -61,6 +64,9 @@ TEST_TIMEOUT = 60                   # seconds
 USER_CRATE = ROOT / "user"
 USER_TARGET = ROOT / "target" / "user"           # its own target directory: no lock shared with cargo test
 USER_PROGRAMS_DIR = USER_TARGET / "i486-os" / "debug"
+USER_FILES = USER_CRATE / "files"                # data files for the ramdisk
+RAMDISK = USER_TARGET / "ramdisk.tar"
+RAMDISK_NAME_MAX = 31                            # the kernel's ramdisk keeps names up to 31 bytes
 DEBUG_OPTIONS = "--gdb, --gdb-socket, --monitor-socket, --trace, --exec-log, --serial-file, --serial-socket"
 
 
@@ -86,6 +92,36 @@ def user_programs() -> list[str]:
     if check.returncode != 0:
         raise RuntimeError("user program ELF check failed:\n" + check.stdout + check.stderr)
     return paths
+
+
+def build_ramdisk(programs: list[str], files_dir: Path = USER_FILES, out: Path = RAMDISK) -> str:
+    """Pack the programs, then the files in `files_dir` (sorted), into a ustar archive at `out`
+    and return its path. Flat names; mtime, owner and mode fixed, so the same input gives the same
+    bytes. Raises ValueError for a name the kernel would skip (too long) or a name given twice."""
+    entries = [Path(path) for path in programs]
+    if files_dir.is_dir():
+        entries += sorted(path for path in files_dir.iterdir() if path.is_file())
+    names = [path.name for path in entries]
+    for name in names:
+        if len(name.encode()) > RAMDISK_NAME_MAX:
+            raise ValueError(f"ramdisk name longer than {RAMDISK_NAME_MAX} bytes: {name}")
+    duplicates = sorted({name for name in names if names.count(name) > 1})
+    if duplicates:
+        raise ValueError("ramdisk names given twice: " + ", ".join(duplicates))
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w", format=tarfile.USTAR_FORMAT) as archive:
+        for path in entries:
+            data = path.read_bytes()
+            info = tarfile.TarInfo(path.name)
+            info.size = len(data)
+            info.mtime = 0
+            info.mode = 0o644
+            info.uid = info.gid = 0
+            info.uname = info.gname = ""
+            archive.addfile(info, io.BytesIO(data))
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_bytes(buffer.getvalue())
+    return str(out)
 
 
 def is_test_kernel(path: str) -> bool:
@@ -122,7 +158,7 @@ def qemu_args(kernel: str, gdb: bool, trace: bool, headless: bool, serial_file: 
     ]
     if modules:
         if any("," in path for path in modules):
-            raise ValueError("a user program path must not contain ',' (the -initrd separator)")
+            raise ValueError("a module path must not contain ',' (the -initrd separator)")
         args += ["-initrd", ",".join(modules)]
     if headless or test:
         args += ["-display", "none"]
@@ -203,7 +239,7 @@ def main() -> int:
                         help="test mode even if the file name has no cargo test hash")
     parser.add_argument("--timeout", type=float, default=TEST_TIMEOUT, metavar="SECONDS",
                         help=f"test mode: fail after this long (default {TEST_TIMEOUT})")
-    parser.add_argument("--no-user", action="store_true", help="do not build or load the user programs")
+    parser.add_argument("--no-user", action="store_true", help="do not build or load the user programs (the ramdisk)")
     opts = parser.parse_args()
 
     if not shutil.which(QEMU):
@@ -232,8 +268,8 @@ def main() -> int:
     # A debug option on a test build: boot it as usual, so gdb (or the visualiser) can drive it.
     test = opts.test or (is_test_kernel(opts.kernel) and not debugging)
     try:
-        modules = [] if opts.no_user else user_programs()
-    except RuntimeError as error:
+        modules = [] if opts.no_user else [build_ramdisk(user_programs())]
+    except (RuntimeError, ValueError) as error:
         print(f"run.py: {error}", file=sys.stderr)
         return 2
     try:

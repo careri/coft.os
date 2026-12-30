@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
-"""User mode test (step 12): programs run in ring 3, call the kernel, and die alone.
+"""User mode test (steps 12 and 13): programs run in ring 3, call the kernel, and die alone.
 
     tools/test_user.py [path/to/kernel]     (default: target/i486-os/debug/kernel)
 
-Boots the kernel (run.py builds the user programs and loads them as Multiboot modules) with COM1
-on a socket, runs it to `kernel::boot_done`, waits for the prompt, then types over COM1:
-  * `run` (the program list)
+Boots the kernel (run.py builds the user programs and packs them into the ramdisk, one Multiboot
+module) with COM1 on a socket, runs it to `kernel::boot_done`, waits for the prompt, then types
+over COM1:
+  * `run` (the ramdisk's files: the programs and hello.txt)
   * `run hello`: prints `hello from ring 3`, then `hello exited (18)` (what `write` returned)
   * `run badptr`: `write` with a kernel pointer, `badptr exited (-14)` (-EFAULT)
   * `run cli`, `run port`: a privileged instruction, killed by #GP
   * `run kmem`: reads kernel memory, killed by #PF (read, protection, user)
+  * `run hello.txt`: a text file, refused as a bad ELF
   * after each, `uptime` (the kernel goes on); at the end `ps` (only kmain)
 
 Program lines arrive after the prompt (the program runs in its own task), so they are matched by
@@ -26,6 +28,7 @@ from test_command_line import answer, boot, check, typed
 from test_tasks import ps_names, uptime
 
 PROGRAMS = ["hello", "badptr", "cli", "port", "kmem"]
+FILES = ["hello.txt"]
 # What ends each program, after the optional prompt the line may follow.
 ENDS = {
     "hello": r"hello exited \(18\)",
@@ -34,8 +37,9 @@ ENDS = {
     "port": r"port killed: CPU exception #GP general protection \(13\)",
     "kmem": r"kmem killed: CPU exception #PF page fault \(14\), error code 0x5, "
             r"address 0xc0100000 \(read, protection, user\)",
+    "hello.txt": r"run: hello\.txt: bad ELF: no ELF magic",
 }
-LISTED = re.compile(r"^(\w+)\s+\d+ bytes$", re.MULTILINE)
+LISTED = re.compile(r"^([\w.]+)\s+\d+ bytes$", re.MULTILINE)
 
 
 def run_program(session: QemuSession, name: str) -> tuple[str, int | None]:
@@ -52,15 +56,15 @@ def test() -> int:
     with QemuSession(kernel, serial_socket=True) as session:
         boot(session)
         listed = [m.group(1) for m in LISTED.finditer("\n".join(answer(session, typed(session, "run\r"))))]
-        results = {name: run_program(session, name) for name in PROGRAMS}
+        results = {name: run_program(session, name) for name in PROGRAMS + FILES}
         after = ps_names(session)
         serial = session.serial_output()
 
-    checks = {"run: lists the five programs": listed == PROGRAMS,
+    checks = {"run: lists the five programs and hello.txt": listed == PROGRAMS + FILES,
               "hello: printed its line": re.search(r"^(?:> )?hello from ring 3$", results["hello"][0], re.MULTILINE) is not None,
               "badptr: printed nothing": "badptr exited (-14)" in results["badptr"][0]
                                          and "from ring 3" not in results["badptr"][0]}
-    for name in PROGRAMS:
+    for name in PROGRAMS + FILES:
         checks[f"{name}: ended as expected, the kernel goes on (uptime answers)"] = results[name][1] is not None
     checks["ps after: only kmain"] = after == ["kmain"]
     ok = check(checks)

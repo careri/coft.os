@@ -2,7 +2,8 @@
 
 Step 12. The [`user/`](../../user) crate holds the programs that run in ring 3
 ([user-mode.md](../kernel/user-mode.md)): a small library and one binary per program. Each binary
-is its own ELF file, which `run.py` hands to QEMU as a Multiboot module.
+is its own ELF file; `run.py` packs them, with the data files in `user/files/`, into the ramdisk
+(step 13, [ramdisk.md](../kernel/ramdisk.md)), which QEMU loads as a Multiboot module.
 
 ## Files
 
@@ -10,6 +11,7 @@ is its own ELF file, which `run.py` hands to QEMU as a Multiboot module.
 |------|---------|
 | [`user/Cargo.toml`](../../user/Cargo.toml) | The crate: a library and the binaries `hello`, `badptr`, `cli`, `port`, `kmem`; no tests of its own. `run.py` reads the binary names from here |
 | [`user/build.rs`](../../user/build.rs) | Passes `linker.ld` and `--strip-debug` to the linker |
+| [`user/files/`](../../user/files) | Data files packed into the ramdisk next to the programs: `hello.txt` |
 | [`user/linker.ld`](../../user/linker.ld) | Everything from 0x00400000, each section on its own page |
 | [`user/src/lib.rs`](../../user/src/lib.rs) | Syscall wrappers, `entry!`, the panic handler |
 | [`user/src/bin/*.rs`](../../user/src/bin) | The programs |
@@ -60,4 +62,4 @@ a program grows past 0x00800000, the end of the program page table. `check_elf.p
 |------|-|
 | 1 | `user/src/bin/NAME.rs`: `#![no_std]`, `#![no_main]`, `user::entry!(main);`, `fn main() -> i32` |
 | 2 | A `[[bin]]` entry in `user/Cargo.toml` (`test = false`, `bench = false`) |
-| 3 | Boot with `run.py`; `run` lists it, `run NAME` starts it. At most 8 modules are kept (`MAX_MODULES`) |
+| 3 | Boot with `run.py`; `run` lists it, `run NAME` starts it. The ramdisk keeps at most 32 files, names up to 31 bytes |

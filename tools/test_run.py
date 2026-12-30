@@ -9,6 +9,7 @@ import os
 import signal
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 import unittest
@@ -116,6 +117,40 @@ class TestMode(unittest.TestCase):
     def test_user_program_names_come_from_the_manifest(self):
         self.assertEqual(run.user_program_names(), ["hello", "badptr", "cli", "port", "kmem"])
 
+    def test_ramdisk_holds_programs_then_files(self):
+        with tempfile.TemporaryDirectory() as folder:
+            folder = Path(folder)
+            (folder / "bin").mkdir()
+            (folder / "files").mkdir()
+            (folder / "bin" / "hello").write_bytes(b"\x7fELF hello")
+            (folder / "files" / "b.txt").write_bytes(b"bee")
+            (folder / "files" / "a.txt").write_bytes(b"")
+            out = folder / "out" / "ramdisk.tar"
+            path = run.build_ramdisk([str(folder / "bin" / "hello")], folder / "files", out)
+            self.assertEqual(path, str(out))
+            first = out.read_bytes()
+            self.assertEqual(first[257:263], b"ustar\x00", "plain ustar, no PAX headers")
+            with tarfile.open(out) as archive:
+                members = archive.getmembers()
+                self.assertEqual([m.name for m in members], ["hello", "a.txt", "b.txt"])
+                self.assertTrue(all(m.mtime == 0 and m.uid == 0 and m.isfile() for m in members))
+                self.assertEqual(archive.extractfile("b.txt").read(), b"bee")
+            run.build_ramdisk([str(folder / "bin" / "hello")], folder / "files", out)
+            self.assertEqual(out.read_bytes(), first, "same input, same bytes")
+
+    def test_ramdisk_refuses_long_and_duplicate_names(self):
+        with tempfile.TemporaryDirectory() as folder:
+            folder = Path(folder)
+            long_name = folder / ("x" * 32)
+            long_name.write_bytes(b"")
+            with self.assertRaises(ValueError):
+                run.build_ramdisk([str(long_name)], folder / "none", folder / "r.tar")
+            (folder / "files").mkdir()
+            (folder / "files" / "hello").write_bytes(b"")
+            (folder / "hello").write_bytes(b"")
+            with self.assertRaises(ValueError):
+                run.build_ramdisk([str(folder / "hello")], folder / "files", folder / "r.tar")
+
     def test_cargo_test_binary_is_a_test_kernel(self):
         self.assertTrue(run.is_test_kernel("target/i486-os/debug/build/kernel/59654ee2930c4cb2/out/kernel-59654ee2930c4cb2"))
         self.assertTrue(run.is_test_kernel("target/i486-os/debug/deps/kernel-0123456789abcdef"))
@@ -185,6 +220,7 @@ class DebuggingATestKernel(unittest.TestCase):
                 mock.patch.object(run.subprocess, "run",
                                   return_value=subprocess.CompletedProcess([], 0, "", "")), \
                 mock.patch.object(run, "user_programs", return_value=["/u/hello"]), \
+                mock.patch.object(run, "build_ramdisk", return_value="/u/ramdisk.tar"), \
                 mock.patch.object(run, "run_test", return_value=0) as run_test, \
                 mock.patch.object(run.os, "execvp") as execvp, \
                 mock.patch.object(sys, "argv", ["run.py", str(kernel), *options]), \
@@ -210,10 +246,10 @@ class DebuggingATestKernel(unittest.TestCase):
         self.assertFalse(run_test.called)
         self.assertIn("unix:/tmp/x/mon.sock,server=on,wait=off", execvp.call_args.args[1])
 
-    def test_user_programs_become_modules(self):
+    def test_the_ramdisk_is_the_one_module(self):
         _, run_test, _ = self.run_main()
-        self.assertIn("-initrd", run_test.call_args.args[0])
-        self.assertIn("/u/hello", run_test.call_args.args[0])
+        args = run_test.call_args.args[0]
+        self.assertEqual(args[args.index("-initrd") + 1], "/u/ramdisk.tar")
 
     def test_test_option_with_a_debug_option_is_an_error(self):
         code, run_test, execvp = self.run_main("--test", "--gdb")

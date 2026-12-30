@@ -1,0 +1,2 @@
+Hello from the ramdisk.
+This file is hello.txt, packed by run.py into ramdisk.tar.

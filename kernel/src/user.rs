@@ -1,4 +1,4 @@
-//! User programs in ring 3 (step 12): load one from a Multiboot module, enter it, end it.
+//! User programs in ring 3 (step 12): load one from the ramdisk (step 13), enter it, end it.
 //!
 //! A program runs in an ordinary kernel task (`tasks::spawn`) whose entry, [`user_entry`], maps
 //! the program's ELF segments from 0x00400000 and a stack page below 0xC0000000, all with U/S = 1,
@@ -9,7 +9,6 @@
 //! addresses. [`run`] refuses a second one while [`BUSY`] is set. Step 13 lifts both limits.
 //! See `docs/kernel/user-mode.md`.
 
-use alloc::boxed::Box;
 use core::arch::asm;
 use core::fmt::{self, Write};
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -17,7 +16,7 @@ use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use crate::elf::{self, Image, PROGRAM_END, PROGRAM_START};
 use crate::frames::{self, Frame, FRAME_SIZE};
 use crate::interrupts::{Frame as InterruptFrame, Report, PAGE_FAULT};
-use crate::multiboot::Module;
+use crate::ramdisk::{self, File};
 use crate::paging::{self, KERNEL_BASE, PAGE_SIZE, USER, WRITABLE};
 use crate::sync::{without_interrupts, SpinLock};
 use crate::{gdt, tasks};
@@ -31,13 +30,10 @@ const STACK_TABLE: u32 = KERNEL_BASE - (4 << 20);
 /// EFLAGS in ring 3: IF and the always-one bit; IOPL 0, so `in`, `out`, `cli` are a #GP.
 const USER_FLAGS: u32 = 0x202;
 
-/// The programs: the Multiboot modules, copied at [`init`] and never changed (their names are the
-/// tasks' names, so they must live for good).
-static PROGRAMS: SpinLock<&'static [Module]> = SpinLock::new(&[]);
 /// A program is running (or being loaded or freed): set by [`run`], cleared once its pages are
 /// freed.
 pub static BUSY: AtomicBool = AtomicBool::new(false);
-/// The index of the running program in [`programs`].
+/// The index of the running program in `ramdisk::files()`.
 static RUNNING: AtomicUsize = AtomicUsize::new(0);
 
 /// How the last program ended, for the tests.
@@ -55,18 +51,10 @@ pub enum Exit {
 pub static LAST_EXIT: SpinLock<Option<Exit>> = SpinLock::new(None);
 
 /// Reserve the two user page tables (with U/S in their PDEs, so the frame count never moves when
-/// a program comes and goes) and keep the module list. Once, after `tasks::init`.
+/// a program comes and goes). Once, after `tasks::init`.
 pub fn init() {
     paging::reserve_tables(PROGRAM_START, PROGRAM_END, USER);
     paging::reserve_tables(STACK_TABLE, KERNEL_BASE, USER);
-    let (modules, count) = frames::modules();
-    let kept: &'static [Module] = Box::leak(Box::new(modules));
-    *PROGRAMS.lock() = &kept[..count];
-}
-
-/// The user programs (the Multiboot modules).
-pub fn programs() -> &'static [Module] {
-    without_interrupts(|| *PROGRAMS.lock())
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -88,46 +76,46 @@ impl fmt::Display for RunError {
     }
 }
 
-/// Start the program `name` in a new task. Returns the task id.
+/// Start the program `name` from the ramdisk in a new task. Returns the task id.
 pub fn run(name: &str) -> Result<u32, RunError> {
-    let programs = programs();
-    if programs.is_empty() {
+    let files = ramdisk::files();
+    if files.is_empty() {
         return Err(RunError::NoPrograms);
     }
-    let index = programs.iter().position(|module| module.name() == name).ok_or(RunError::NotFound)?;
+    let index = files.iter().position(|file| file.name() == name).ok_or(RunError::NotFound)?;
     if BUSY.swap(true, Ordering::Acquire) {
         return Err(RunError::Busy);
     }
     RUNNING.store(index, Ordering::Relaxed);
-    tasks::spawn(programs[index].name(), user_entry, index).map_err(|error| {
+    tasks::spawn(files[index].name(), user_entry, index).map_err(|error| {
         BUSY.store(false, Ordering::Release);
         RunError::Spawn(error)
     })
 }
 
-/// The `run` command without a name: the programs and their sizes.
+/// The `run` command without a name: the ramdisk's files and their sizes.
 pub fn list(out: &mut dyn Write) -> fmt::Result {
-    let programs = programs();
-    if programs.is_empty() {
+    let files = ramdisk::files();
+    if files.is_empty() {
         return writeln!(out, "run: {}", RunError::NoPrograms);
     }
-    for module in programs {
-        writeln!(out, "{:<12} {:>7} bytes", module.name(), module.range.end - module.range.start)?;
+    for file in files {
+        writeln!(out, "{:<12} {:>7} bytes", file.name(), file.bytes().len())?;
     }
     Ok(())
 }
 
 fn name() -> &'static str {
-    programs()[RUNNING.load(Ordering::Relaxed)].name()
+    ramdisk::files()[RUNNING.load(Ordering::Relaxed)].name()
 }
 
 /// The task's entry, in ring 0 on its own kernel stack: load the program, then enter it.
 extern "C" fn user_entry(index: usize) {
-    let module = programs()[index];
-    match load(&module) {
+    let file = &ramdisk::files()[index];
+    match load(file) {
         Ok(entry) => enter_user(entry, STACK_START),
         Err(error) => {
-            crate::println!("run: {}: {error}", module.name());
+            crate::println!("run: {}: {error}", file.name());
             finish(Exit::LoadFailed);
         }
     }
@@ -135,7 +123,6 @@ extern "C" fn user_entry(index: usize) {
 
 enum LoadError {
     Elf(elf::ElfError),
-    OutsideDirectMap,
     OutOfMemory,
 }
 
@@ -143,26 +130,15 @@ impl fmt::Display for LoadError {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
             LoadError::Elf(error) => write!(f, "bad ELF: {error}"),
-            LoadError::OutsideDirectMap => f.write_str("the module lies outside the direct map"),
             LoadError::OutOfMemory => f.write_str("out of memory"),
         }
     }
 }
 
-/// The module's bytes, through the direct map.
-fn bytes(module: &Module) -> Result<&'static [u8], LoadError> {
-    if module.range.end > paging::direct_end() as u64 {
-        return Err(LoadError::OutsideDirectMap);
-    }
-    let start = paging::phys_to_virt(module.range.start as u32);
-    // SAFETY: the module is in RAM that `frames` never hands out, inside the direct map.
-    Ok(unsafe { core::slice::from_raw_parts(start as usize as *const u8, (module.range.end - module.range.start) as usize) })
-}
-
 /// Map the program and its stack. Returns the entry address. On failure nothing stays mapped
 /// (the caller's `finish` frees what was).
-fn load(module: &Module) -> Result<u32, LoadError> {
-    let file = bytes(module)?;
+fn load(file: &File) -> Result<u32, LoadError> {
+    let file = file.bytes();
     let image = elf::parse(file).map_err(LoadError::Elf)?;
     map_segments(file, &image)?;
     let stack = frames::alloc().ok_or(LoadError::OutOfMemory)?;
@@ -349,12 +325,6 @@ mod tests {
     }
 
     #[test_case]
-    fn the_modules_are_the_user_programs() {
-        let names: alloc::vec::Vec<&str> = programs().iter().map(|module| module.name()).collect();
-        assert_eq!(names, ["hello", "badptr", "cli", "port", "kmem"]);
-    }
-
-    #[test_case]
     fn check_range_accepts_only_mapped_user_pages() {
         let frame = frames::alloc().unwrap();
         paging::map(PROGRAM_START, frame, USER).unwrap();
@@ -401,6 +371,7 @@ mod tests {
     #[test_case]
     fn run_refuses_a_second_program_and_unknown_names() {
         assert_eq!(run("nosuch"), Err(RunError::NotFound));
+        assert_eq!(run_to_end("hello.txt"), Exit::LoadFailed, "not an ELF");
         run("hello").unwrap();
         assert_eq!(run("hello"), Err(RunError::Busy));
         wait();
