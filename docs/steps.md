@@ -20,7 +20,7 @@ code comments refer to these numbers.
 | 11 | Kernel tasks: context switch, round-robin scheduler | done |
 | 12 | User mode (ring 3) and syscalls (`int 0x80`); user programs as Multiboot modules, a minimal ELF loader | done |
 | 13 | Programs and files: ramdisk, a page directory per process, blocking, processes with `exec` and `wait`, Ctrl+C; 13f: the files on an ATA disk instead of the ramdisk | done |
-| 14 | Shell, running in ring 3 | |
+| 14 | Shell, running in ring 3: `sh`, started with `run sh`; syscall 8 lets it take Ctrl+C as a byte | done |
 | 15 | Optional: our own two-stage bootloader instead of Multiboot | |
 
 ## Decisions that shape the code

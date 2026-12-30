@@ -35,10 +35,11 @@ flowchart TD
 | Tab | `\t` |
 | Escape | 0x1B |
 | Ctrl+letter | 1–26, except Ctrl+C |
-| Ctrl+C | No byte: it ends the foreground program, or the child it waits for ([user-mode.md](user-mode.md#ctrlc)) |
+| Ctrl+C | No byte: it ends the foreground program, or the child it waits for; a target in mode Byte (the shell at its prompt) gets 0x03 instead, through `push_byte` ([user-mode.md](user-mode.md#ctrlc)) |
 | Arrows | Nothing |
 
-The ring holds 64 bytes; a key that finds it full is dropped. Nothing is echoed: a program prints
+The ring holds 64 bytes; a key that finds it full is dropped. `push(key)` adds the key's byte with
+`push_byte(byte)`, which also wakes the readers; Ctrl+C for a mode Byte process uses `push_byte(0x03)`. Nothing is echoed: a program prints
 what it wants (step 14's shell does its own line editing).
 
 ## `read`

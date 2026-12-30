@@ -14,7 +14,7 @@ One boot with COM1 on a socket (run.py builds the programs and packs them into t
 
 | # | Typed | Expected |
 |---|-------|----------|
-| 1 | `run` | The disk's files with their sizes: the five programs and `hello.txt` |
+| 1 | `run` | The disk's files with their sizes: the twelve programs and `hello.txt` |
 | 2 | `run hello`, `uptime` | `hello from ring 3`, `hello exited (18)` |
 | 3 | `run badptr`, `uptime` | `badptr exited (-14)` and nothing printed |
 | 4 | `run cli`, `uptime` | `cli killed: CPU exception #GP general protection (13)` |
@@ -23,7 +23,7 @@ One boot with COM1 on a socket (run.py builds the programs and packs them into t
 | 7 | `run ownmem`, `uptime` | `ownmem exited (1)`: its own address space |
 | 8 | `run readkey`, then `x` | Nothing until the key (it blocks in `read`), then `readkey exited (120)` and the prompt |
 | 9 | `run cat hello.txt`, `uptime` | The file's text, `cat exited (0)` |
-| 10 | `run ls`, `uptime` | Every file name on the disk, `ls exited (12)` |
+| 10 | `run ls`, `uptime` | Every file name on the disk, `ls exited (13)` |
 | 11 | `run parent`, `uptime` | `hello from ring 3` (the child), `parent exited (118)`; no `hello exited` line (it has a parent) |
 | 12 | `run spin`, then Ctrl+C (0x03) once it prints `spin: spinning until Ctrl+C` | `spin killed: Ctrl+C` |
 | 13 | `run parent spin`, then Ctrl+C once spin prints its line (parent is then in `wait`) | `spin killed: Ctrl+C`, `parent exited (200)`: the child it waits for ends, not the parent |
@@ -37,7 +37,7 @@ are found by pattern anywhere in the COM1 text, not by position.
 
 | Check | Passes when |
 |-------|-------------|
-| `run` lists | hello, badptr, cli, port, kmem, ownmem, readkey, cat, ls, parent, spin, hello.txt, in that order |
+| `run` lists | hello, badptr, cli, port, kmem, ownmem, readkey, cat, ls, parent, spin, sh, hello.txt, in that order |
 | hello printed its line | `hello from ring 3` on a line of its own (perhaps after the prompt) |
 | badptr printed nothing | Its exit line came, its text did not |
 | Each program ended | Its last line (table above) came, and `uptime` answered after it: the kernel goes on |

@@ -29,6 +29,7 @@ be preempted or block ([user-mode.md](user-mode.md#entering-the-kernel-from-ring
 | 5 | `listdir` | index, buffer, length | The length of the disk's file `index`'s name, copied to the buffer; 0 past the last file. −EINVAL (buffer too small), −EFAULT |
 | 6 | `exec` | command line, length | The pid of a new child running the line's program, with the rest as its arguments ([process.md](process.md#start-spawn)). −ENOENT, −ENOEXEC (not a valid ELF), −EIO (reading its first page failed), −EAGAIN (no task slot, or the process table full), −ENOMEM, −EINVAL (empty, over 128 bytes, or not UTF-8), −EFAULT |
 | 7 | `wait` | pid, pointer to a status word | Blocks until child `pid` ends: 0 if it exited (the word: its code), 1 if it was killed (the word: the exception number, 0 for Ctrl+C). −ECHILD (not its child, or already collected), −EFAULT, −EINTR (Ctrl+C asked for the caller's own end) |
+| 8 | `interrupt_mode` | mode | 0. What Ctrl+C does to the caller: 0 ends it (the default), 1 gives it the byte 0x03 on fd 0 instead (step 14, the shell; [user-mode.md](user-mode.md#ctrlc)). −EINVAL (another value). Ignored for a task that is not a process |
 | other | | | −ENOSYS (38) |
 
 | errno | Number |

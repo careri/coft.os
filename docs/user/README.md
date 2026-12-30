@@ -9,12 +9,12 @@ is its own ELF file; `run.py` packs them, with the data files in `user/files/`, 
 
 | File | Purpose |
 |------|---------|
-| [`user/Cargo.toml`](../../user/Cargo.toml) | The crate: a library and the binaries `hello`, `badptr`, `cli`, `port`, `kmem`, `ownmem`, `readkey`, `cat`, `ls`, `parent`, `spin`; no tests of its own. `run.py` reads the binary names from here |
+| [`user/Cargo.toml`](../../user/Cargo.toml) | The crate: a library and the binaries `hello`, `badptr`, `cli`, `port`, `kmem`, `ownmem`, `readkey`, `cat`, `ls`, `parent`, `spin`, `sh`; no tests of its own. `run.py` reads the binary names from here |
 | [`user/build.rs`](../../user/build.rs) | Passes `linker.ld` and `--strip-debug` to the linker |
 | [`user/files/`](../../user/files) | Data files packed into the disk next to the programs: `hello.txt` |
 | [`user/linker.ld`](../../user/linker.ld) | Everything from 0x00400000, each section on its own page |
 | [`user/src/lib.rs`](../../user/src/lib.rs) | Syscall wrappers, `entry!`, the panic handler |
-| [`user/src/bin/*.rs`](../../user/src/bin) | The programs |
+| [`user/src/bin/*.rs`](../../user/src/bin) | The programs; [`sh.rs`](../../user/src/bin/sh.rs) is the shell ([shell.md](shell.md)) |
 
 ## The library
 
@@ -28,8 +28,9 @@ is its own ELF file; `run.py` packs them, with the data files in `user/files/`, 
 | `listdir(index, &mut [u8]) -> i32` | Syscall 5: the name of the disk's file `index`; its length, 0 past the last |
 | `exec(line) -> i32` | Syscall 6: starts `line` (program name and arguments) as a child; its pid, or −errno |
 | `wait(pid) -> Result<Status, i32>` | Syscall 7: blocks until child `pid` ends: `Exited(code)` or `Killed(exception)` |
+| `interrupt_mode(mode) -> i32` | Syscall 8 (step 14): `MODE_KILL` (0, the default) or `MODE_BYTE` (1, Ctrl+C arrives as 0x03 on fd 0); 0, or −EINVAL |
 | `unsafe syscall(n, a, b, c)`, `unsafe write_raw(fd, ptr, len)` | Any syscall; `write` with any pointer, which the kernel checks (`badptr` uses it) |
-| `EXIT` … `WAIT`, `ENOENT` … `ENOSYS`, `STDIN`, `STDOUT`, `STDERR` | The numbers, as in the kernel's `syscall.rs` |
+| `EXIT` … `INTERRUPT_MODE`, `ENOENT` … `ENOSYS`, `STDIN`, `STDOUT`, `STDERR` | The numbers, as in the kernel's `syscall.rs` |
 | `arguments(line)` | A command line without its first word |
 | `entry!(main)` | Defines `_start(line, length)`: makes the arguments (the command line after the program name) a `&str`, calls `main(args) -> i32`, then `exit` with the result |
 | Panic handler | `exit(-1)` |

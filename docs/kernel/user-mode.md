@@ -144,11 +144,13 @@ ring 0 path. A double fault goes to its task gate as before and stops the machin
 ## Ctrl+C
 
 Step 13. Ctrl+C (the keyboard, or byte 0x03 over COM1) while a program is in the foreground ends a
-program; the byte does not reach it.
+program; the byte does not reach it. Step 14: a process can ask for the byte instead (mode Byte,
+below), as the shell does.
 
 | Step | What |
 |------|------|
 | Target | `process::interrupt(foreground)` follows the `wait` chain: while a process is blocked in `wait` for a child, go to the child. The last one is asked to end, and with it every running process it started (children, theirs, …), so a child it did not wait for cannot run on as an orphan nothing can stop. So `parent spin` + Ctrl+C ends `spin`, and `parent` gets "killed" from `wait` and goes on; `parent nowait spin` killed before it exits ends both ([process.md](process.md)) |
+| Mode Byte (step 14) | If the target called `interrupt_mode(1)` it is not ended itself. With no running child it is at its prompt: the byte 0x03 goes into the key ring (`terminal::push_byte`; dropped if the ring is full) and nothing else happens. With a running child it is between `exec` and `wait`: its running descendants are ended, no byte. The mode counts only for the target: a mode Byte descendant is ended like the rest. A new process starts in mode 0 (Kill) ([shell.md](../user/shell.md#ctrlc)) |
 | Ask | For each of them, `tasks::request_kill(pid)` sets the task's `kill_requested` flag and, if it is Blocked, makes it Ready: its `wait_until` returns `false`, and `read` or `wait` returns −EINTR ([tasks.md](tasks.md#blocking-step-13)) |
 | End | In its own task, only on the way back to ring 3: `interrupt_handler`, after an IRQ or a syscall, sees `from_user()` and the flag and calls `user::kill_by_request`. It turns interrupts on (they are off after an IRQ; the EOI was already sent), prints `NAME killed: Ctrl+C` and ends the program with status killed, number 0 |
 
@@ -169,9 +171,10 @@ program; the byte does not reach it.
 | `kmem` | Reads a byte at 0xC0100000 | `killed: … #PF page fault (14), error code 0x5, address 0xc0100000 (read, protection, user)` |
 | `readkey` | `read(0, buf, 1)`, exits with the byte | Blocks until a key; `readkey exited (120)` after `x` |
 | `cat NAME` | Opens NAME, reads it in 64-byte pieces, writes it to fd 1 | `cat exited (0)`; 1 with a message if NAME cannot be opened |
-| `ls` | `listdir` until 0, one name per line | `ls exited (12)`: the file count |
+| `ls` | `listdir` until 0, one name per line | `ls exited (13)`: the file count |
 | `spin` | Prints `spin: spinning until Ctrl+C`, then `loop {}` without a syscall | Only Ctrl+C ends it: `spin killed: Ctrl+C` |
 | `parent [NAME …]` | `exec(NAME, default hello)`, `wait`; first checks `wait(0)` gives −ECHILD. `parent nowait NAME` exits at once | `parent exited (118)`: 100 + hello's 18; 200 + the exception if the child was killed |
+| `sh` | The shell (step 14) | `exit [CODE]` ([shell.md](../user/shell.md)) |
 | `ownmem` | Counts its starts in a static, spins about 0.3 s, exits with the count | `ownmem exited (1)`; two at once: both 1 (each in its own PD) |
 
 Kernel tests in `user.rs` run each and check the exit (`user::exit_of(id)`, the last 8 kept), that

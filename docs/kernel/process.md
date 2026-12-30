@@ -27,6 +27,8 @@ One entry per process, at most 64 (`MAX_TASKS`), in a spin lock taken with inter
 | `fds` | The fd table: 8 entries (below) |
 | `waits_for` | The child it is blocked in `wait` for: Ctrl+C follows it, then also ends the target's running descendants (`parent` links) ([user-mode.md](user-mode.md#ctrlc)) |
 | `line` | The command line, up to 128 bytes, kept until the child has copied it to its stack |
+| `in_user` | Set by `loaded` right before the program enters ring 3 |
+| `on_interrupt` | `Mode::Kill` (the default) or `Mode::Byte`: what Ctrl+C does when this process is the target. Set by syscall 8 through `set_mode` (step 14) |
 
 ## File descriptors
 
@@ -130,4 +132,6 @@ sequenceDiagram
 | `ctrl_c_kills_a_spinning_or_blocked_program` (`user.rs`) | Once `spin` is in ring 3 (`in_user`, set by `loaded` before `enter_user`), it ends within a few ticks of `interrupt`, status killed 0; a blocked `readkey` too |
 | `ctrl_c_follows_wait` (`user.rs`) | `parent spin`: `interrupt(parent)` asks spin; parent exits 200 |
 | `ctrl_c_ends_what_the_program_started` (`user.rs`) | A parent not in `wait`, its child and grandchild: `interrupt(parent)` ends all three |
+| `interrupt_mode_byte_delivers_ctrl_c` (`user.rs`) | `sh` (mode Byte) at its prompt: `interrupt` returns sh and it goes on; with `spin` typed, `interrupt` returns spin (found through `waits_for`) and ends it; `exit 5` ends sh with 5 |
+| `interrupt_mode_byte_with_a_child_ends_the_child` (`user.rs`) | `sh` with a child it does not wait for: `interrupt(sh)` ends the child, not sh, and pushes no byte |
 | `a_parent_exit_frees_its_zombies` (`user.rs`) | `parent nowait hello`: the parent ends first; the table is empty once hello has ended too |
