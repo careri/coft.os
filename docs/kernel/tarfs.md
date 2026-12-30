@@ -72,6 +72,7 @@ error is returned as `DiskError` ([ata.md](ata.md#errors)).
 | `find(name)` | One file | `spawn`, `open` ([process.md](process.md)) |
 | `File::name()`, `File::size()` | The name; the size in bytes | `run`'s list, the loader |
 | `File::read_at(offset, buffer)` | Bytes from the disk | See above |
+| `summary(out)` | The boot line, after the heap's: `disk: ATA primary master, 4040 sectors (2020 KiB); tar: 13 files, 2056753 bytes`, or `disk: none (boot with run.py to attach disk.tar)` | `kmain` |
 
 ## Tests
 
@@ -82,4 +83,5 @@ error is returned as `DiskError` ([ata.md](ata.md#errors)).
 | `the_tar_stops_at_a_bad_header` | Bad checksum (the files before it kept), bad magic, a header without its data, no end blocks, a disk error |
 | `read_at_reads_any_part` | Across a sector boundary, up to the end, at the end, past the end |
 | `octal_fields` | Digits, leading spaces, a NUL or space at the end; 8 and an empty field refused |
+| `the_summary_names_the_disk_and_its_files` | The boot line without a disk, and for 40 sectors with two files |
 | `the_files_are_on_the_disk` | The real disk: the programs and `hello.txt`, in order, inside the disk; `hello.txt`'s text, `hello`'s ELF magic |

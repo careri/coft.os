@@ -217,6 +217,20 @@ pub fn files() -> &'static [File] {
     without_interrupts(|| *FILES.lock())
 }
 
+/// The boot line about the disk: its size, and the files the archive holds.
+pub fn summary(out: &mut dyn fmt::Write) -> fmt::Result {
+    write_summary(out, ata::sectors(), files())
+}
+
+fn write_summary(out: &mut dyn fmt::Write, sectors: Option<u32>, files: &[File]) -> fmt::Result {
+    let Some(sectors) = sectors else {
+        return writeln!(out, "disk: none (boot with run.py to attach disk.tar)");
+    };
+    let bytes: usize = files.iter().map(File::size).sum();
+    writeln!(out, "disk: ATA primary master, {sectors} sectors ({} KiB); tar: {} files, {bytes} bytes",
+             sectors as usize * SECTOR_SIZE >> 10, files.len())
+}
+
 /// The file called `name`.
 pub fn find(name: &str) -> Option<&'static File> {
     files().iter().find(|file| file.name() == name)
@@ -342,6 +356,18 @@ mod tests {
         assert_eq!(octal(b"\0\0\0"), Err(TarError::BadNumber));
         assert_eq!(octal(b"37777777777\0"), Ok(u32::MAX as usize), "the largest size kept");
         assert_eq!(octal(b"40000000000\0"), Err(TarError::BadNumber), "4 GiB does not fit");
+    }
+
+    #[test_case]
+    fn the_summary_names_the_disk_and_its_files() {
+        let mut text = crate::testing::Text::new();
+        write_summary(&mut text, None, &[]).unwrap();
+        assert_eq!(text.as_str(), "disk: none (boot with run.py to attach disk.tar)\n");
+        let mut text = crate::testing::Text::new();
+        let mut file = File::EMPTY;
+        file.size = 1000;
+        write_summary(&mut text, Some(40), &[file, file]).unwrap();
+        assert_eq!(text.as_str(), "disk: ATA primary master, 40 sectors (20 KiB); tar: 2 files, 2000 bytes\n");
     }
 
     #[test_case]

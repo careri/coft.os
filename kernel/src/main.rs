@@ -93,6 +93,7 @@ pub extern "C" fn kmain(magic: u32, multiboot_info: u32) -> ! {
     println!("paging: kernel page directory at {:#010x}, {} MiB mapped at {:#010x}",
              paging::cr3(), direct_end >> 20, paging::KERNEL_BASE);
     let _ = heap::summary(&mut console::Console);
+    let _ = tarfs::summary(&mut console::Console);
     serial_println!("(this line goes to COM1 only)");
 
     boot_done();
