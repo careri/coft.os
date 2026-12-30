@@ -13,7 +13,7 @@ static STARTS: AtomicU32 = AtomicU32::new(0);
 /// Loop rounds: a few hundred ms in QEMU, many 10 ms time slices.
 const SPIN: u32 = 2_000_000;
 
-fn main() -> i32 {
+fn main(_args: &str) -> i32 {
     STARTS.fetch_add(1, Ordering::Relaxed);
     for round in 0..SPIN {
         core::hint::black_box(round);

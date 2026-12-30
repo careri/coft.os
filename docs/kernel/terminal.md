@@ -46,7 +46,7 @@ up to `buffer.len()` bytes from the ring and is true once it took at least one. 
 check, with interrupts off, means two readers never both get one byte, and a key that comes between
 the check and the block still wakes the reader. The `read` syscall checks the user buffer
 (writable) before it blocks, reads into a 256-byte kernel buffer, then copies out
-([user-mode.md](user-mode.md#syscalls)).
+([syscalls.md](syscalls.md)).
 
 ## Tests
 

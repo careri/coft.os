@@ -133,7 +133,7 @@ pub static COMMANDS: &[Command] = &[
     Command { name: "peek", help: "peek ADDR: read 4 bytes (unmapped: page fault)", run: peek },
     Command { name: "ps", help: "list the tasks", run: ps },
     Command { name: "reboot", help: "restart the machine", run: reboot },
-    Command { name: "run", help: "run [NAME]: start a user program; list them", run: run },
+    Command { name: "run", help: "run [NAME ARGS]: start a user program; list them", run: run },
     Command { name: "time", help: "the date and time from the RTC, UTC", run: time },
     Command { name: "uptime", help: "seconds and timer ticks since boot", run: uptime },
 ];
@@ -264,13 +264,13 @@ fn reboot(_: &str, out: &mut dyn Write) -> fmt::Result {
 }
 
 fn run(args: &str, out: &mut dyn Write) -> fmt::Result {
-    let name = args.trim();
-    if name.is_empty() {
+    let line = args.trim();
+    if line.is_empty() {
         return crate::user::list(out);
     }
-    match crate::user::run_foreground(name) {
+    match crate::user::run_foreground(line) {
         Ok(_) => Ok(()),
-        Err(error) => writeln!(out, "run: {name}: {error}"),
+        Err(error) => writeln!(out, "run: {}: {error}", crate::process::program_name(line)),
     }
 }
 

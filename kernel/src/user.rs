@@ -1,7 +1,7 @@
 //! User programs in ring 3 (step 12): load one from the ramdisk (step 13), enter it, end it.
 //!
-//! A program runs in a kernel task with a page directory of its own (`tasks::spawn_in`, step 13).
-//! The task's entry, [`user_entry`], maps the program's ELF segments from 0x00400000 and a stack
+//! A program runs as a process (`process.rs`, step 13): a kernel task with a page directory of its
+//! own. The task's entry, [`user_entry`], maps the program's ELF segments from 0x00400000 and a stack
 //! page below 0xC0000000, all with U/S = 1, then drops to ring 3 with `iret` ([`enter_user`]).
 //! From there the task enters the kernel only through an interrupt: a syscall (`syscall`), an
 //! IRQ, or an exception, which [`kill`]s it.
@@ -15,20 +15,19 @@ use core::fmt::{self, Write};
 use crate::elf::{self, Image, PROGRAM_END, PROGRAM_START};
 use crate::frames::{self, Frame, FRAME_SIZE};
 use crate::interrupts::{Frame as InterruptFrame, Report, PAGE_FAULT};
+use crate::process::{self, SpawnError, Status, LINE_MAX};
 use crate::ramdisk::{self, File};
 use crate::paging::{self, KERNEL_BASE, PAGE_SIZE, USER, WRITABLE};
 use crate::sync::{without_interrupts, SpinLock};
 use crate::{gdt, tasks};
 
-/// The user stack: one page right below the kernel half. ESP starts 4 bytes below its top, so at
-/// `_start` ESP + 4 is 16-aligned, as after a `call` (what the Rust code there expects).
+/// The user stack: one page right below the kernel half. Its top holds the command line, below it
+/// `_start`'s arguments ([`push_line`]).
 pub const STACK_PAGE: u32 = KERNEL_BASE - PAGE_SIZE;
-pub const STACK_START: u32 = KERNEL_BASE - 4;
 /// The stack's page table: the last 4 MiB below the kernel half.
 const STACK_TABLE: u32 = KERNEL_BASE - (4 << 20);
 /// EFLAGS in ring 3: IF and the always-one bit; IOPL 0, so `in`, `out`, `cli` are a #GP.
 const USER_FLAGS: u32 = 0x202;
-
 
 /// How the last program ended, for the tests.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -37,12 +36,23 @@ pub enum Exit {
     Code(i32),
     /// It was killed by this CPU exception.
     Killed(u32),
-    /// It could not be loaded.
+    /// It could not be loaded (out of memory: the ELF was checked by `process::spawn`).
     LoadFailed,
 }
 
-/// How the last few programs ended, by task id, for the tests (two may run at once). Step 13d
-/// keeps the status in the process table.
+impl Exit {
+    /// The status its parent's `wait` sees.
+    fn status(self) -> Status {
+        match self {
+            Exit::Code(code) => Status::Exited(code),
+            Exit::Killed(vector) => Status::Killed(vector),
+            Exit::LoadFailed => Status::Exited(-crate::syscall::ENOMEM),
+        }
+    }
+}
+
+/// How the last few programs ended, by task id, for the tests (two may run at once; a program
+/// started by `run` has no parent to keep its status).
 const EXITS_KEPT: usize = 8;
 #[cfg_attr(not(test), allow(dead_code))]
 static EXITS: SpinLock<([Option<(u32, Exit)>; EXITS_KEPT], usize)> = SpinLock::new(([None; EXITS_KEPT], 0));
@@ -65,41 +75,37 @@ pub fn exit_of(id: u32) -> Option<Exit> {
 #[derive(Debug, PartialEq, Eq)]
 pub enum RunError {
     NoPrograms,
-    NotFound,
-    OutOfMemory,
-    Spawn(tasks::SpawnError),
+    Spawn(SpawnError),
 }
 
 impl fmt::Display for RunError {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
             RunError::NoPrograms => f.write_str("no user programs (boot with run.py)"),
-            RunError::NotFound => f.write_str("no such program (run lists them)"),
-            RunError::OutOfMemory => f.write_str("out of memory for a page directory"),
             RunError::Spawn(error) => write!(f, "{error}"),
         }
     }
 }
 
-/// Start the program `name` from the ramdisk in a new task. Returns the task id.
-pub fn run(name: &str) -> Result<u32, RunError> {
-    let files = ramdisk::files();
-    if files.is_empty() {
+/// Start the program named by the first word of `line` (the rest are its arguments) as a process
+/// with no parent. Returns its pid.
+pub fn run(line: &str) -> Result<u32, RunError> {
+    if ramdisk::files().is_empty() {
         return Err(RunError::NoPrograms);
     }
-    let index = files.iter().position(|file| file.name() == name).ok_or(RunError::NotFound)?;
-    let directory = paging::new_directory().ok_or(RunError::OutOfMemory)?;
-    tasks::spawn_in(files[index].name(), user_entry, index, tasks::FLAGS_IF, directory).map_err(|error| {
-        paging::free_directory(directory);
-        RunError::Spawn(error)
-    })
+    process::spawn(line, None, user_entry).map_err(RunError::Spawn)
+}
+
+/// The `exec` syscall: `line`'s program as a child of the running process. Returns its pid.
+pub fn exec(line: &str) -> Result<u32, SpawnError> {
+    process::spawn(line, Some(tasks::current_id()), user_entry)
 }
 
 /// [`run`], and make the program the foreground one: it gets the keys until it ends (step 13).
 /// Interrupts off throughout, so the program cannot end before it is the foreground one.
-pub fn run_foreground(name: &str) -> Result<u32, RunError> {
+pub fn run_foreground(line: &str) -> Result<u32, RunError> {
     without_interrupts(|| {
-        let id = run(name)?;
+        let id = run(line)?;
         crate::terminal::set_foreground(id);
         Ok(id)
     })
@@ -121,17 +127,36 @@ fn name() -> &'static str {
     tasks::current_name()
 }
 
-/// The task's entry, in ring 0 on its own kernel stack and in its own PD: load the program, then
-/// enter it.
-extern "C" fn user_entry(index: usize) {
-    let file = &ramdisk::files()[index];
+/// The task's entry, in ring 0 on its own kernel stack and in its own PD: load the program, put
+/// its command line on its stack, then enter it.
+extern "C" fn user_entry(_: usize) {
+    let mut line = [0u8; LINE_MAX];
+    let Some((file, length)) = process::start_info(&mut line) else {
+        crate::println!("{}: not a process", name());
+        finish(Exit::LoadFailed);
+    };
     match load(file) {
-        Ok(entry) => enter_user(entry, STACK_START),
+        Ok(entry) => enter_user(entry, push_line(&line[..length])),
         Err(error) => {
             crate::println!("run: {}: {error}", file.name());
             finish(Exit::LoadFailed);
         }
     }
+}
+
+/// Copy the command line to the top of the user stack (16-aligned) and below it `_start`'s cdecl
+/// arguments: a return address of 0 (`_start` never returns), the line's address, its length.
+/// Returns the ESP to start with: ESP + 4 is 16-aligned, as right after a `call`.
+fn push_line(line: &[u8]) -> u32 {
+    let at = (KERNEL_BASE - line.len() as u32) & !15;
+    let esp = at - 16 - 4;
+    // SAFETY: the stack page is mapped writable in the current PD (`load`); `at - 20` and the
+    // line (at most 128 bytes) lie inside it.
+    unsafe {
+        core::ptr::copy_nonoverlapping(line.as_ptr(), at as usize as *mut u8, line.len());
+        core::ptr::write(esp as usize as *mut [u32; 3], [0, at, line.len() as u32]);
+    }
+    esp
 }
 
 enum LoadError {
@@ -253,9 +278,12 @@ fn enter_user(eip: u32, esp: u32) -> ! {
     }
 }
 
-/// The `exit` syscall: the program is done.
+/// The `exit` syscall: the program is done. Printed only for a program without a parent; a parent
+/// learns it from `wait`.
 pub fn exit(code: i32) -> ! {
-    crate::println!("{} exited ({code})", name());
+    if !process::has_parent() {
+        crate::println!("{} exited ({code})", name());
+    }
     finish(Exit::Code(code))
 }
 
@@ -287,6 +315,7 @@ fn finish(exit: Exit) -> ! {
     unsafe { asm!("cli", options(nostack)) };
     let id = tasks::current_id();
     record_exit(id, exit);
+    process::exited(exit.status()); // a zombie for its parent, or gone; wakes the waiters
     crate::terminal::ended(id); // the command line gets the keys back
     tasks::exit()
 }
@@ -418,9 +447,52 @@ mod tests {
         assert_eq!(exit_of(id), Some(Exit::Code(b'x' as i32)));
     }
 
+    /// Wait with interrupts on until the process table is empty (children of a finished parent).
+    fn wait_for_no_processes() {
+        while process::count() > 0 {
+            // SAFETY: as in `wait`.
+            unsafe { asm!("sti", "hlt", "cli", options(nomem, nostack)) };
+        }
+    }
+
+    #[test_case]
+    fn files_open_read_close() {
+        assert_eq!(run_to_end("cat hello.txt"), Exit::Code(0), "the argument names the file");
+        assert_eq!(run_to_end("cat nosuch"), Exit::Code(1));
+    }
+
+    #[test_case]
+    fn listdir_lists_the_ramdisk() {
+        assert_eq!(run_to_end("ls"), Exit::Code(ramdisk::files().len() as i32));
+    }
+
+    #[test_case]
+    fn exec_and_wait() {
+        let before = frames::counts().0;
+        assert_eq!(run_to_end("parent"), Exit::Code(118), "hello's 18, collected by wait");
+        assert_eq!(run_to_end("parent kmem"), Exit::Code(200 + interrupts::PAGE_FAULT as i32), "killed child");
+        assert_eq!(run_to_end("parent nosuch"), Exit::Code(-crate::syscall::ENOENT));
+        assert_eq!(process::count(), 0, "the zombies were collected");
+        assert_eq!(frames::counts().0, before, "every frame back");
+    }
+
+    #[test_case]
+    fn a_parent_exit_frees_its_zombies() {
+        let before = frames::counts().0;
+        // The parent exits at once; hello becomes an orphan (or a zombie that its parent's end frees).
+        assert_eq!(run_to_end("parent nowait hello"), Exit::Code(0));
+        wait_for_no_processes();
+        while tasks::others_ready() || frames::counts().0 != before {
+            // SAFETY: as in `wait`: until the orphan's task is reaped too.
+            unsafe { asm!("sti", "hlt", "cli", options(nomem, nostack)) };
+        }
+        assert_eq!(process::count(), 0);
+    }
+
     #[test_case]
     fn run_refuses_unknown_names_and_files_that_are_not_elf() {
-        assert_eq!(run("nosuch"), Err(RunError::NotFound));
-        assert_eq!(run_to_end("hello.txt"), Exit::LoadFailed, "not an ELF");
+        assert_eq!(run("nosuch"), Err(RunError::Spawn(SpawnError::NotFound)));
+        assert!(matches!(run("hello.txt"), Err(RunError::Spawn(SpawnError::NotElf(_)))), "not an ELF");
+        assert_eq!(process::count(), 0);
     }
 }

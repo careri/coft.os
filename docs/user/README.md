@@ -9,7 +9,7 @@ is its own ELF file; `run.py` packs them, with the data files in `user/files/`, 
 
 | File | Purpose |
 |------|---------|
-| [`user/Cargo.toml`](../../user/Cargo.toml) | The crate: a library and the binaries `hello`, `badptr`, `cli`, `port`, `kmem`, `ownmem`, `readkey`; no tests of its own. `run.py` reads the binary names from here |
+| [`user/Cargo.toml`](../../user/Cargo.toml) | The crate: a library and the binaries `hello`, `badptr`, `cli`, `port`, `kmem`, `ownmem`, `readkey`, `cat`, `ls`, `parent`; no tests of its own. `run.py` reads the binary names from here |
 | [`user/build.rs`](../../user/build.rs) | Passes `linker.ld` and `--strip-debug` to the linker |
 | [`user/files/`](../../user/files) | Data files packed into the ramdisk next to the programs: `hello.txt` |
 | [`user/linker.ld`](../../user/linker.ld) | Everything from 0x00400000, each section on its own page |
@@ -21,15 +21,21 @@ is its own ELF file; `run.py` packs them, with the data files in `user/files/`, 
 | Item | What |
 |------|------|
 | `exit(code) -> !` | Syscall 0: `int 0x80` with EAX = 0, EBX = code |
-| `write(&[u8]) -> i32` | Syscall 1: bytes printed, or −errno |
-| `read(fd, &mut [u8]) -> i32` | Syscall 2 (step 13): fd 0 waits for a key; the count, or −errno |
-| `unsafe write_raw(ptr, len)` | `write` with any pointer; the kernel checks it (`badptr` uses it) |
-| `EXIT`, `WRITE`, `READ`, `EBADF`, `EFAULT`, `EINVAL`, `ENOSYS` | The numbers, as in the kernel's `syscall.rs` |
-| `entry!(main)` | Defines `_start`: calls `main() -> i32`, then `exit` with the result |
+| `write(fd, &[u8]) -> i32` | Syscall 1: bytes written to fd 1 or 2 (screen and COM1), or −errno |
+| `print(&str)`, `print_number(i32)` | `write` to fd 1; a number in decimal |
+| `read(fd, &mut [u8]) -> i32` | Syscall 2 (step 13): fd 0 waits for a key; a file gives 0 at its end; the count, or −errno |
+| `open(name) -> i32`, `close(fd) -> i32` | Syscalls 3, 4: a ramdisk file; the fd (≥ 3), or −errno |
+| `listdir(index, &mut [u8]) -> i32` | Syscall 5: the name of ramdisk file `index`; its length, 0 past the last |
+| `exec(line) -> i32` | Syscall 6: starts `line` (program name and arguments) as a child; its pid, or −errno |
+| `wait(pid) -> Result<Status, i32>` | Syscall 7: blocks until child `pid` ends: `Exited(code)` or `Killed(exception)` |
+| `unsafe syscall(n, a, b, c)`, `unsafe write_raw(fd, ptr, len)` | Any syscall; `write` with any pointer, which the kernel checks (`badptr` uses it) |
+| `EXIT` … `WAIT`, `ENOENT` … `ENOSYS`, `STDIN`, `STDOUT`, `STDERR` | The numbers, as in the kernel's `syscall.rs` |
+| `arguments(line)` | A command line without its first word |
+| `entry!(main)` | Defines `_start(line, length)`: makes the arguments (the command line after the program name) a `&str`, calls `main(args) -> i32`, then `exit` with the result |
 | Panic handler | `exit(-1)` |
 
 The crate is `no_std` and each binary `no_main`; there is no C runtime and no allocator. The
-syscall ABI is described in [user-mode.md](../kernel/user-mode.md#syscalls).
+syscall ABI is described in [syscalls.md](../kernel/syscalls.md).
 
 ## Building
 
@@ -61,6 +67,6 @@ a program grows past 0x00800000, the end of the program page table. `check_elf.p
 
 | Step | |
 |------|-|
-| 1 | `user/src/bin/NAME.rs`: `#![no_std]`, `#![no_main]`, `user::entry!(main);`, `fn main() -> i32` |
+| 1 | `user/src/bin/NAME.rs`: `#![no_std]`, `#![no_main]`, `user::entry!(main);`, `fn main(args: &str) -> i32` |
 | 2 | A `[[bin]]` entry in `user/Cargo.toml` (`test = false`, `bench = false`) |
 | 3 | Boot with `run.py`; `run` lists it, `run NAME` starts it. The ramdisk keeps at most 32 files, names up to 31 bytes |

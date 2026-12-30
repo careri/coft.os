@@ -6,7 +6,7 @@
 
 user::entry!(main);
 
-fn main() -> i32 {
+fn main(_args: &str) -> i32 {
     let value: u8;
     // SAFETY: none needed: the CPU refuses it (#GP), which is the point.
     unsafe { core::arch::asm!("in al, 0x60", out("al") value, options(nomem, nostack)) };

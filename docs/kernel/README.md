@@ -31,7 +31,8 @@ The kernel binary itself, step by step (see [steps.md](../steps.md)).
 | [`kernel/src/ramdisk.rs`](../../kernel/src/ramdisk.rs) | The ramdisk: the tar module's headers, the file table, `files`/`find` | [ramdisk.md](ramdisk.md) |
 | [`kernel/src/terminal.rs`](../../kernel/src/terminal.rs) | Keys for user programs (fd 0): the input ring, the foreground program, the blocking `read` | [terminal.md](terminal.md) |
 | [`kernel/src/user.rs`](../../kernel/src/user.rs) | User programs: load from the ramdisk, enter ring 3 (`iret`), exit, kill on an exception, free; `check_range`; `run` | [user-mode.md](user-mode.md) |
-| [`kernel/src/syscall.rs`](../../kernel/src/syscall.rs) | `int 0x80`: `exit`, `write` | [user-mode.md](user-mode.md#syscalls) |
+| [`kernel/src/syscall.rs`](../../kernel/src/syscall.rs) | `int 0x80`: `exit`, `write`, `read`, `open`, `close`, `listdir`, `exec`, `wait` | [syscalls.md](syscalls.md) |
+| [`kernel/src/process.rs`](../../kernel/src/process.rs) | Processes: the table, fds, spawn, exit and zombies, `wait` | [process.md](process.md) |
 | [`kernel/src/elf.rs`](../../kernel/src/elf.rs) | Checks a user program's ELF, lists its `PT_LOAD` segments | [elf.md](elf.md) |
 | [`kernel/src/port.rs`](../../kernel/src/port.rs) | `inb`/`outb`: I/O port access | [ports.md](ports.md) |
 | [`kernel/src/sync.rs`](../../kernel/src/sync.rs) | `SpinLock<T>` for global state; `without_interrupts`; `CpuShared<T>` for tables the CPU writes (GDT, IDT, TSS) | [spin-lock.md](spin-lock.md) |

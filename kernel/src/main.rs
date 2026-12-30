@@ -31,6 +31,7 @@ mod idt;
 mod input;
 mod port;
 mod power;
+mod process;
 mod ramdisk;
 mod ring;
 mod rtc;

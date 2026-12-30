@@ -93,7 +93,8 @@ flowchart TD
 | Loading | `user_entry` reads the program from the ramdisk ([ramdisk.md](ramdisk.md)), checks it ([elf.md](elf.md)), maps fresh zeroed frames and copies the file bytes through the direct map (CR0.WP: the kernel cannot write a read-only page itself) |
 | `enter_user` | Pushes SS, ESP, EFLAGS (0x202), CS, EIP and runs `iret`. The CS it pops has RPL 3, so the CPU drops to ring 3 and also pops SS:ESP. General registers are zeroed first, so no kernel address leaks |
 | Never returns | An interrupt from ring 3 starts at `esp0`, the top of this kernel stack, and overwrites what `user_entry` and `task_entry` left there |
-| The end | `finish` records the exit with interrupts off until the switch away, so nobody sees it while the task is still Ready |
+| Arguments | `user_entry` copies the command line (kept in the process entry, [process.md](process.md)) to the top of the user stack, 16-aligned, and below it `_start`'s cdecl arguments: a return address 0, the line's address, its length. ESP + 4 is 16-aligned at `_start`, as after a `call`; the registers stay zeroed |
+| The end | `finish` frees the pages, then with interrupts off until the switch away: records the exit, tells the process table (a zombie for its parent, or gone; [process.md](process.md)), gives the terminal back. Nobody sees the end while the task is still Ready. `NAME exited (CODE)` is printed only for a program without a parent; a parent learns it from `wait` |
 | Limit | A program that never ends (`loop {}`) runs until reboot: no command stops it yet (Ctrl+C comes in step 13e). Other programs and the command line go on |
 
 ## Entering the kernel from ring 3
@@ -113,24 +114,9 @@ turn the kernel's `iret` into a task switch.
 `int 0x80` goes through a trap gate with DPL 3 (type 0xEF): ring 3 may use it, and interrupts stay
 on, so a syscall runs as kernel code of the calling task and can be preempted.
 
-| Register | In | Out |
-|----------|----|-----|
-| EAX | Number | Result: ≥ 0, or −errno |
-| EBX, ECX, EDX | Arguments 1–3 | Unchanged |
-
-| # | Name | Arguments | Result |
-|---|------|-----------|--------|
-| 0 | `exit` | EBX = status | Does not return: pages freed, `NAME exited (STATUS)` printed, the task exits. From ring 0: −ENOSYS |
-| 1 | `write` | EBX = buffer, ECX = length | Bytes printed to the screen and COM1; −EFAULT (bad buffer), −EINVAL (length > 4096) |
-| 2 | `read` | EBX = fd, ECX = buffer, EDX = length | Step 13. fd 0, the keyboard: blocks until a key is there, then up to `length` bytes (at most 256 a call), as typed, no echo ([terminal.md](terminal.md)); 0 for length 0. −EBADF (other fds, until files come), −EFAULT (buffer not writable user memory, checked before blocking), −EINVAL (length > 4096) |
-| other | | | −ENOSYS (38) |
-
-**The pointer check** (`user::check_range`): the range does not wrap, ends at or below
-0xC0000000, and every page in it has PRESENT | U/S in both its PDE and its PTE
-(`paging::user_page`). The whole range is checked before anything is printed. Then `write` copies
-256 bytes at a time into a kernel buffer and prints. The pages cannot vanish between the check and
-the copy: only the process itself changes its user mappings (one task per process, no `munmap`),
-and only its own task frees them.
+EAX holds the number, EBX, ECX, EDX the arguments, and EAX the result (≥ 0, or −errno). The eight
+syscalls (`exit`, `write`, `read`, `open`, `close`, `listdir`, `exec`, `wait`), their errors and
+the pointer check are in [syscalls.md](syscalls.md).
 
 ## Killing a faulting program
 
@@ -165,6 +151,9 @@ ring 0 path. A double fault goes to its task gate as before and stops the machin
 | `port` | `in al, 0x60` | `killed: … #GP general protection (13)` |
 | `kmem` | Reads a byte at 0xC0100000 | `killed: … #PF page fault (14), error code 0x5, address 0xc0100000 (read, protection, user)` |
 | `readkey` | `read(0, buf, 1)`, exits with the byte | Blocks until a key; `readkey exited (120)` after `x` |
+| `cat NAME` | Opens NAME, reads it in 64-byte pieces, writes it to fd 1 | `cat exited (0)`; 1 with a message if NAME cannot be opened |
+| `ls` | `listdir` until 0, one name per line | `ls exited (11)`: the file count |
+| `parent [NAME …]` | `exec(NAME, default hello)`, `wait`; first checks `wait(0)` gives −ECHILD. `parent nowait NAME` exits at once | `parent exited (118)`: 100 + hello's 18; 200 + the exception if the child was killed |
 | `ownmem` | Counts its starts in a static, spins about 0.3 s, exits with the count | `ownmem exited (1)`; two at once: both 1 (each in its own PD) |
 
 Kernel tests in `user.rs` run each and check the exit (`user::exit_of(id)`, the last 8 kept), that

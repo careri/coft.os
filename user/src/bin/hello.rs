@@ -5,6 +5,6 @@
 
 user::entry!(main);
 
-fn main() -> i32 {
-    user::write(b"hello from ring 3\n")
+fn main(_args: &str) -> i32 {
+    user::write(user::STDOUT, b"hello from ring 3\n")
 }

@@ -6,7 +6,7 @@
 
 user::entry!(main);
 
-fn main() -> i32 {
+fn main(_args: &str) -> i32 {
     // SAFETY: none needed: the CPU refuses it (#PF), which is the point.
     unsafe { core::ptr::read_volatile(0xC010_0000 as *const u8) as i32 }
 }

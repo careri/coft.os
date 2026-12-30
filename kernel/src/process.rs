@@ -1,0 +1,298 @@
+//! Processes (step 13): a user program with its task, page directory, open files and parent.
+//!
+//! The table holds one entry per process, keyed by pid (= its task id). An entry outlives its task
+//! when the process has a parent that has not collected its status yet: a zombie. `exec` (a
+//! syscall) starts a child; `wait` blocks until the child ends and collects its status; a parent
+//! that ends releases its zombies and orphans its running children. See `docs/kernel/process.md`.
+
+use core::fmt;
+
+use crate::elf;
+use crate::paging;
+use crate::ramdisk::{self, File};
+use crate::sync::{without_interrupts, SpinLock};
+use crate::tasks::{self, WaitQueue, MAX_TASKS};
+
+/// Open files a process can have, 0-2 included.
+pub const MAX_FDS: usize = 8;
+/// Longest command line (`exec`, `run`).
+pub const LINE_MAX: usize = 128;
+
+/// What a file descriptor (fd) refers to. An fd is a small number a process uses to name
+/// something it reads or writes: an index into its own table of [`MAX_FDS`] entries. Every
+/// process starts with 0 (the keyboard), 1 and 2 (the screen); `open` gives the lowest free one
+/// (3 and up) for a ramdisk file, `close` frees it. The numbers are the process's own: fd 3 in one
+/// process and fd 3 in another are unrelated. See `docs/kernel/process.md`.
+#[derive(Clone, Copy)]
+pub enum Open {
+    /// fd 0: the keys ([`crate::terminal`]).
+    Keyboard,
+    /// fd 1 and 2: the screen and COM1.
+    Screen,
+    /// A ramdisk file and how far it has been read.
+    File { file: &'static File, offset: usize },
+}
+
+/// How a process ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Status {
+    /// `exit` with this code (or `main` returned it).
+    Exited(i32),
+    /// Killed by this CPU exception (0: Ctrl+C).
+    Killed(u32),
+}
+
+struct Process {
+    pid: u32,
+    parent: Option<u32>,
+    /// Set once it has ended, while its parent may still collect it.
+    zombie: Option<Status>,
+    file: &'static File,
+    fds: [Option<Open>; MAX_FDS],
+    /// The command line, until the child has loaded and copied it.
+    line: [u8; LINE_MAX],
+    line_length: usize,
+}
+
+static TABLE: SpinLock<[Option<Process>; MAX_TASKS]> = SpinLock::new([const { None }; MAX_TASKS]);
+/// Tasks blocked in [`wait`]: woken by every exit, each checks its own child.
+static EXITS: WaitQueue = WaitQueue::new();
+
+/// The table, locked with interrupts off.
+fn with<T>(action: impl FnOnce(&mut [Option<Process>; MAX_TASKS]) -> T) -> T {
+    without_interrupts(|| action(&mut TABLE.lock()))
+}
+
+fn find(table: &mut [Option<Process>; MAX_TASKS], pid: u32) -> Option<&mut Process> {
+    table.iter_mut().flatten().find(|process| process.pid == pid)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum SpawnError {
+    /// No such file in the ramdisk.
+    NotFound,
+    /// The file is not a program this kernel can load.
+    NotElf(elf::ElfError),
+    /// The command line is longer than [`LINE_MAX`], or empty.
+    BadLine,
+    /// Every table entry is taken (zombies keep theirs).
+    TableFull,
+    /// No frame for the page directory.
+    OutOfMemory,
+    Task(tasks::SpawnError),
+}
+
+impl fmt::Display for SpawnError {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            SpawnError::NotFound => f.write_str("no such program (run lists them)"),
+            SpawnError::NotElf(error) => write!(f, "bad ELF: {error}"),
+            SpawnError::BadLine => write!(f, "the command line is empty or over {LINE_MAX} bytes"),
+            SpawnError::TableFull => f.write_str("the process table is full"),
+            SpawnError::OutOfMemory => f.write_str("out of memory for a page directory"),
+            SpawnError::Task(error) => write!(f, "{error}"),
+        }
+    }
+}
+
+/// The program name of a command line: its first word.
+pub fn program_name(line: &str) -> &str {
+    line.split(' ').find(|word| !word.is_empty()).unwrap_or("")
+}
+
+/// Start the program named by the first word of `line` as a new process, child of `parent`
+/// (`None`: started by the kernel's `run`). `entry` is the task's entry (`user::user_entry`).
+/// The ELF is checked here, so a bad file fails at once; the child loads it itself. Returns the
+/// pid.
+pub fn spawn(line: &str, parent: Option<u32>, entry: extern "C" fn(usize)) -> Result<u32, SpawnError> {
+    if line.len() > LINE_MAX {
+        return Err(SpawnError::BadLine);
+    }
+    let name = program_name(line);
+    if name.is_empty() {
+        return Err(SpawnError::BadLine);
+    }
+    let file = ramdisk::find(name).ok_or(SpawnError::NotFound)?;
+    elf::parse(file.bytes()).map_err(SpawnError::NotElf)?;
+    // Interrupts off from here to the entry: the child cannot run before its entry is complete.
+    without_interrupts(|| {
+        let mut table = TABLE.lock();
+        let slot = table.iter().position(Option::is_none).ok_or(SpawnError::TableFull)?;
+        let directory = paging::new_directory().ok_or(SpawnError::OutOfMemory)?;
+        let pid = match tasks::spawn_in(file.name(), entry, 0, tasks::FLAGS_IF, directory) {
+            Ok(pid) => pid,
+            Err(error) => {
+                paging::free_directory(directory);
+                return Err(SpawnError::Task(error));
+            }
+        };
+        let mut fds = [None; MAX_FDS];
+        fds[0] = Some(Open::Keyboard);
+        fds[1] = Some(Open::Screen);
+        fds[2] = Some(Open::Screen);
+        let mut saved = [0u8; LINE_MAX];
+        saved[..line.len()].copy_from_slice(line.as_bytes());
+        table[slot] = Some(Process { pid, parent, zombie: None, file, fds, line: saved, line_length: line.len() });
+        Ok(pid)
+    })
+}
+
+/// The running process's program file and its command line, copied into `line`; `None` if the
+/// running task is not a process.
+pub fn start_info(line: &mut [u8; LINE_MAX]) -> Option<(&'static File, usize)> {
+    let pid = tasks::current_id();
+    with(|table| {
+        let process = find(table, pid)?;
+        line.copy_from_slice(&process.line);
+        Some((process.file, process.line_length))
+    })
+}
+
+/// Whether the running process was started by another one (its end is then reported by `wait`,
+/// not printed).
+pub fn has_parent() -> bool {
+    let pid = tasks::current_id();
+    with(|table| find(table, pid).is_some_and(|process| process.parent.is_some()))
+}
+
+/// The running process has ended with `status`: a zombie if its parent may still collect it, else
+/// gone. Its zombies go, its running children lose their parent, waiters are woken. Called with
+/// interrupts off by `user::finish`, just before `tasks::exit`.
+pub fn exited(status: Status) {
+    let pid = tasks::current_id();
+    with(|table| {
+        let parent = find(table, pid).and_then(|process| process.parent);
+        let parent_alive = parent.is_some_and(|p| find(table, p).is_some_and(|parent| parent.zombie.is_none()));
+        for entry in table.iter_mut() {
+            match entry {
+                Some(process) if process.pid == pid => {
+                    if parent_alive {
+                        process.zombie = Some(status);
+                        process.fds = [None; MAX_FDS];
+                    } else {
+                        *entry = None;
+                    }
+                }
+                Some(process) if process.parent == Some(pid) => {
+                    if process.zombie.is_some() {
+                        *entry = None; // nobody will collect it now
+                    } else {
+                        process.parent = None;
+                    }
+                }
+                _ => {}
+            }
+        }
+    });
+    tasks::wake_all(&EXITS);
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WaitError {
+    /// Not a child of the caller, or already collected.
+    NotAChild,
+}
+
+/// Block until the caller's child `pid` has ended; collect its status (the entry goes).
+pub fn wait(pid: u32) -> Result<Status, WaitError> {
+    let me = tasks::current_id();
+    let is_child = with(|table| find(table, pid).is_some_and(|process| process.parent == Some(me)));
+    if !is_child || pid == me {
+        return Err(WaitError::NotAChild);
+    }
+    let mut status = None;
+    tasks::wait_until(&EXITS, || {
+        status = with(|table| {
+            let entry = table.iter_mut().find(|entry| matches!(entry, Some(p) if p.pid == pid))?;
+            let ended = entry.as_ref()?.zombie?;
+            *entry = None;
+            Some(ended)
+        });
+        status.is_some()
+    });
+    Ok(status.unwrap())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FdError {
+    /// No such file.
+    NotFound,
+    /// All [`MAX_FDS`] in use.
+    TooMany,
+    /// Not an open fd (or not one for this).
+    BadFd,
+}
+
+/// Open the ramdisk file `name` for reading; returns the fd.
+pub fn open(name: &str) -> Result<u32, FdError> {
+    let file = ramdisk::find(name).ok_or(FdError::NotFound)?;
+    let pid = tasks::current_id();
+    with(|table| {
+        let process = find(table, pid).ok_or(FdError::BadFd)?;
+        let fd = process.fds.iter().position(Option::is_none).ok_or(FdError::TooMany)?;
+        process.fds[fd] = Some(Open::File { file, offset: 0 });
+        Ok(fd as u32)
+    })
+}
+
+/// Close `fd`.
+pub fn close(fd: u32) -> Result<(), FdError> {
+    let pid = tasks::current_id();
+    with(|table| {
+        let slot = find(table, pid).and_then(|process| process.fds.get_mut(fd as usize)).ok_or(FdError::BadFd)?;
+        slot.take().map(|_| ()).ok_or(FdError::BadFd)
+    })
+}
+
+/// What `fd` refers to in the running process.
+pub fn fd(fd: u32) -> Option<Open> {
+    let pid = tasks::current_id();
+    with(|table| find(table, pid).and_then(|process| process.fds.get(fd as usize).copied().flatten()))
+}
+
+/// Move a file fd's offset forward by `count` (after a read).
+pub fn advance(fd: u32, count: usize) {
+    let pid = tasks::current_id();
+    with(|table| {
+        if let Some(Some(Open::File { offset, .. })) = find(table, pid).and_then(|process| process.fds.get_mut(fd as usize)) {
+            *offset += count;
+        }
+    })
+}
+
+/// How many entries are in use (running processes and zombies), for the tests.
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn count() -> usize {
+    with(|table| table.iter().flatten().count())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test_case]
+    fn the_program_name_is_the_first_word() {
+        assert_eq!(program_name("cat hello.txt"), "cat");
+        assert_eq!(program_name("  ls  "), "ls");
+        assert_eq!(program_name(""), "");
+    }
+
+    #[test_case]
+    fn spawn_refuses_bad_lines_and_files() {
+        extern "C" fn never(_: usize) {}
+        assert_eq!(spawn("", None, never), Err(SpawnError::BadLine));
+        let long = [b'a'; LINE_MAX + 1];
+        assert_eq!(spawn(core::str::from_utf8(&long).unwrap(), None, never), Err(SpawnError::BadLine));
+        assert_eq!(spawn("nosuch", None, never), Err(SpawnError::NotFound));
+        assert!(matches!(spawn("hello.txt", None, never), Err(SpawnError::NotElf(_))));
+        assert_eq!(count(), 0, "nothing added");
+    }
+
+    #[test_case]
+    fn task_0_is_not_a_process() {
+        assert_eq!(fd(1).map(|_| ()), None);
+        assert_eq!(open("hello.txt"), Err(FdError::BadFd));
+        assert_eq!(close(0), Err(FdError::BadFd));
+        assert_eq!(wait(1), Err(WaitError::NotAChild));
+    }
+}

@@ -6,7 +6,7 @@
 
 user::entry!(main);
 
-fn main() -> i32 {
+fn main(_args: &str) -> i32 {
     // SAFETY: only a pointer for the kernel to check; nothing here reads it.
-    unsafe { user::write_raw(0xC010_0000 as *const u8, 16) }
+    unsafe { user::write_raw(user::STDOUT, 0xC010_0000 as *const u8, 16) }
 }

@@ -14,6 +14,10 @@ over COM1:
   * `run ownmem`: its own address space, `ownmem exited (1)`
   * `run readkey`, then `x`: the program has the keys (foreground) and blocks in `read` until the
     key comes; `readkey exited (120)`, then the prompt again
+  * `run cat hello.txt`: the file's lines (open, read, write; the argument names the file)
+  * `run ls`: the ramdisk's names, `ls exited (11)` (the file count)
+  * `run parent`: `exec` starts hello as its child, `wait` collects 18: `parent exited (118)`;
+    hello's own end is not printed (it has a parent)
   * `run hello.txt`: a text file, refused as a bad ELF
   * after each, `uptime` (the kernel goes on); at the end `ps` (only kmain)
 
@@ -31,9 +35,12 @@ from qemu_session import QemuSession, kernel_path, main_wrapper
 from test_command_line import answer, boot, check, typed
 from test_tasks import ps_names, uptime
 
-PROGRAMS = ["hello", "badptr", "cli", "port", "kmem", "ownmem", "readkey"]
+PROGRAMS = ["hello", "badptr", "cli", "port", "kmem", "ownmem", "readkey", "cat", "ls", "parent"]
 FILES = ["hello.txt"]
-# What ends each program, after the optional prompt the line may follow.
+# The command lines typed after `run`, in order.
+RUNS = ["hello", "badptr", "cli", "port", "kmem", "ownmem", "readkey", "cat hello.txt", "ls", "parent",
+        "hello.txt"]
+# What ends each run, after the optional prompt the line may follow.
 ENDS = {
     "hello": r"hello exited \(18\)",
     "badptr": r"badptr exited \(-14\)",
@@ -43,6 +50,9 @@ ENDS = {
             r"address 0xc0100000 \(read, protection, user\)",
     "ownmem": r"ownmem exited \(1\)",
     "readkey": r"readkey exited \(120\)",
+    "cat hello.txt": r"cat exited \(0\)",
+    "ls": r"ls exited \(11\)",
+    "parent": r"parent exited \(118\)",
     "hello.txt": r"run: hello\.txt: bad ELF: no ELF magic",
 }
 # Typed while the program runs (it has the keys).
@@ -71,15 +81,20 @@ def test() -> int:
     with QemuSession(kernel, serial_socket=True) as session:
         boot(session)
         listed = [m.group(1) for m in LISTED.finditer("\n".join(answer(session, typed(session, "run\r"))))]
-        results = {name: run_program(session, name) for name in PROGRAMS + FILES}
+        results = {line: run_program(session, line) for line in RUNS}
         after = ps_names(session)
         serial = session.serial_output()
 
-    checks = {"run: lists the seven programs and hello.txt": listed == PROGRAMS + FILES,
+    checks = {"run: lists the ten programs and hello.txt": listed == PROGRAMS + FILES,
               "hello: printed its line": re.search(r"^(?:> )?hello from ring 3$", results["hello"][0], re.MULTILINE) is not None,
               "badptr: printed nothing": "badptr exited (-14)" in results["badptr"][0]
                                          and "from ring 3" not in results["badptr"][0]}
-    for name in PROGRAMS + FILES:
+    checks["cat: printed hello.txt"] = "Hello from the ramdisk." in results["cat hello.txt"][0]
+    checks["ls: listed every file"] = all(re.search(rf"^(?:> )?{re.escape(name)}$", results["ls"][0], re.MULTILINE)
+                                          for name in PROGRAMS + FILES)
+    checks["parent: its child printed, its child's end not reported"] = (
+        "hello from ring 3" in results["parent"][0] and "hello exited" not in results["parent"][0])
+    for name in RUNS:
         checks[f"{name}: ended as expected, the kernel goes on (uptime answers)"] = results[name][1] is not None
     checks["ps after: only kmain"] = after == ["kmain"]
     ok = check(checks)

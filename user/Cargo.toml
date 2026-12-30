@@ -44,3 +44,18 @@ bench = false
 name = "readkey"
 test = false
 bench = false
+
+[[bin]]
+name = "cat"
+test = false
+bench = false
+
+[[bin]]
+name = "ls"
+test = false
+bench = false
+
+[[bin]]
+name = "parent"
+test = false
+bench = false
