@@ -77,6 +77,11 @@ but reaches it as the byte 0x03 on fd 0 ([user-mode.md](../kernel/user-mode.md#c
 A program started without being waited for (`parent nowait spin`) runs on as an orphan once its
 parent ended: Ctrl+C at the prompt gives 0x03 to the shell. There is no `kill` command yet.
 
+Syscall 8 is open to every program. A program in mode 1 that never reads fd 0 (a bug, or a hung
+shell) ignores Ctrl+C: the 0x03 only waits in the ring. As the foreground program it also has the
+keys, so the kernel command line cannot be reached either: only a reboot ends it. `sh` always reads,
+so it does not happen today; a key the kernel always keeps for itself would be the fix.
+
 `sh` run from `sh` works: the inner one is a child, and Ctrl+C at its prompt reaches the inner one
 (the end of the `wait` chain).
 

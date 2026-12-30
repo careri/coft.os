@@ -122,6 +122,8 @@ fn run(line: &str) -> Option<i32> {
             user::print_number(code);
             print("]\n");
         }
+        // Only −EINTR could come here, and a kill request ends the shell before it prints: not
+        // reachable in practice, kept so an error is never silent.
         Err(error) => {
             print("sh: wait: error ");
             user::print_number(error);

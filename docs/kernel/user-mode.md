@@ -95,7 +95,7 @@ flowchart TD
 | Never returns | An interrupt from ring 3 starts at `esp0`, the top of this kernel stack, and overwrites what `user_entry` and `task_entry` left there |
 | Arguments | `user_entry` copies the command line (kept in the process entry, [process.md](process.md)) to the top of the user stack, 16-aligned, and below it `_start`'s cdecl arguments: a return address 0, the line's address, its length. ESP + 4 is 16-aligned at `_start`, as after a `call`; the registers stay zeroed |
 | The end | `finish` frees the pages, then with interrupts off until the switch away: records the exit, tells the process table (a zombie for its parent, or gone; [process.md](process.md)), gives the terminal back. Nobody sees the end while the task is still Ready. `NAME exited (CODE)` is printed only for a program without a parent; a parent learns it from `wait` |
-| A program that never ends | Ctrl+C ends the foreground program and what it started (below); a program that is not in the foreground and never ends (an orphan whose parent ended on its own, such as `parent nowait spin`) runs until reboot: there is no `kill` command yet. Other programs and the command line go on meanwhile |
+| A program that never ends | Ctrl+C ends the foreground program and what it started (below); a program that is not in the foreground and never ends (an orphan whose parent ended on its own, such as `parent nowait spin`) runs until reboot: there is no `kill` command yet. So does a foreground program in mode Byte (below) that never reads fd 0: Ctrl+C only puts 0x03 in the ring, and the command line does not have the keys. Other programs and the command line go on meanwhile |
 
 ## Entering the kernel from ring 3
 

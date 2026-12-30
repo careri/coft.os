@@ -21,7 +21,6 @@ Exits 0 if all checks pass, 1 if a check fails, 2 if the kernel or a tool is mis
 """
 
 import sys
-import time
 
 from qemu_session import QemuSession, kernel_path, main_wrapper
 from test_command_line import PROMPT, boot, check
@@ -30,15 +29,21 @@ from test_user import FILES, PROGRAMS, SPINNING
 
 SH_PROMPT = "$ "
 LONG = "x" * 130
-# The kernel's key ring holds 64 bytes: longer text is typed in parts, with time for the shell to read.
+# The kernel's key ring holds 64 bytes: longer text is typed in parts, each once the shell has
+# echoed everything before it (so the ring is empty again, however slow the host).
 CHUNK = 32
+# The shell keeps (and echoes) at most this many bytes of a line.
+LINE_KEPT = 127
 
 
 def type_text(session: QemuSession, text: str) -> None:
+    start = len(session.serial_output())
     for at in range(0, len(text), CHUNK):
         session.serial_write(text[at:at + CHUNK])
-        if at + CHUNK < len(text):
-            time.sleep(0.2)
+        typed = text[:at + CHUNK]
+        if len(typed) < len(text) and typed.isprintable():
+            echo = typed[:LINE_KEPT]
+            session.wait_for_serial(lambda out: echo in out[start:], f"the echo of {len(echo)} bytes")
 
 
 def shell(session: QemuSession, text: str, prompts: int = 1, wait_for: str | None = None) -> str:

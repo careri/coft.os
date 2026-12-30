@@ -13,7 +13,7 @@ One boot with COM1 on a socket (run.py builds the programs and packs them into t
 to `kernel::boot_done`, then to the kernel prompt `> `. `run sh` is typed, then lines at the shell's
 prompt `$ `. Each line's output is the COM1 text up to the next `$ `.
 
-The kernel's key ring holds 64 bytes, so text is typed in parts of 32 bytes, 0.2 s apart.
+The kernel's key ring holds 64 bytes, so text is typed in parts of 32 bytes, each once the shell has echoed all before it.
 
 | # | Typed | Expected |
 |---|-------|----------|
