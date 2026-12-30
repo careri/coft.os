@@ -334,6 +334,7 @@ fn unmap_locked(paging: &Paging, virtual_address: u32) -> Result<Frame, MapError
 }
 
 /// Physical end of the direct map.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn direct_end() -> u32 {
     with(|paging| paging.direct_end)
 }

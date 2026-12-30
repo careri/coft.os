@@ -13,6 +13,7 @@
 // `Box`, `Vec`, `String` (step 10): the global allocator is in `heap`.
 extern crate alloc;
 
+mod ata;
 mod boot;
 mod command_line;
 mod console;
@@ -32,12 +33,12 @@ mod input;
 mod port;
 mod power;
 mod process;
-mod ramdisk;
 mod ring;
 mod rtc;
 mod serial;
 mod sync;
 mod syscall;
+mod tarfs;
 mod tasks;
 mod terminal;
 #[cfg(test)]
@@ -76,7 +77,7 @@ pub extern "C" fn kmain(magic: u32, multiboot_info: u32) -> ! {
     let direct_end = paging::init(); // the low identity mapping is gone from here on
     heap::init();
     tasks::init(); // kmain becomes task 0
-    ramdisk::init(); // the files: programs and data (step 13)
+    tarfs::init(); // the disk and its files: programs and data (steps 13, 13f)
 
     #[cfg(test)]
     test_main(); // runs every #[test_case], then exits QEMU

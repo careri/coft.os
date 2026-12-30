@@ -1,4 +1,4 @@
-//! `ls`: one line per ramdisk file (`listdir` until it gives 0). Exits with the file count.
+//! `ls`: one line per file on the disk (`listdir` until it gives 0). Exits with the file count.
 
 #![no_std]
 #![no_main]

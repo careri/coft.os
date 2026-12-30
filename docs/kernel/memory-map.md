@@ -7,8 +7,6 @@ Where things are in the first megabytes of a PC's physical memory, and where the
  RAM top    ┌──────────────────────────────┐  32 MiB with run.py's -m 32M
             │ free memory                  │  handed out by the frame allocator (step 8)
             │ cmdline, loader name strings │  QEMU puts them here; reserved
-            │ modules (the ramdisk)        │  run.py's -initrd (step 13); reserved. Must stay small:
-            │                              │  paging::init needs frames below 4 MiB
  ~kernel end├──────────────────────────────┤  __kernel_end
             │ .bss  (boot stack, bitmaps)  │
             │ .data                        │

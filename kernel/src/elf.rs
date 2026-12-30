@@ -2,7 +2,9 @@
 //!
 //! Only what the user programs need: a static `ET_EXEC` for i386, little-endian, whose `PT_LOAD`
 //! segments all lie in the user program window. Mapping the pages is `user`'s job; this file
-//! touches no memory but the bytes it is given. See `docs/kernel/elf.md`.
+//! touches no memory but the bytes it is given. Since step 13f a program is on the disk, so
+//! [`parse_headers`] gets only its first page (the ELF and program headers) and its size. See
+//! `docs/kernel/elf.md`.
 
 use core::fmt;
 
@@ -11,6 +13,8 @@ pub const PROGRAM_START: u32 = 0x0040_0000;
 pub const PROGRAM_END: u32 = 0x0080_0000;
 /// Most `PT_LOAD` segments kept; the linker script makes four at most.
 pub const MAX_SEGMENTS: usize = 8;
+/// The headers must lie in this much of the file: the first page, which the loader reads.
+pub const FIRST_PAGE: usize = 4096;
 
 const HEADER_SIZE: usize = 52;
 const PROGRAM_HEADER_SIZE: usize = 32;
@@ -82,7 +86,7 @@ impl fmt::Display for ElfError {
             ElfError::BadVersion => "not ELF version 1",
             ElfError::NotExecutable => "not an executable (ET_EXEC)",
             ElfError::WrongMachine => "not for i386",
-            ElfError::HeadersOutsideFile => "program headers outside the file",
+            ElfError::HeadersOutsideFile => "program headers outside the file's first page",
             ElfError::TooManySegments => "too many PT_LOAD segments",
             ElfError::SegmentOutsideFile => "a segment's bytes lie outside the file",
             ElfError::FileLargerThanMemory => "a segment's file size is larger than its memory size",
@@ -101,9 +105,12 @@ fn u32_at(bytes: &[u8], offset: usize) -> u32 {
     u32::from_le_bytes([bytes[offset], bytes[offset + 1], bytes[offset + 2], bytes[offset + 3]])
 }
 
-/// Check `bytes` as a user program and list its `PT_LOAD` segments. Other segment types (the
-/// stack note, `PT_PHDR`) are ignored.
-pub fn parse(bytes: &[u8]) -> Result<Image, ElfError> {
+/// Check a user program from its first bytes (`bytes`: at most [`FIRST_PAGE`], fewer for a short
+/// file) and its `file_size`, and list its `PT_LOAD` segments. The ELF and program headers must
+/// lie in `bytes`; every segment's file part inside `file_size`. Other segment types (the stack
+/// note, `PT_PHDR`) are ignored.
+pub fn parse_headers(bytes: &[u8], file_size: usize) -> Result<Image, ElfError> {
+    debug_assert!(bytes.len() <= file_size);
     if bytes.len() < HEADER_SIZE {
         return Err(ElfError::TooShort);
     }
@@ -149,7 +156,7 @@ pub fn parse(bytes: &[u8]) -> Result<Image, ElfError> {
             writable: flags & PF_W != 0,
             executable: flags & PF_X != 0,
         };
-        if segment.offset.checked_add(segment.file_size).is_none_or(|end| end as usize > bytes.len()) {
+        if segment.offset.checked_add(segment.file_size).is_none_or(|end| end as usize > file_size) {
             return Err(ElfError::SegmentOutsideFile);
         }
         if segment.file_size > segment.memory_size {
@@ -209,12 +216,12 @@ mod tests {
     fn with(change: impl FnOnce(&mut [u8; 100])) -> Result<Image, ElfError> {
         let mut file = good();
         change(&mut file);
-        parse(&file)
+        parse_headers(&file, file.len())
     }
 
     #[test_case]
     fn the_elf_loader_reads_a_good_file() {
-        let image = parse(&good()).unwrap();
+        let image = parse_headers(&good(), 100).unwrap();
         assert_eq!(image.entry, PROGRAM_START + 4);
         assert_eq!(image.segments(), &[Segment { address: PROGRAM_START, memory_size: 32, offset: 84,
                                                  file_size: 16, writable: false, executable: true }]);
@@ -222,7 +229,7 @@ mod tests {
 
     #[test_case]
     fn the_elf_loader_refuses_bad_files() {
-        assert_eq!(parse(&good()[..40]).unwrap_err(), ElfError::TooShort);
+        assert_eq!(parse_headers(&good()[..40], 40).unwrap_err(), ElfError::TooShort);
         assert_eq!(with(|f| f[1] = b'X').unwrap_err(), ElfError::BadMagic);
         assert_eq!(with(|f| f[4] = 2).unwrap_err(), ElfError::Not32Bit);
         assert_eq!(with(|f| f[5] = 2).unwrap_err(), ElfError::NotLittleEndian);
@@ -237,5 +244,13 @@ mod tests {
         assert_eq!(with(|f| put32(f, 52, 6)).unwrap_err(), ElfError::NoSegments);
         assert_eq!(with(|f| put32(f, 24, PROGRAM_START + 32)).unwrap_err(), ElfError::EntryNotExecutable);
         assert_eq!(with(|f| put32(f, 76, 4)).unwrap_err(), ElfError::EntryNotExecutable);
+    }
+    #[test_case]
+    fn elf_headers_must_be_in_the_first_page() {
+        let file = good();
+        // Only the headers given (84 bytes), the segment's bytes beyond them but inside the file.
+        assert!(parse_headers(&file[..84], 100).is_ok());
+        assert_eq!(parse_headers(&file[..84], 99).unwrap_err(), ElfError::SegmentOutsideFile, "past the file's end");
+        assert_eq!(parse_headers(&file[..80], 100).unwrap_err(), ElfError::HeadersOutsideFile, "headers cut off");
     }
 }

@@ -48,7 +48,7 @@ offsets 0–8191, ELF headers included. `0x1BADB002` is a magic number, not an a
 | Field | Value | Meaning |
 |-------|-------|---------|
 | `magic` | `0x1BADB002` | "This is a Multiboot 1 kernel" |
-| `flags` | `0x00000003` | Bit 0: load modules (the step 13 ramdisk) on 4 KiB boundaries. Bit 1: give us the memory map |
+| `flags` | `0x00000003` | Bit 0: load modules on 4 KiB boundaries (none since step 13f). Bit 1: give us the memory map |
 | `checksum` | `-(magic + flags)` | The three fields add up to 0, so a random match is unlikely |
 
 Because the kernel is an ELF file, the loader reads load addresses and the entry point from the

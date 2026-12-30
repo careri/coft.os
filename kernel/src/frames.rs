@@ -255,8 +255,9 @@ pub fn available_end() -> u64 {
     })
 }
 
-/// The Multiboot modules (the user programs, step 12): a copy, and how many there are. A copy,
-/// not a `Vec`: the heap may take this lock when it grows.
+/// The Multiboot modules: a copy, and how many there are. A copy, not a `Vec`: the heap may take
+/// this lock when it grows. Unused since step 13f (the files are on a disk), kept for a later module.
+#[allow(dead_code)]
 pub fn modules() -> ([multiboot::Module; multiboot::MAX_MODULES], usize) {
     with(|memory| {
         let modules = memory.info.modules();

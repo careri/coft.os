@@ -226,6 +226,7 @@
     "stc": {"name": "set carry flag", "does": "sets CF = 1.", "this": "CF = 1", "operands": [], "reads": [], "writes": ["CF"], "values": {"CF": 1}},
 
     "in": {"name": "input from port", "does": "reads a byte (AL), word (AX) or doubleword (EAX) from an I/O port: a register of a device such as the serial port or the keyboard controller. The port is a constant, or DX.", "this": "reads {1} from I/O port {2}", "operands": ["w", "r"], "reads": ["port"], "writes": []},
+    "ins": {"name": "input string from port", "does": "reads a byte, word or doubleword from the I/O port in DX to ES:EDI, then moves EDI on by the size (down if DF = 1). With `rep`: ECX times, which reads a block from a device, such as an ATA sector's 256 words.", "this": "reads I/O port {2} into {1} and moves EDI on", "operands": ["w", "r"], "reads": ["port", "edi", "es", "DF"], "writes": ["edi", "memory"]},
     "out": {"name": "output to port", "does": "writes AL, AX or EAX to an I/O port: a register of a device. The port is a constant, or DX.", "this": "writes {2} to I/O port {1}", "operands": ["r", "r"], "reads": [], "writes": ["port"]},
 
     "stos": {"name": "store string", "does": "writes AL, AX or EAX to ES:EDI, then moves EDI on by the size (down if DF = 1). With `rep`: ECX times, which fills memory (memset).", "this": "writes {2} to {1} and moves EDI on", "operands": ["w", "r"], "reads": ["edi", "es", "DF"], "writes": ["edi", "memory"]},

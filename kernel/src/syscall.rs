@@ -10,7 +10,7 @@
 
 use crate::interrupts::Frame;
 use crate::process::{self, FdError, Open, Status, WaitError, LINE_MAX};
-use crate::{ramdisk, user};
+use crate::{tarfs, user};
 
 pub const EXIT: u32 = 0;
 pub const WRITE: u32 = 1;
@@ -23,6 +23,7 @@ pub const WAIT: u32 = 7;
 
 pub const ENOENT: i32 = 2;
 pub const EINTR: i32 = 4;
+pub const EIO: i32 = 5;
 pub const ENOEXEC: i32 = 8;
 pub const EBADF: i32 = 9;
 pub const ECHILD: i32 = 10;
@@ -109,7 +110,8 @@ fn write(fd: u32, buffer: u32, length: u32) -> i32 {
 }
 
 /// Read up to `length` bytes (at most 256 a call) from `fd` into `buffer`. fd 0, the keyboard:
-/// blocks until a key is there ([`crate::terminal::read`]). A file: from its offset; 0 at the end.
+/// blocks until a key is there ([`crate::terminal::read`]). A file: from its offset, read from the
+/// disk; 0 at the end, -EIO if the disk fails.
 /// The buffer is checked writable before anything else.
 fn read(fd: u32, buffer: u32, length: u32) -> i32 {
     let open = match process::fd(fd) {
@@ -132,19 +134,19 @@ fn read(fd: u32, buffer: u32, length: u32) -> i32 {
             count as i32
         }
         Open::File { file, offset } => {
-            let bytes = file.bytes();
-            let part = &bytes[offset.min(bytes.len())..][..size.min(bytes.len().saturating_sub(offset))];
-            copy_out(buffer, part);
-            process::advance(fd, part.len());
-            part.len() as i32
+            let mut chunk = [0u8; CHUNK];
+            let Ok(count) = file.read_at(offset, &mut chunk[..size]) else { return -EIO };
+            copy_out(buffer, &chunk[..count]);
+            process::advance(fd, count);
+            count as i32
         }
         Open::Screen => -EBADF,
     }
 }
 
-/// Open the ramdisk file named by `length` bytes at `path`; returns the fd.
+/// Open the file on the disk named by `length` bytes at `path`; returns the fd.
 fn open(path: u32, length: u32) -> i32 {
-    let mut name = [0u8; ramdisk::NAME_MAX];
+    let mut name = [0u8; tarfs::NAME_MAX];
     let name = match copy_in(path, length, &mut name, -ENAMETOOLONG) {
         Ok(name) => name,
         Err(error) => return error,
@@ -164,9 +166,9 @@ fn close(fd: u32) -> i32 {
     }
 }
 
-/// The name of ramdisk file `index`, copied to `buffer`; returns its length, 0 past the last file.
+/// The name of the disk's file `index`, copied to `buffer`; returns its length, 0 past the last file.
 fn listdir(index: u32, buffer: u32, length: u32) -> i32 {
-    let Some(file) = ramdisk::files().get(index as usize) else { return 0 };
+    let Some(file) = tarfs::files().get(index as usize) else { return 0 };
     let name = file.name().as_bytes();
     if name.len() > length as usize {
         return -EINVAL;
@@ -189,6 +191,7 @@ fn exec(line: u32, length: u32) -> i32 {
         Ok(pid) => pid as i32,
         Err(process::SpawnError::NotFound) => -ENOENT,
         Err(process::SpawnError::NotElf(_)) => -ENOEXEC,
+        Err(process::SpawnError::Disk(_)) => -EIO,
         Err(process::SpawnError::BadLine) => -EINVAL,
         Err(process::SpawnError::TableFull | process::SpawnError::Task(crate::tasks::SpawnError::TooManyTasks)) => -EAGAIN,
         Err(process::SpawnError::OutOfMemory | process::SpawnError::Task(crate::tasks::SpawnError::OutOfMemory)) => -ENOMEM,
@@ -252,7 +255,7 @@ mod tests {
         assert_eq!(call(READ, 3, 0, 0), -EBADF, "task 0 has no open files");
         assert_eq!(call(READ, 0, 0xC010_0000, 1), -EFAULT, "checked before blocking");
         assert_eq!(call(OPEN, 0xC010_0000, 5, 0), -EFAULT);
-        assert_eq!(call(OPEN, 0, ramdisk::NAME_MAX as u32 + 1, 0), -ENAMETOOLONG);
+        assert_eq!(call(OPEN, 0, tarfs::NAME_MAX as u32 + 1, 0), -ENAMETOOLONG);
         assert_eq!(call(CLOSE, 0, 0, 0), -EBADF);
         assert_eq!(call(LISTDIR, 0, 0xC010_0000, 32), -EFAULT);
         assert_eq!(call(LISTDIR, 0, 0, 2), -EINVAL, "hello needs 5 bytes");

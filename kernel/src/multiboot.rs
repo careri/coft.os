@@ -77,7 +77,7 @@ impl Range {
 /// The longest module name kept: the last part of its path, up to the first space.
 pub const MAX_NAME: usize = 32;
 
-/// A module the loader put in memory (step 12: the user programs, from `run.py`'s `-initrd`).
+/// A module the loader put in memory (steps 12-13: the user programs, from `run.py`'s `-initrd`; since step 13f none).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Module {
     pub range: Range,
@@ -89,6 +89,7 @@ impl Module {
     pub const EMPTY: Module = Module { range: Range::EMPTY, name: [0; MAX_NAME], name_length: 0 };
 
     /// The file name: QEMU gives the path as typed (`target/…/hello`), this keeps `hello`.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn name(&self) -> &str {
         core::str::from_utf8(&self.name[..self.name_length]).unwrap_or("?")
     }
@@ -226,6 +227,7 @@ impl Info {
     }
 
     /// The modules the loader put in memory (step 12: the user programs).
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn modules(&self) -> &[Module] {
         &self.modules[..self.module_count]
     }

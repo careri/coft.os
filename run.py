@@ -29,11 +29,12 @@ A debug option (--gdb, --gdb-socket, --monitor-socket, --trace, --exec-log, --se
 mode off, so a failing test kernel can be debugged: it boots as usual, the tests run, and QEMU
 exits with 33 or 35 as its own status. `--test` with a debug option is an error.
 
-User programs (steps 12 and 13): before booting, run.py builds the `user` crate (`cargo build -p
+User programs (steps 12, 13, 13f): before booting, run.py builds the `user` crate (`cargo build -p
 user`, in its own target directory target/user, so it never waits for the lock of a running `cargo
 test`), packs every program ELF and the files in user/files/ into one tar archive,
-target/user/ramdisk.tar, and passes it to QEMU with `-initrd`: QEMU's Multiboot loader puts it in
-memory as a module, the kernel's ramdisk. --no-user boots without it.
+target/user/disk.tar, and gives it to QEMU as the primary IDE disk (`-drive ...,snapshot=on`: the
+guest's writes go to a temporary file, never to disk.tar). The kernel reads it with ATA PIO.
+--no-user boots without a disk.
 
 Before booting, tools/check_elf.py must pass: QEMU's -cpu 486 does not trap every instruction a
 486 lacks, so the static check is the only reliable one.
@@ -64,9 +65,9 @@ TEST_TIMEOUT = 60                   # seconds
 USER_CRATE = ROOT / "user"
 USER_TARGET = ROOT / "target" / "user"           # its own target directory: no lock shared with cargo test
 USER_PROGRAMS_DIR = USER_TARGET / "i486-os" / "debug"
-USER_FILES = USER_CRATE / "files"                # data files for the ramdisk
-RAMDISK = USER_TARGET / "ramdisk.tar"
-RAMDISK_NAME_MAX = 31                            # the kernel's ramdisk keeps names up to 31 bytes
+USER_FILES = USER_CRATE / "files"                # data files for the disk
+DISK = USER_TARGET / "disk.tar"
+DISK_NAME_MAX = 31                               # the kernel's tarfs keeps names up to 31 bytes
 DEBUG_OPTIONS = "--gdb, --gdb-socket, --monitor-socket, --trace, --exec-log, --serial-file, --serial-socket"
 
 
@@ -94,20 +95,22 @@ def user_programs() -> list[str]:
     return paths
 
 
-def build_ramdisk(programs: list[str], files_dir: Path = USER_FILES, out: Path = RAMDISK) -> str:
+def build_disk(programs: list[str], files_dir: Path = USER_FILES, out: Path = DISK) -> str:
     """Pack the programs, then the files in `files_dir` (sorted), into a ustar archive at `out`
     and return its path. Flat names; mtime, owner and mode fixed, so the same input gives the same
-    bytes. Raises ValueError for a name the kernel would skip (too long) or a name given twice."""
+    bytes. The archive is written to `out`.tmp and renamed, so a QEMU still reading the old disk
+    keeps a whole file. Raises ValueError for a name the kernel would skip (too long) or a name
+    given twice."""
     entries = [Path(path) for path in programs]
     if files_dir.is_dir():
         entries += sorted(path for path in files_dir.iterdir() if path.is_file())
     names = [path.name for path in entries]
     for name in names:
-        if len(name.encode()) > RAMDISK_NAME_MAX:
-            raise ValueError(f"ramdisk name longer than {RAMDISK_NAME_MAX} bytes: {name}")
+        if len(name.encode()) > DISK_NAME_MAX:
+            raise ValueError(f"disk file name longer than {DISK_NAME_MAX} bytes: {name}")
     duplicates = sorted({name for name in names if names.count(name) > 1})
     if duplicates:
-        raise ValueError("ramdisk names given twice: " + ", ".join(duplicates))
+        raise ValueError("disk file names given twice: " + ", ".join(duplicates))
     buffer = io.BytesIO()
     with tarfile.open(fileobj=buffer, mode="w", format=tarfile.USTAR_FORMAT) as archive:
         for path in entries:
@@ -120,7 +123,9 @@ def build_ramdisk(programs: list[str], files_dir: Path = USER_FILES, out: Path =
             info.uname = info.gname = ""
             archive.addfile(info, io.BytesIO(data))
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_bytes(buffer.getvalue())
+    temporary = out.with_name(out.name + ".tmp")
+    temporary.write_bytes(buffer.getvalue())
+    temporary.replace(out)
     return str(out)
 
 
@@ -146,7 +151,7 @@ def qemu_args(kernel: str, gdb: bool, trace: bool, headless: bool, serial_file: 
               exec_log: str | None = None, one_insn: bool = False, dfilter: str | None = None,
               gdb_socket: str | None = None, test: bool = False,
               monitor_socket: str | None = None, serial_socket: str | None = None,
-              modules: list[str] | None = None) -> list[str]:
+              disk: str | None = None) -> list[str]:
     args = [
         QEMU,
         "-cpu", "486",
@@ -156,10 +161,12 @@ def qemu_args(kernel: str, gdb: bool, trace: bool, headless: bool, serial_file: 
         "-no-reboot",
         "-device", f"isa-debug-exit,iobase={DEBUG_EXIT_PORT},iosize=0x04",
     ]
-    if modules:
-        if any("," in path for path in modules):
-            raise ValueError("a module path must not contain ',' (the -initrd separator)")
-        args += ["-initrd", ",".join(modules)]
+    if disk:
+        if "," in disk:
+            raise ValueError("the disk path must not contain ',' (the -drive separator)")
+        # snapshot=on: the guest's writes go to a temporary file. (readonly=on would be the plain
+        # choice, but QEMU refuses it for an IDE disk.)
+        args += ["-drive", f"file={disk},format=raw,if=ide,index=0,media=disk,snapshot=on"]
     if headless or test:
         args += ["-display", "none"]
     if test and (gdb or gdb_socket or monitor_socket or trace or exec_log or serial_file or serial_socket):
@@ -239,7 +246,7 @@ def main() -> int:
                         help="test mode even if the file name has no cargo test hash")
     parser.add_argument("--timeout", type=float, default=TEST_TIMEOUT, metavar="SECONDS",
                         help=f"test mode: fail after this long (default {TEST_TIMEOUT})")
-    parser.add_argument("--no-user", action="store_true", help="do not build or load the user programs (the ramdisk)")
+    parser.add_argument("--no-user", action="store_true", help="do not build the user programs; boot without a disk")
     opts = parser.parse_args()
 
     if not shutil.which(QEMU):
@@ -268,14 +275,14 @@ def main() -> int:
     # A debug option on a test build: boot it as usual, so gdb (or the visualiser) can drive it.
     test = opts.test or (is_test_kernel(opts.kernel) and not debugging)
     try:
-        modules = [] if opts.no_user else [build_ramdisk(user_programs())]
+        disk = None if opts.no_user else build_disk(user_programs())
     except (RuntimeError, ValueError) as error:
         print(f"run.py: {error}", file=sys.stderr)
         return 2
     try:
         args = qemu_args(opts.kernel, opts.gdb, opts.trace, opts.headless, opts.serial_file,
                          opts.exec_log, opts.one_insn, opts.dfilter, opts.gdb_socket, test,
-                         opts.monitor_socket, opts.serial_socket, modules)
+                         opts.monitor_socket, opts.serial_socket, disk)
     except ValueError as error:
         parser.error(str(error))
     print(" ".join(args), file=sys.stderr)

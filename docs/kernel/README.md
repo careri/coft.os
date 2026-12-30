@@ -28,13 +28,14 @@ The kernel binary itself, step by step (see [steps.md](../steps.md)).
 | [`kernel/src/paging.rs`](../../kernel/src/paging.rs) | Paging: the kernel page directory, the direct map, read-only code, the guard page, `map`/`unmap`/`translate` | [paging.md](paging.md) |
 | [`kernel/src/heap.rs`](../../kernel/src/heap.rs), [`heap/free_list.rs`](../../kernel/src/heap/free_list.rs), [`heap/bump.rs`](../../kernel/src/heap/bump.rs) | The kernel heap: the window at 0xF0000000, the global allocator, growth; the free list; the bump allocator (tests only) | [heap.md](heap.md) |
 | [`kernel/src/tasks.rs`](../../kernel/src/tasks.rs) | Kernel tasks: the table, `switch_stacks`, `task_entry`, spawn/yield/exit, the round-robin scheduler, `ps` | [tasks.md](tasks.md) |
-| [`kernel/src/ramdisk.rs`](../../kernel/src/ramdisk.rs) | The ramdisk: the tar module's headers, the file table, `files`/`find` | [ramdisk.md](ramdisk.md) |
+| [`kernel/src/ata.rs`](../../kernel/src/ata.rs) | The ATA disk driver: the primary master, PIO, polling; `init` (IDENTIFY), `read` a sector | [ata.md](ata.md) |
+| [`kernel/src/tarfs.rs`](../../kernel/src/tarfs.rs) | The tar file system: the disk's tar headers, the file table, `files`/`find`, `File::read_at` | [tarfs.md](tarfs.md) |
 | [`kernel/src/terminal.rs`](../../kernel/src/terminal.rs) | Keys for user programs (fd 0): the input ring, the foreground program, the blocking `read` | [terminal.md](terminal.md) |
-| [`kernel/src/user.rs`](../../kernel/src/user.rs) | User programs: load from the ramdisk, enter ring 3 (`iret`), exit, kill on an exception, free; `check_range`; `run` | [user-mode.md](user-mode.md) |
+| [`kernel/src/user.rs`](../../kernel/src/user.rs) | User programs: load from the disk, enter ring 3 (`iret`), exit, kill on an exception, free; `check_range`; `run` | [user-mode.md](user-mode.md) |
 | [`kernel/src/syscall.rs`](../../kernel/src/syscall.rs) | `int 0x80`: `exit`, `write`, `read`, `open`, `close`, `listdir`, `exec`, `wait` | [syscalls.md](syscalls.md) |
 | [`kernel/src/process.rs`](../../kernel/src/process.rs) | Processes: the table, fds, spawn, exit and zombies, `wait` | [process.md](process.md) |
 | [`kernel/src/elf.rs`](../../kernel/src/elf.rs) | Checks a user program's ELF, lists its `PT_LOAD` segments | [elf.md](elf.md) |
-| [`kernel/src/port.rs`](../../kernel/src/port.rs) | `inb`/`outb`: I/O port access | [ports.md](ports.md) |
+| [`kernel/src/port.rs`](../../kernel/src/port.rs) | `inb`/`outb`, `insw`: I/O port access | [ports.md](ports.md) |
 | [`kernel/src/sync.rs`](../../kernel/src/sync.rs) | `SpinLock<T>` for global state; `without_interrupts`; `CpuShared<T>` for tables the CPU writes (GDT, IDT, TSS) | [spin-lock.md](spin-lock.md) |
 | [`kernel/src/serial.rs`](../../kernel/src/serial.rs) | COM1 (16550 UART): sending, `serial_println!`, receiving on IRQ4 | [serial.md](serial.md) |
 | [`kernel/src/vga.rs`](../../kernel/src/vga.rs) | VGA text screen: cursor, wrapping, scrolling, colours | [vga.md](vga.md) |
@@ -70,4 +71,6 @@ The kernel binary itself, step by step (see [steps.md](../steps.md)).
 | [tasks.md](tasks.md) | Kernel tasks: the context switch, a new task's first frame, the scheduler, stacks with guards, locks and tasks | 11 |
 | [user-mode.md](user-mode.md) | Privilege rings, the U/S bit, entering ring 3 with `iret`, `esp0`, syscalls and the pointer check, killing a faulting program | 12 |
 | [elf.md](elf.md) | The minimal ELF loader: checks and loading | 12 |
+| [tarfs.md](tarfs.md) | The tar file system: ustar headers, the file table, `read_at` | 13, 13f |
+| [ata.md](ata.md) | The ATA disk driver: registers, IDENTIFY, reading a sector by PIO, errors | 13f |
 | [testing.md](testing.md) | `cargo test`: kernel tests inside QEMU, pass or fail through the exit code | 4 |

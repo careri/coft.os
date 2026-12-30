@@ -1,4 +1,4 @@
-//! `cat NAME`: prints a ramdisk file (open, read in 64-byte pieces, write to fd 1). Exits 0, or 1
+//! `cat NAME`: prints a file on the disk (open, read in 64-byte pieces, write to fd 1). Exits 0, or 1
 //! with a message if the file cannot be opened.
 
 #![no_std]

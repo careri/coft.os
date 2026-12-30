@@ -87,7 +87,7 @@ pub fn read(fd: u32, buffer: &mut [u8]) -> i32 {
     unsafe { syscall(READ, fd, buffer.as_mut_ptr() as u32, buffer.len() as u32) }
 }
 
-/// Open the ramdisk file `name` for reading. Returns the fd, or a negative error.
+/// Open the file `name` on the disk for reading. Returns the fd, or a negative error.
 pub fn open(name: &str) -> i32 {
     // SAFETY: `name` is this program's own memory; the kernel only reads it.
     unsafe { syscall(OPEN, name.as_ptr() as u32, name.len() as u32, 0) }
@@ -99,7 +99,7 @@ pub fn close(fd: u32) -> i32 {
     unsafe { syscall(CLOSE, fd, 0, 0) }
 }
 
-/// The name of ramdisk file `index`, into `buffer`. Returns its length, 0 past the last file, or
+/// The name of the disk's file `index`, into `buffer`. Returns its length, 0 past the last file, or
 /// a negative error.
 pub fn listdir(index: u32, buffer: &mut [u8]) -> i32 {
     // SAFETY: `buffer` is this program's own memory; the kernel writes at most its length.

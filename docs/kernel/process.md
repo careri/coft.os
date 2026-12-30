@@ -23,7 +23,7 @@ One entry per process, at most 64 (`MAX_TASKS`), in a spin lock taken with inter
 | `pid` | The task id |
 | `parent` | The parent's pid, or none |
 | `zombie` | Its status once it has ended, while its parent may still collect it |
-| `file` | The program's ramdisk file |
+| `file` | The program's file on the disk ([tarfs.md](tarfs.md)) |
 | `fds` | The fd table: 8 entries (below) |
 | `waits_for` | The child it is blocked in `wait` for: Ctrl+C follows it ([user-mode.md](user-mode.md#ctrlc)) |
 | `line` | The command line, up to 128 bytes, kept until the child has copied it to its stack |
@@ -37,7 +37,7 @@ small number that indexes its own fd table. Each entry is an `Open`:
 |--------|------|----|
 | `Keyboard` | The keys ([terminal.md](terminal.md)): `read` blocks until one comes | 0 (standard input) |
 | `Screen` | The screen and COM1: `write` prints there | 1 (standard output), 2 (standard error) |
-| `File { file, offset }` | A ramdisk file ([ramdisk.md](ramdisk.md)) and how far it has been read; read-only | 3–7, from `open` |
+| `File { file, offset }` | A file on the disk ([tarfs.md](tarfs.md)) and how far it has been read; read-only | 3–7, from `open` |
 
 ```mermaid
 flowchart LR
@@ -65,10 +65,10 @@ syscall (the caller is the parent):
 
 | Step | Detail |
 |------|--------|
-| Checks | The line is 1–128 bytes; its first word names a ramdisk file; that file is a valid ELF (`elf::parse`). A bad file fails here, at once, with no task made |
+| Checks | The line is 1–128 bytes; its first word names a file on the disk; its first page (read into a frame that is freed again, `headers`) holds valid ELF headers (`elf::parse_headers`). A bad file or a disk error fails here, at once, with no task made |
 | With interrupts off | A free table entry (`TableFull` if none), a new page directory, `tasks::spawn_in`, then the entry filled in. The child cannot run before its entry is complete |
 | fds | 0 Keyboard, 1 and 2 Screen |
-| In the child | `user_entry` gets the file and the line from its entry (`start_info`), loads the ELF, copies the line to its stack and enters ring 3 ([user-mode.md](user-mode.md)) |
+| In the child | `user_entry` gets the file and the line from its entry (`start_info`), loads the ELF from the disk (a disk error: exit status −EIO), copies the line to its stack and enters ring 3 ([user-mode.md](user-mode.md)) |
 
 ## End: `exited`
 
@@ -125,7 +125,7 @@ sequenceDiagram
 | `spawn_refuses_bad_lines_and_files` | Empty, over 128 bytes, no such file, not an ELF: each its error, nothing added |
 | `task_0_is_not_a_process` | No fds, `open`, `close`, `wait` refused for task 0 |
 | `files_open_read_close` (`user.rs`) | `cat hello.txt` exits 0 (the argument reaches `main`); `cat nosuch` exits 1 |
-| `listdir_lists_the_ramdisk` (`user.rs`) | `ls` exits with the file count |
+| `listdir_lists_the_disk` (`user.rs`) | `ls` exits with the file count |
 | `exec_and_wait` (`user.rs`) | `parent` exits 118, `parent kmem` 214 (killed by #PF), `parent nosuch` −2; the table is empty after and every frame is back |
 | `ctrl_c_kills_a_spinning_or_blocked_program` (`user.rs`) | `spin` ends within a few ticks of `interrupt`, status killed 0; a blocked `readkey` too |
 | `ctrl_c_follows_wait` (`user.rs`) | `parent spin`: `interrupt(parent)` asks spin; parent exits 200 |

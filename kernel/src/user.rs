@@ -1,4 +1,4 @@
-//! User programs in ring 3 (step 12): load one from the ramdisk (step 13), enter it, end it.
+//! User programs in ring 3 (step 12): load one from the disk (steps 13, 13f), enter it, end it.
 //!
 //! A program runs as a process (`process.rs`, step 13): a kernel task with a page directory of its
 //! own. The task's entry, [`user_entry`], maps the program's ELF segments from 0x00400000 and a stack
@@ -12,11 +12,11 @@
 use core::arch::asm;
 use core::fmt::{self, Write};
 
-use crate::elf::{self, Image, PROGRAM_END, PROGRAM_START};
+use crate::elf::{Image, PROGRAM_END, PROGRAM_START};
 use crate::frames::{self, Frame, FRAME_SIZE};
 use crate::interrupts::{Frame as InterruptFrame, Report, PAGE_FAULT};
 use crate::process::{self, SpawnError, Status, LINE_MAX};
-use crate::ramdisk::{self, File};
+use crate::tarfs::{self, File};
 use crate::paging::{self, KERNEL_BASE, PAGE_SIZE, USER, WRITABLE};
 use crate::sync::{without_interrupts, SpinLock};
 use crate::{gdt, tasks};
@@ -36,8 +36,9 @@ pub enum Exit {
     Code(i32),
     /// It was killed by this CPU exception.
     Killed(u32),
-    /// It could not be loaded (out of memory: the ELF was checked by `process::spawn`).
-    LoadFailed,
+    /// It could not be loaded: out of memory or a disk error (the ELF was checked by
+    /// `process::spawn`). The errno its parent sees, negated: `ENOMEM` or `EIO`.
+    LoadFailed(i32),
 }
 
 impl Exit {
@@ -46,7 +47,7 @@ impl Exit {
         match self {
             Exit::Code(code) => Status::Exited(code),
             Exit::Killed(vector) => Status::Killed(vector),
-            Exit::LoadFailed => Status::Exited(-crate::syscall::ENOMEM),
+            Exit::LoadFailed(errno) => Status::Exited(-errno),
         }
     }
 }
@@ -90,7 +91,7 @@ impl fmt::Display for RunError {
 /// Start the program named by the first word of `line` (the rest are its arguments) as a process
 /// with no parent. Returns its pid.
 pub fn run(line: &str) -> Result<u32, RunError> {
-    if ramdisk::files().is_empty() {
+    if tarfs::files().is_empty() {
         return Err(RunError::NoPrograms);
     }
     process::spawn(line, None, user_entry).map_err(RunError::Spawn)
@@ -111,14 +112,14 @@ pub fn run_foreground(line: &str) -> Result<u32, RunError> {
     })
 }
 
-/// The `run` command without a name: the ramdisk's files and their sizes.
+/// The `run` command without a name: the disk's files and their sizes.
 pub fn list(out: &mut dyn Write) -> fmt::Result {
-    let files = ramdisk::files();
+    let files = tarfs::files();
     if files.is_empty() {
         return writeln!(out, "run: {}", RunError::NoPrograms);
     }
     for file in files {
-        writeln!(out, "{:<12} {:>7} bytes", file.name(), file.bytes().len())?;
+        writeln!(out, "{:<12} {:>7} bytes", file.name(), file.size())?;
     }
     Ok(())
 }
@@ -133,13 +134,13 @@ extern "C" fn user_entry(_: usize) {
     let mut line = [0u8; LINE_MAX];
     let Some((file, length)) = process::start_info(&mut line) else {
         crate::println!("{}: not a process", name());
-        finish(Exit::LoadFailed);
+        finish(Exit::LoadFailed(crate::syscall::ENOMEM));
     };
     match load(file) {
         Ok(entry) => enter_user(entry, push_line(&line[..length])),
         Err(error) => {
             crate::println!("run: {}: {error}", file.name());
-            finish(Exit::LoadFailed);
+            finish(Exit::LoadFailed(error.errno()));
         }
     }
 }
@@ -160,24 +161,37 @@ fn push_line(line: &[u8]) -> u32 {
 }
 
 enum LoadError {
-    Elf(elf::ElfError),
+    Headers(SpawnError),
     OutOfMemory,
+    Disk(crate::ata::DiskError),
+}
+
+impl LoadError {
+    /// The errno its parent sees (negated) in the exit status.
+    fn errno(&self) -> i32 {
+        match self {
+            LoadError::Headers(SpawnError::Disk(_)) | LoadError::Disk(_) => crate::syscall::EIO,
+            LoadError::Headers(SpawnError::NotElf(_)) => crate::syscall::ENOEXEC, // changed since `spawn`: not expected
+            LoadError::Headers(_) | LoadError::OutOfMemory => crate::syscall::ENOMEM,
+        }
+    }
 }
 
 impl fmt::Display for LoadError {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
-            LoadError::Elf(error) => write!(f, "bad ELF: {error}"),
+            LoadError::Headers(error) => write!(f, "{error}"),
             LoadError::OutOfMemory => f.write_str("out of memory"),
+            LoadError::Disk(error) => write!(f, "disk error: {error}"),
         }
     }
 }
 
-/// Map the program and its stack in the current PD. Returns the entry address. On failure the
-/// caller's `finish` frees what was mapped.
+/// Map the program and its stack in the current PD: the headers again ([`process::headers`]),
+/// then each segment's bytes from the disk straight into its frames. Returns the entry address.
+/// On failure the caller's `finish` frees what was mapped.
 fn load(file: &File) -> Result<u32, LoadError> {
-    let file = file.bytes();
-    let image = elf::parse(file).map_err(LoadError::Elf)?;
+    let image = process::headers(file).map_err(LoadError::Headers)?;
     map_segments(file, &image)?;
     let stack = frames::alloc().ok_or(LoadError::OutOfMemory)?;
     zero(stack);
@@ -186,9 +200,9 @@ fn load(file: &File) -> Result<u32, LoadError> {
 }
 
 /// Each page the segments touch gets one fresh frame, U/S = 1, writable if any segment on it is
-/// (two segments may share a page). The file bytes are copied through the direct map: the kernel
-/// cannot write to a read-only page itself (CR0.WP).
-fn map_segments(file: &[u8], image: &Image) -> Result<(), LoadError> {
+/// (two segments may share a page). The file bytes are read from the disk into the frame through
+/// the direct map: the kernel cannot write to a read-only page itself (CR0.WP).
+fn map_segments(file: &File, image: &Image) -> Result<(), LoadError> {
     let mut page = PROGRAM_START;
     while page < PROGRAM_END {
         let on_page = image.segments().iter().filter(|s| s.address < page + PAGE_SIZE && s.end() > page);
@@ -200,16 +214,25 @@ fn map_segments(file: &[u8], image: &Image) -> Result<(), LoadError> {
         if touched {
             let frame = frames::alloc().ok_or(LoadError::OutOfMemory)?;
             zero(frame);
-            let target = paging::phys_to_virt(frame.address());
+            // SAFETY: a fresh frame, in the direct map, used by nothing else until it is mapped.
+            let target = unsafe {
+                core::slice::from_raw_parts_mut(paging::phys_to_virt(frame.address()) as usize as *mut u8, FRAME_SIZE)
+            };
             for segment in on_page {
                 // The part of the segment's file bytes on this page.
                 let from = segment.address.max(page);
                 let to = (segment.address + segment.file_size).min(page + PAGE_SIZE);
                 if from < to {
-                    let source = &file[(segment.offset + from - segment.address) as usize..][..(to - from) as usize];
-                    // SAFETY: the frame is fresh and in the direct map; the range is inside it.
-                    unsafe {
-                        core::ptr::copy_nonoverlapping(source.as_ptr(), (target + from - page) as usize as *mut u8, source.len());
+                    let part = &mut target[(from - page) as usize..(to - page) as usize];
+                    let offset = (segment.offset + from - segment.address) as usize;
+                    // `parse_headers` checked the segment lies inside the file, so the read is whole.
+                    match file.read_at(offset, part) {
+                        Ok(count) if count == part.len() => {}
+                        Ok(_) => unreachable!("user: a segment past the file's end"),
+                        Err(error) => {
+                            frames::free(frame);
+                            return Err(LoadError::Disk(error));
+                        }
                     }
                 }
             }
@@ -473,8 +496,8 @@ mod tests {
     }
 
     #[test_case]
-    fn listdir_lists_the_ramdisk() {
-        assert_eq!(run_to_end("ls"), Exit::Code(ramdisk::files().len() as i32));
+    fn listdir_lists_the_disk() {
+        assert_eq!(run_to_end("ls"), Exit::Code(tarfs::files().len() as i32));
     }
 
     #[test_case]
@@ -511,8 +534,10 @@ mod tests {
     #[test_case]
     fn ctrl_c_kills_a_spinning_or_blocked_program() {
         let spin = run("spin").unwrap();
-        while tasks::state_of(spin).is_some_and(|(_, ticks)| ticks == 0) {
-            // SAFETY: as in `wait`: until it has run in ring 3.
+        // Until it spins in ring 3: loading from the disk (ring 0, where a kill waits) takes up to
+        // about 4 of its ticks in the debug build; 10 leave a margin.
+        while tasks::state_of(spin).is_some_and(|(_, ticks)| ticks < 10) {
+            // SAFETY: as in `wait`.
             unsafe { asm!("sti", "hlt", "cli", options(nomem, nostack)) };
         }
         assert_eq!(process::interrupt(spin), spin, "no wait chain: itself");

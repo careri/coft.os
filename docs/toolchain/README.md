@@ -21,7 +21,7 @@ Everything needed to compile the kernel and boot it in an emulator (step 0 in
 | [`i486-os.json`](../../i486-os.json) | Custom target: a bare-metal 486 | [target-spec.md](target-spec.md) |
 | [`.cargo/config.toml`](../../.cargo/config.toml) | Makes cargo use the target, build `core` from source, and boot via `run.py` | [cargo-config.md](cargo-config.md) |
 | [`Cargo.toml`](../../Cargo.toml), [`Cargo.lock`](../../Cargo.lock) | The workspace | [workspace.md](workspace.md) |
-| [`run.py`](../../run.py) | Checks a kernel ELF, builds and checks the user programs, packs them into the ramdisk, then boots it in QEMU with the ramdisk as a module | [run-py.md](run-py.md) |
+| [`run.py`](../../run.py) | Checks a kernel ELF, builds and checks the user programs, packs them into a tar disk image, then boots it in QEMU with the image as its IDE disk | [run-py.md](run-py.md) |
 | [`tools/check_elf.py`](../../tools/check_elf.py) | Checks the kernel ELF: 32-bit, loaded at 1 MiB, entry `_start`, the higher-half layout, Multiboot header, 486 instructions only; with `--user` the user programs | [check-elf.md](check-elf.md) |
 | [`tools/test_run.py`](../../tools/test_run.py) | Unit tests for `run.py`: QEMU options, test mode | [run-py.md](run-py.md#unit-tests) |
 | [`tools/test_check_elf.py`](../../tools/test_check_elf.py) | Unit tests for `check_elf.py` | [check-elf.md](check-elf.md#unit-tests) |

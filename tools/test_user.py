@@ -3,10 +3,10 @@
 
     tools/test_user.py [path/to/kernel]     (default: target/i486-os/debug/kernel)
 
-Boots the kernel (run.py builds the user programs and packs them into the ramdisk, one Multiboot
-module) with COM1 on a socket, runs it to `kernel::boot_done`, waits for the prompt, then types
+Boots the kernel (run.py builds the user programs and packs them into disk.tar, the primary IDE
+disk) with COM1 on a socket, runs it to `kernel::boot_done`, waits for the prompt, then types
 over COM1:
-  * `run` (the ramdisk's files: the programs and hello.txt)
+  * `run` (the disk's files: the programs and hello.txt)
   * `run hello`: prints `hello from ring 3`, then `hello exited (18)` (what `write` returned)
   * `run badptr`: `write` with a kernel pointer, `badptr exited (-14)` (-EFAULT)
   * `run cli`, `run port`: a privileged instruction, killed by #GP
@@ -15,7 +15,7 @@ over COM1:
   * `run readkey`, then `x`: the program has the keys (foreground) and blocks in `read` until the
     key comes; `readkey exited (120)`, then the prompt again
   * `run cat hello.txt`: the file's lines (open, read, write; the argument names the file)
-  * `run ls`: the ramdisk's names, `ls exited (12)` (the file count)
+  * `run ls`: the disk's names, `ls exited (12)` (the file count)
   * `run parent`: `exec` starts hello as its child, `wait` collects 18: `parent exited (118)`;
     hello's own end is not printed (it has a parent)
   * `run spin`, then Ctrl+C (byte 0x03): `spin killed: Ctrl+C`
@@ -94,7 +94,7 @@ def test() -> int:
               "hello: printed its line": re.search(r"^(?:> )?hello from ring 3$", results["hello"][0], re.MULTILINE) is not None,
               "badptr: printed nothing": "badptr exited (-14)" in results["badptr"][0]
                                          and "from ring 3" not in results["badptr"][0]}
-    checks["cat: printed hello.txt"] = "Hello from the ramdisk." in results["cat hello.txt"][0]
+    checks["cat: printed hello.txt"] = "Hello from the disk." in results["cat hello.txt"][0]
     checks["ls: listed every file"] = all(re.search(rf"^(?:> )?{re.escape(name)}$", results["ls"][0], re.MULTILINE)
                                           for name in PROGRAMS + FILES)
     checks["parent spin: Ctrl+C killed the child, not the parent"] = "spin killed: Ctrl+C" in results["parent spin"][0]

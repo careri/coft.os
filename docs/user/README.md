@@ -2,8 +2,8 @@
 
 Step 12. The [`user/`](../../user) crate holds the programs that run in ring 3
 ([user-mode.md](../kernel/user-mode.md)): a small library and one binary per program. Each binary
-is its own ELF file; `run.py` packs them, with the data files in `user/files/`, into the ramdisk
-(step 13, [ramdisk.md](../kernel/ramdisk.md)), which QEMU loads as a Multiboot module.
+is its own ELF file; `run.py` packs them, with the data files in `user/files/`, into a tar archive,
+`disk.tar`, which QEMU attaches as the primary IDE disk (step 13f, [tarfs.md](../kernel/tarfs.md)).
 
 ## Files
 
@@ -11,7 +11,7 @@ is its own ELF file; `run.py` packs them, with the data files in `user/files/`, 
 |------|---------|
 | [`user/Cargo.toml`](../../user/Cargo.toml) | The crate: a library and the binaries `hello`, `badptr`, `cli`, `port`, `kmem`, `ownmem`, `readkey`, `cat`, `ls`, `parent`, `spin`; no tests of its own. `run.py` reads the binary names from here |
 | [`user/build.rs`](../../user/build.rs) | Passes `linker.ld` and `--strip-debug` to the linker |
-| [`user/files/`](../../user/files) | Data files packed into the ramdisk next to the programs: `hello.txt` |
+| [`user/files/`](../../user/files) | Data files packed into the disk next to the programs: `hello.txt` |
 | [`user/linker.ld`](../../user/linker.ld) | Everything from 0x00400000, each section on its own page |
 | [`user/src/lib.rs`](../../user/src/lib.rs) | Syscall wrappers, `entry!`, the panic handler |
 | [`user/src/bin/*.rs`](../../user/src/bin) | The programs |
@@ -24,8 +24,8 @@ is its own ELF file; `run.py` packs them, with the data files in `user/files/`, 
 | `write(fd, &[u8]) -> i32` | Syscall 1: bytes written to fd 1 or 2 (screen and COM1), or −errno |
 | `print(&str)`, `print_number(i32)` | `write` to fd 1; a number in decimal |
 | `read(fd, &mut [u8]) -> i32` | Syscall 2 (step 13): fd 0 waits for a key; a file gives 0 at its end; the count, or −errno |
-| `open(name) -> i32`, `close(fd) -> i32` | Syscalls 3, 4: a ramdisk file; the fd (≥ 3), or −errno |
-| `listdir(index, &mut [u8]) -> i32` | Syscall 5: the name of ramdisk file `index`; its length, 0 past the last |
+| `open(name) -> i32`, `close(fd) -> i32` | Syscalls 3, 4: a file on the disk; the fd (≥ 3), or −errno |
+| `listdir(index, &mut [u8]) -> i32` | Syscall 5: the name of the disk's file `index`; its length, 0 past the last |
 | `exec(line) -> i32` | Syscall 6: starts `line` (program name and arguments) as a child; its pid, or −errno |
 | `wait(pid) -> Result<Status, i32>` | Syscall 7: blocks until child `pid` ends: `Exited(code)` or `Killed(exception)` |
 | `unsafe syscall(n, a, b, c)`, `unsafe write_raw(fd, ptr, len)` | Any syscall; `write` with any pointer, which the kernel checks (`badptr` uses it) |
@@ -48,7 +48,7 @@ cargo build -p user --target-dir target/user      # what run.py runs before ever
 | Same target (`i486-os.json`, build-std) | From the workspace's `.cargo/config.toml` |
 | `default-members = ["kernel"]` | `cargo build`, `cargo test`, `cargo run` still mean the kernel |
 | Own target directory `target/user` | A `cargo test` that is running holds the lock of `target/`; `run.py` is called from inside it |
-| `--strip-debug` | Debug info is mostly `core`'s, ~700 KB a program. QEMU puts modules in low RAM right after the kernel, inside the 4 MiB the boot mapping covers, which `paging::init` needs for its page tables. Stripped, a program is 5–12 KB; its symbols stay |
+| `--strip-debug` | Debug info is mostly `core`'s, ~700 KB a program. Until step 13f QEMU put the programs in low RAM right after the kernel, inside the 4 MiB the boot mapping covers, which `paging::init` needs for its page tables. Stripped, a program is about 165 KB; its symbols stay |
 
 ## The linker script
 
@@ -69,4 +69,4 @@ a program grows past 0x00800000, the end of the program page table. `check_elf.p
 |------|-|
 | 1 | `user/src/bin/NAME.rs`: `#![no_std]`, `#![no_main]`, `user::entry!(main);`, `fn main(args: &str) -> i32` |
 | 2 | A `[[bin]]` entry in `user/Cargo.toml` (`test = false`, `bench = false`) |
-| 3 | Boot with `run.py`; `run` lists it, `run NAME` starts it. The ramdisk keeps at most 32 files, names up to 31 bytes |
+| 3 | Boot with `run.py`; `run` lists it, `run NAME` starts it. The disk's tar file system keeps at most 32 files, names up to 31 bytes |

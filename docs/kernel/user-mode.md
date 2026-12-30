@@ -90,7 +90,7 @@ flowchart TD
 | Part | How |
 |------|-----|
 | Task | An ordinary kernel task; its name is the program's (`ps` shows it) |
-| Loading | `user_entry` reads the program from the ramdisk ([ramdisk.md](ramdisk.md)), checks it ([elf.md](elf.md)), maps fresh zeroed frames and copies the file bytes through the direct map (CR0.WP: the kernel cannot write a read-only page itself) |
+| Loading | `user_entry` reads the program's first page from the disk and checks its headers again (`process::headers`, [elf.md](elf.md)), maps fresh zeroed frames and reads each segment's bytes from the disk straight into them through the direct map (CR0.WP: the kernel cannot write a read-only page itself; [tarfs.md](tarfs.md)). A disk error: `run: NAME: disk error: …`, exit status −EIO. Ctrl+C during the load waits until the program is in ring 3 |
 | `enter_user` | Pushes SS, ESP, EFLAGS (0x202), CS, EIP and runs `iret`. The CS it pops has RPL 3, so the CPU drops to ring 3 and also pops SS:ESP. General registers are zeroed first, so no kernel address leaks |
 | Never returns | An interrupt from ring 3 starts at `esp0`, the top of this kernel stack, and overwrites what `user_entry` and `task_entry` left there |
 | Arguments | `user_entry` copies the command line (kept in the process entry, [process.md](process.md)) to the top of the user stack, 16-aligned, and below it `_start`'s cdecl arguments: a return address 0, the line's address, its length. ESP + 4 is 16-aligned at `_start`, as after a `call`; the registers stay zeroed |

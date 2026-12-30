@@ -14,13 +14,15 @@ range of *ports*, reached only with `in` and `out`. Devices from the original PC
 | 0x60, 0x64 | PS/2 keyboard controller | step 7 |
 | 0x3D4–0x3D5 | VGA CRT controller (hardware cursor) | not used yet |
 | 0xF4 | QEMU's `isa-debug-exit` device | step 4 |
+| 0x1F0–0x1F7, 0x3F6 | Primary ATA (IDE) channel ([ata.md](ata.md)) | step 13f |
 
 | Function | Instruction | Meaning |
 |----------|-------------|---------|
 | `outb(port, value)` | `out dx, al` | Write one byte to a port |
 | `inb(port) -> u8` | `in al, dx` | Read one byte from a port |
+| `insw(port, &mut [u8])` | `rep insw` | Read `len / 2` 16-bit words from a port into the buffer: an ATA sector |
 
-Both are `unsafe`: what a port does depends on the device. A write can reprogram hardware, and even
+All are `unsafe`: what a port does depends on the device. A write can reprogram hardware, and even
 a read can have side effects (reading a UART's data port removes the byte from its buffer).
 
 The `asm!` options tell the compiler what the instruction does *not* do, so it can optimise around

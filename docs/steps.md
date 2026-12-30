@@ -19,7 +19,7 @@ code comments refer to these numbers.
 | 10 | Kernel heap: `Box`, `Vec`, `String` | done |
 | 11 | Kernel tasks: context switch, round-robin scheduler | done |
 | 12 | User mode (ring 3) and syscalls (`int 0x80`); user programs as Multiboot modules, a minimal ELF loader | done |
-| 13 | Programs and files: ramdisk, a page directory per process, blocking, processes with `exec` and `wait`, Ctrl+C | done |
+| 13 | Programs and files: ramdisk, a page directory per process, blocking, processes with `exec` and `wait`, Ctrl+C; 13f: the files on an ATA disk instead of the ramdisk | done |
 | 14 | Shell, running in ring 3 | |
 | 15 | Optional: our own two-stage bootloader instead of Multiboot | |
 

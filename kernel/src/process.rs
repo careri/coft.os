@@ -7,9 +7,11 @@
 
 use core::fmt;
 
-use crate::elf;
+use crate::ata::DiskError;
+use crate::elf::{self, Image, FIRST_PAGE};
+use crate::frames::{self, FRAME_SIZE};
 use crate::paging;
-use crate::ramdisk::{self, File};
+use crate::tarfs::{self, File};
 use crate::sync::{without_interrupts, SpinLock};
 use crate::tasks::{self, WaitQueue, MAX_TASKS};
 
@@ -21,7 +23,7 @@ pub const LINE_MAX: usize = 128;
 /// What a file descriptor (fd) refers to. An fd is a small number a process uses to name
 /// something it reads or writes: an index into its own table of [`MAX_FDS`] entries. Every
 /// process starts with 0 (the keyboard), 1 and 2 (the screen); `open` gives the lowest free one
-/// (3 and up) for a ramdisk file, `close` frees it. The numbers are the process's own: fd 3 in one
+/// (3 and up) for a file on the disk, `close` frees it. The numbers are the process's own: fd 3 in one
 /// process and fd 3 in another are unrelated. See `docs/kernel/process.md`.
 #[derive(Clone, Copy)]
 pub enum Open {
@@ -29,7 +31,7 @@ pub enum Open {
     Keyboard,
     /// fd 1 and 2: the screen and COM1.
     Screen,
-    /// A ramdisk file and how far it has been read.
+    /// A file on the disk (`tarfs`) and how far it has been read.
     File { file: &'static File, offset: usize },
 }
 
@@ -71,10 +73,12 @@ fn find(table: &mut [Option<Process>; MAX_TASKS], pid: u32) -> Option<&mut Proce
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum SpawnError {
-    /// No such file in the ramdisk.
+    /// No such file on the disk.
     NotFound,
     /// The file is not a program this kernel can load.
     NotElf(elf::ElfError),
+    /// Reading the file's first page failed.
+    Disk(DiskError),
     /// The command line is longer than [`LINE_MAX`], or empty.
     BadLine,
     /// Every table entry is taken (zombies keep theirs).
@@ -89,6 +93,7 @@ impl fmt::Display for SpawnError {
         match self {
             SpawnError::NotFound => f.write_str("no such program (run lists them)"),
             SpawnError::NotElf(error) => write!(f, "bad ELF: {error}"),
+            SpawnError::Disk(error) => write!(f, "disk error: {error}"),
             SpawnError::BadLine => write!(f, "the command line is empty or over {LINE_MAX} bytes"),
             SpawnError::TableFull => f.write_str("the process table is full"),
             SpawnError::OutOfMemory => f.write_str("out of memory for a page directory"),
@@ -102,10 +107,29 @@ pub fn program_name(line: &str) -> &str {
     line.split(' ').find(|word| !word.is_empty()).unwrap_or("")
 }
 
+/// Read `file`'s first page (at most [`FIRST_PAGE`] bytes) from the disk into a fresh frame and
+/// check its ELF headers against the file's size. The frame is freed again; the [`Image`] is a
+/// copy. Used by [`spawn`] and by the child when it loads the program.
+pub fn headers(file: &File) -> Result<Image, SpawnError> {
+    const _: () = assert!(FIRST_PAGE <= FRAME_SIZE);
+    let frame = frames::alloc().ok_or(SpawnError::OutOfMemory)?;
+    // SAFETY: a fresh frame, in the direct map, used by nothing else until it is freed below.
+    let page = unsafe {
+        core::slice::from_raw_parts_mut(paging::phys_to_virt(frame.address()) as usize as *mut u8, FIRST_PAGE)
+    };
+    let length = file.size().min(FIRST_PAGE);
+    let result = match file.read_at(0, &mut page[..length]) {
+        Ok(_) => elf::parse_headers(&page[..length], file.size()).map_err(SpawnError::NotElf),
+        Err(error) => Err(SpawnError::Disk(error)),
+    };
+    frames::free(frame);
+    result
+}
+
 /// Start the program named by the first word of `line` as a new process, child of `parent`
 /// (`None`: started by the kernel's `run`). `entry` is the task's entry (`user::user_entry`).
-/// The ELF is checked here, so a bad file fails at once; the child loads it itself. Returns the
-/// pid.
+/// The ELF headers are checked here ([`headers`]), so a bad file fails at once; the child loads
+/// the segments itself. Returns the pid.
 pub fn spawn(line: &str, parent: Option<u32>, entry: extern "C" fn(usize)) -> Result<u32, SpawnError> {
     if line.len() > LINE_MAX {
         return Err(SpawnError::BadLine);
@@ -114,8 +138,8 @@ pub fn spawn(line: &str, parent: Option<u32>, entry: extern "C" fn(usize)) -> Re
     if name.is_empty() {
         return Err(SpawnError::BadLine);
     }
-    let file = ramdisk::find(name).ok_or(SpawnError::NotFound)?;
-    elf::parse(file.bytes()).map_err(SpawnError::NotElf)?;
+    let file = tarfs::find(name).ok_or(SpawnError::NotFound)?;
+    headers(file)?;
     // Interrupts off from here to the entry: the child cannot run before its entry is complete.
     without_interrupts(|| {
         let mut table = TABLE.lock();
@@ -260,9 +284,9 @@ pub enum FdError {
     BadFd,
 }
 
-/// Open the ramdisk file `name` for reading; returns the fd.
+/// Open the file `name` on the disk for reading; returns the fd.
 pub fn open(name: &str) -> Result<u32, FdError> {
-    let file = ramdisk::find(name).ok_or(FdError::NotFound)?;
+    let file = tarfs::find(name).ok_or(FdError::NotFound)?;
     let pid = tasks::current_id();
     with(|table| {
         let process = find(table, pid).ok_or(FdError::BadFd)?;

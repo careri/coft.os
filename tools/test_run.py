@@ -107,17 +107,19 @@ class ExecLog(unittest.TestCase):
 
 
 class TestMode(unittest.TestCase):
-    def test_modules_go_to_initrd(self):
-        built = run.qemu_args("k", gdb=False, trace=False, headless=True, modules=["/a/hello", "/a/cli"])
-        self.assertEqual(built[built.index("-initrd") + 1], "/a/hello,/a/cli")
-        self.assertNotIn("-initrd", run.qemu_args("k", gdb=False, trace=False, headless=True))
+    def test_the_disk_is_the_primary_ide_drive(self):
+        built = run.qemu_args("k", gdb=False, trace=False, headless=True, disk="/a/disk.tar")
+        self.assertEqual(built[built.index("-drive") + 1],
+                         "file=/a/disk.tar,format=raw,if=ide,index=0,media=disk,snapshot=on")
+        self.assertNotIn("-initrd", built)
+        self.assertNotIn("-drive", run.qemu_args("k", gdb=False, trace=False, headless=True))
         with self.assertRaises(ValueError):
-            run.qemu_args("k", gdb=False, trace=False, headless=True, modules=["/a,b/hello"])
+            run.qemu_args("k", gdb=False, trace=False, headless=True, disk="/a,b/disk.tar")
 
     def test_user_program_names_come_from_the_manifest(self):
         self.assertEqual(run.user_program_names(), ["hello", "badptr", "cli", "port", "kmem", "ownmem", "readkey", "cat", "ls", "parent", "spin"])
 
-    def test_ramdisk_holds_programs_then_files(self):
+    def test_disk_holds_programs_then_files(self):
         with tempfile.TemporaryDirectory() as folder:
             folder = Path(folder)
             (folder / "bin").mkdir()
@@ -125,8 +127,8 @@ class TestMode(unittest.TestCase):
             (folder / "bin" / "hello").write_bytes(b"\x7fELF hello")
             (folder / "files" / "b.txt").write_bytes(b"bee")
             (folder / "files" / "a.txt").write_bytes(b"")
-            out = folder / "out" / "ramdisk.tar"
-            path = run.build_ramdisk([str(folder / "bin" / "hello")], folder / "files", out)
+            out = folder / "out" / "disk.tar"
+            path = run.build_disk([str(folder / "bin" / "hello")], folder / "files", out)
             self.assertEqual(path, str(out))
             first = out.read_bytes()
             self.assertEqual(first[257:263], b"ustar\x00", "plain ustar, no PAX headers")
@@ -135,21 +137,23 @@ class TestMode(unittest.TestCase):
                 self.assertEqual([m.name for m in members], ["hello", "a.txt", "b.txt"])
                 self.assertTrue(all(m.mtime == 0 and m.uid == 0 and m.isfile() for m in members))
                 self.assertEqual(archive.extractfile("b.txt").read(), b"bee")
-            run.build_ramdisk([str(folder / "bin" / "hello")], folder / "files", out)
+            run.build_disk([str(folder / "bin" / "hello")], folder / "files", out)
             self.assertEqual(out.read_bytes(), first, "same input, same bytes")
+            self.assertEqual(len(first) % 512, 0, "whole sectors")
+            self.assertEqual(sorted(p.name for p in out.parent.iterdir()), ["disk.tar"], "the .tmp is renamed")
 
-    def test_ramdisk_refuses_long_and_duplicate_names(self):
+    def test_disk_refuses_long_and_duplicate_names(self):
         with tempfile.TemporaryDirectory() as folder:
             folder = Path(folder)
             long_name = folder / ("x" * 32)
             long_name.write_bytes(b"")
             with self.assertRaises(ValueError):
-                run.build_ramdisk([str(long_name)], folder / "none", folder / "r.tar")
+                run.build_disk([str(long_name)], folder / "none", folder / "r.tar")
             (folder / "files").mkdir()
             (folder / "files" / "hello").write_bytes(b"")
             (folder / "hello").write_bytes(b"")
             with self.assertRaises(ValueError):
-                run.build_ramdisk([str(folder / "hello")], folder / "files", folder / "r.tar")
+                run.build_disk([str(folder / "hello")], folder / "files", folder / "r.tar")
 
     def test_cargo_test_binary_is_a_test_kernel(self):
         self.assertTrue(run.is_test_kernel("target/i486-os/debug/build/kernel/59654ee2930c4cb2/out/kernel-59654ee2930c4cb2"))
@@ -220,7 +224,7 @@ class DebuggingATestKernel(unittest.TestCase):
                 mock.patch.object(run.subprocess, "run",
                                   return_value=subprocess.CompletedProcess([], 0, "", "")), \
                 mock.patch.object(run, "user_programs", return_value=["/u/hello"]), \
-                mock.patch.object(run, "build_ramdisk", return_value="/u/ramdisk.tar"), \
+                mock.patch.object(run, "build_disk", return_value="/u/disk.tar"), \
                 mock.patch.object(run, "run_test", return_value=0) as run_test, \
                 mock.patch.object(run.os, "execvp") as execvp, \
                 mock.patch.object(sys, "argv", ["run.py", str(kernel), *options]), \
@@ -246,10 +250,15 @@ class DebuggingATestKernel(unittest.TestCase):
         self.assertFalse(run_test.called)
         self.assertIn("unix:/tmp/x/mon.sock,server=on,wait=off", execvp.call_args.args[1])
 
-    def test_the_ramdisk_is_the_one_module(self):
+    def test_the_disk_is_attached(self):
         _, run_test, _ = self.run_main()
         args = run_test.call_args.args[0]
-        self.assertEqual(args[args.index("-initrd") + 1], "/u/ramdisk.tar")
+        self.assertTrue(args[args.index("-drive") + 1].startswith("file=/u/disk.tar,"))
+        self.assertNotIn("-initrd", args)
+
+    def test_no_user_boots_without_a_disk(self):
+        _, run_test, _ = self.run_main("--no-user")
+        self.assertNotIn("-drive", run_test.call_args.args[0])
 
     def test_test_option_with_a_debug_option_is_an_error(self):
         code, run_test, execvp = self.run_main("--test", "--gdb")
