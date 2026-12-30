@@ -231,6 +231,21 @@ fn write_summary(out: &mut dyn fmt::Write, sectors: Option<u32>, files: &[File])
              sectors as usize * SECTOR_SIZE >> 10, files.len())
 }
 
+/// The `disk` command: the boot line, how the files are reached, then each file with its size and
+/// the sectors its data fills (its header is the sector before the first).
+pub fn report(out: &mut dyn fmt::Write) -> fmt::Result {
+    summary(out)?;
+    if ata::sectors().is_none() {
+        return Ok(());
+    }
+    writeln!(out, "mounted at /: tar, read-only, no directories")?;
+    for file in files() {
+        let last = file.start + (file.size as usize).div_ceil(SECTOR_SIZE).max(1) as u32 - 1;
+        writeln!(out, "  {:<12} {:>8} bytes  sectors {}-{}", file.name(), file.size, file.start, last)?;
+    }
+    Ok(())
+}
+
 /// The file called `name`.
 pub fn find(name: &str) -> Option<&'static File> {
     files().iter().find(|file| file.name() == name)
@@ -368,6 +383,30 @@ mod tests {
         file.size = 1000;
         write_summary(&mut text, Some(40), &[file, file]).unwrap();
         assert_eq!(text.as_str(), "disk: ATA primary master, 40 sectors (20 KiB); tar: 2 files, 2000 bytes\n");
+    }
+
+    #[test_case]
+    fn the_report_lists_every_file() {
+        // Longer than a `Text`: keep the lines' starts.
+        struct Lines(Vec<alloc::string::String>);
+        impl fmt::Write for Lines {
+            fn write_str(&mut self, text: &str) -> fmt::Result {
+                for (i, piece) in text.split('\n').enumerate() {
+                    if i > 0 || self.0.is_empty() {
+                        self.0.push(alloc::string::String::new());
+                    }
+                    self.0.last_mut().unwrap().push_str(piece);
+                }
+                Ok(())
+            }
+        }
+        let mut lines = Lines(Vec::new());
+        report(&mut lines).unwrap();
+        let lines: Vec<&str> = lines.0.iter().map(|line| line.as_str()).filter(|line| !line.is_empty()).collect();
+        assert_eq!(lines.len(), 2 + files().len(), "{lines:?}");
+        assert!(lines[0].starts_with("disk: ATA primary master, "));
+        assert_eq!(lines[1], "mounted at /: tar, read-only, no directories");
+        assert!(lines[2].starts_with("  hello ") && lines[2].contains(" sectors 1-"), "{}", lines[2]);
     }
 
     #[test_case]

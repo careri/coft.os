@@ -77,6 +77,19 @@ function initLive() {
     return r ? r.name : "";
   }
 
+  // COM1 input: a line and Enter ("\r", as a terminal sends it), or Ctrl+C (byte 0x03).
+  const typeForm = document.getElementById("live-type");
+  const typeText = document.getElementById("live-type-text");
+  const typeControls = [typeText, document.getElementById("live-type-send"), document.getElementById("live-type-ctrl-c")];
+  typeForm.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const line = typeText.value;
+    typeText.value = "";
+    await control({action: "type", text: line + "\r"});
+    typeText.focus();
+  });
+  document.getElementById("live-type-ctrl-c").addEventListener("click", () => control({action: "type", text: "\x03"}));
+
   liveRunTo = (address) => control({action: "run_to", address});
   liveCanRunTo = () => !busy && last.status === "paused";
 
@@ -86,6 +99,8 @@ function initLive() {
       button.disabled = busy || !(allowed[state.status] || []).includes(name);
     }
     rate.disabled = busy || !["paused", "animating"].includes(state.status);
+    // Typing needs a QEMU; not `busy`, so the field keeps its focus between lines.
+    for (const c of typeControls) c.disabled = !["paused", "running", "animating"].includes(state.status);
     if (state.rate && !rateFromServer) {
       rate.value = state.rate;
       rateValue.textContent = state.rate + "/s";

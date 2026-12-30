@@ -125,6 +125,7 @@ pub struct Command {
 pub static COMMANDS: &[Command] = &[
     Command { name: "clear", help: "clear the screen", run: clear },
     Command { name: "count", help: "count [N]: two tasks print a 1..N and b 1..N, switched by the timer", run: count },
+    Command { name: "disk", help: "the disk, how its files are mounted, and each file's sectors", run: disk },
     Command { name: "echo", help: "echo TEXT: print TEXT", run: echo },
     Command { name: "halt", help: "stop the CPU", run: halt },
     Command { name: "help", help: "list the commands", run: help },
@@ -165,6 +166,10 @@ fn clear(_: &str, _: &mut dyn Write) -> fmt::Result {
     screen.clear_text();
     screen.update_cursor();
     Ok(())
+}
+
+fn disk(_: &str, out: &mut dyn Write) -> fmt::Result {
+    crate::tarfs::report(out)
 }
 
 fn echo(args: &str, out: &mut dyn Write) -> fmt::Result {

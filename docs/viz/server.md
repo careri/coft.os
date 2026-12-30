@@ -35,7 +35,7 @@ flowchart LR
 | `GET /` | The page, built like `build_page.py` does (kernel facts, `target/viz/boot.json` if it matches the kernel) with `LIVE = true`. Rebuilt when the kernel file or the trace file changes; 503 if the kernel cannot be read (cargo still writing it) |
 | `GET /api/state` | The current state (below) |
 | `GET /api/events` | Server-Sent Events: the current state at once, then the state after every change; a comment line every 15 s. The browser's `EventSource` reconnects by itself |
-| `POST /api/control` | `{"action": "start" \| "run" \| "pause" \| "step" \| "step_over" \| "step_out" \| "reset" \| "stop"}`, `{"action": "run_to", "address": N}` (N a number, the linear address), or `{"action": "animate", "rate": R}` (R steps per second, 1–50; optional, default 10 or the last rate) → `{"ok": true, "state": …}`; 409 with `{"error"}` if the action does not fit the state; 500 if QEMU or the gdb stub fails |
+| `POST /api/control` | `{"action": "start" \| "run" \| "pause" \| "step" \| "step_over" \| "step_out" \| "reset" \| "stop"}`, `{"action": "run_to", "address": N}` (N a number, the linear address), `{"action": "animate", "rate": R}` (R steps per second, 1–50; optional, default 10 or the last rate), or `{"action": "type", "text": S}` (1–256 ASCII characters into COM1: `\r` for Enter, `\x03` for Ctrl+C) → `{"ok": true, "state": …}`; 409 with `{"error"}` if the action does not fit the state; 500 if QEMU or the gdb stub fails |
 
 With `--token`, every request except the token URL needs the cookie (else 403). A refused request closes the
 connection, so an unread body is never read as the next request.
@@ -57,7 +57,7 @@ connection, so an unread body is never read as the next request.
 
 | Action | Allowed when | Does |
 |--------|--------------|------|
-| Start | stopped, exited | QEMU paused at the reset vector (`QemuSession(gdb_socket=True)`); connect; read the state |
+| Start | stopped, exited | QEMU paused at the reset vector (`QemuSession(gdb_socket=True, serial_socket=True)`); connect; read the state |
 | Run | paused | `c`; a waiter thread waits for the stop reply and then reads the state. Every second while running it also checks for a halted CPU (below) |
 | Pause | running, animating | Running: the byte `0x03`; the waiter publishes the paused state. Animating: the thread stops; the state is the last step's |
 | Step | paused | `s`. If no stop reply comes within 2 s (a `hlt` with interrupts off never ends), the state becomes running and Pause stops it |
@@ -67,6 +67,7 @@ connection, so an unread body is never read as the next request.
 | Animate | paused, animating | Status `animating`; a thread does Step + read the state `rate` times a second, publishing each step, until Pause, Reset or Stop. While animating, a new `rate` applies at once. It pauses by itself with a note when a step stops for another signal, the CPU is halted with interrupts off, or the next row is a `hlt` with interrupts off (that step would never end, and Pause would wait for it). On a `hlt` row with interrupts on, or with the CPU already halted with interrupts on (after a Pause in an idle `hlt`, the PC is on the row after it), it continues instead (status running): QEMU masks interrupts during a single step, so that step would not end either. Halted with interrupts off pauses it; a step that does not end turns into running, as Step. 409 if `rate` is not a number from 1 to 50 |
 | Reset | paused, running, animating | Stop, then Start: `system_reset` would make QEMU exit under `-no-reboot` |
 | Stop | always | Close the connection, terminate QEMU |
+| Type | paused, running, animating | Writes `text` (1–256 ASCII characters) into COM1's socket (`serial_write`); paused: a note that the kernel reads it once it runs |
 
 Halt check: while `running`, every 1 s the waiter pauses the target (`0x03`), reads `info registers`
 and continues unless `HLT=1` with interrupts off (EFLAGS IF = 0); a `hlt` with interrupts on is
@@ -125,13 +126,17 @@ that do not fit the state are disabled and drawn faded (the server checks again)
 | Pause | `pause` | running, animating |
 | Reset, Stop | `reset`, `stop` | paused, running, animating |
 | "Run to this function" (disassembly panel header, live page only) | `run_to` with the shown function's entry | paused |
+| COM1 field under the COM1 output: Enter or Send | `type` with the line and `\r` (Enter, as a terminal sends it); the field keeps its focus, so one line follows another | paused, running, animating |
+| Ctrl+C (next to the field) | `type` with the byte 0x03: ends the foreground program, or `^C` in the shell | paused, running, animating |
 
 Under the buttons, a status row of fields: `QEMU` (the state with the stop reason, or "animating at
 20/s"), `CPU` ("halted (hlt)" or "executing") and, while running, `Refreshed` (the time of the last
 sample). Notes follow, each on its own line starting with "note:": the server's note, the
 instruction-map warning, "kernel changed since Start", and, while paused outside the kernel, the
 hint to Run to `_start` first (from the reset vector the firmware is millions of instructions,
-hours at 50 steps a second). A refused action (409) shows its reason on the last line, for example
+hours at 50 steps a second). QEMU runs with COM1 on a socket as well (`serial_socket=True`), which `type` writes to. Text typed while paused waits in QEMU until the kernel runs; the note says so.
+
+A refused action (409) shows its reason on the last line, for example
 why Step out cannot work here.
 
 ## Tests

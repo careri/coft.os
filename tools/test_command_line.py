@@ -6,7 +6,7 @@
 Boots the kernel in QEMU with COM1 on a Unix socket (`run.py --serial-socket`, logged to a file)
 and the QEMU monitor on another. gdb runs it to `kernel::boot_done` and detaches. Then, after the
 first prompt:
-  * over COM1: `echo hello world`, `time`, `uptime`, `help`, `mem` (frames, memory map, heap), an unknown command, a line edited
+  * over COM1: `echo hello world`, `time`, `uptime`, `help`, `disk`, `mem` (frames, memory map, heap), an unknown command, a line edited
     with Backspace, a line dropped with Ctrl-C, an arrow key (ignored), each answer checked as
     whole lines between the echoed line and the next prompt
   * on the keyboard (monitor `sendkey`): `echo k`
@@ -32,7 +32,7 @@ VGA_WIDTH = 80
 STATUS_ROW = 24  # kernel/src/vga.rs
 TIME_LINE = re.compile(r"Time \(RTC, UTC\): (\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)")
 UPTIME_LINE = re.compile(r"uptime \d+ s \(\d+ ticks\)")
-COMMANDS = ["clear", "count", "echo", "halt", "help", "map", "mem", "peek", "ps", "reboot", "run", "time", "uptime"]
+COMMANDS = ["clear", "count", "disk", "echo", "halt", "help", "map", "mem", "peek", "ps", "reboot", "run", "time", "uptime"]
 MEM_SUMMARY = re.compile(r"frames: (\d+) free of (\d+) \((\d+) MiB usable\)")
 MEM_REGION = re.compile(r"0x[0-9a-f]{8}-0x[0-9a-f]{8} (available|reserved|ACPI reclaimable|ACPI NVS|bad)")
 MEM_HEAP = re.compile(r"heap: \d+ KiB mapped, \d+ bytes used, \d+ free blocks, largest \d+ bytes")
@@ -98,6 +98,7 @@ def test() -> int:
         host_now = datetime.now(timezone.utc)
         results["uptime"] = answer(session, typed(session, "uptime\r"))
         results["help"] = answer(session, typed(session, "help\r"))
+        results["disk"] = answer(session, typed(session, "disk\r"))
         results["mem"] = answer(session, typed(session, "mem\r"))
         results["nope"] = answer(session, typed(session, "nope\r"))
         results["backspace"] = answer(session, typed(session, "echx\x7fo k\r"))
@@ -135,6 +136,10 @@ def test() -> int:
             and any(line.startswith("0x00100000-") and line.endswith("available") for line in results["mem"][1:-1])
             and bool(MEM_HEAP.fullmatch(results["mem"][-1])),
         "unknown command": results["nope"] == ["unknown command: nope (try help)"],
+        "disk: the disk, mounted at /, every file with its sectors": (
+            results["disk"][:1] and results["disk"][0].startswith("disk: ATA primary master, ")
+            and results["disk"][1:2] == ["mounted at /: tar, read-only, no directories"]
+            and len(results["disk"]) > 2 and all(" sectors " in line for line in results["disk"][2:])),
         "Backspace edits the line": results["backspace"] == ["k"],
         "an arrow key is ignored": results["arrow"] == ["up"],
         "Ctrl-C drops the line": results["ctrl-c"] == [],

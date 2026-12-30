@@ -135,10 +135,14 @@ class FakeSession:
 
     def __init__(self):
         self.open = False
+        self.typed = []
 
     def __enter__(self):
         self.open = True
         return self
+
+    def serial_write(self, text):
+        self.typed.append(text)
 
     def __exit__(self, *exc):
         self.open = False
@@ -368,6 +372,20 @@ class TemporaryBreakpoints(unittest.TestCase):
             live.control("run_to", 0xFFFFFFF1)  # inside the call
         self.assertEqual(gdbs[0].calls, [])
         self.assertIsNone(live.state["warning"])
+
+    def test_type_writes_into_com1(self):
+        live, sessions, _ = fake_live()
+        with self.assertRaises(server.ControlError):
+            live.control("type", text="ls\r")  # no QEMU yet
+        live.control("start")
+        state = live.control("type", text="run sh\r")
+        self.assertEqual(sessions[0].typed, ["run sh\r"])
+        self.assertIn("once it runs", state["note"])
+        for text in (None, "", 5, "x" * (server.MAX_TYPED + 1), "å"):
+            with self.assertRaises(server.ControlError):
+                live.control("type", text=text)
+        self.assertEqual(sessions[0].typed, ["run sh\r"])
+        self.assertEqual(live.state["status"], "paused")
 
     def test_run_to_needs_an_address(self):
         live, _, _ = fake_live()
@@ -857,6 +875,14 @@ class Http(unittest.TestCase):
         self.assertEqual(status, 409)
         status, _ = self.request("POST", "/api/control", json.dumps(["run_to"]), headers)
         self.assertEqual(status, 400)
+
+    def test_type_takes_the_text_from_the_body(self):
+        self.control("start")
+        headers = {"Content-Type": "application/json"}
+        status, _ = self.request("POST", "/api/control", json.dumps({"action": "type", "text": "\x03"}), headers)
+        self.assertEqual(status, 200)
+        status, _ = self.request("POST", "/api/control", json.dumps({"action": "type"}), headers)
+        self.assertEqual(status, 409)
 
     def test_animate_takes_the_rate_from_the_body(self):
         self.control("start")

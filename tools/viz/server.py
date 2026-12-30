@@ -18,6 +18,8 @@ HALT_POLL seconds), with `sampled_at`, so the page follows a kernel that never s
     POST /api/control  {"action": "start" | "run" | "pause" | "step" | "step_over" | "step_out" | "reset" | "stop"}
                        {"action": "animate", "rate": N}     N: steps/s, 1 to 50 (optional)
                        {"action": "run_to", "address": N}   N: linear address, a number
+                       {"action": "type", "text": S}        S: up to 256 ASCII characters, into COM1
+                                                            ("\r" for Enter, "\x03" for Ctrl+C)
 
 Only 127.0.0.1. With --token (off by default during development) the printed URL holds a random
 token made at start: opening it sets a cookie, and every request without that cookie is refused
@@ -68,7 +70,8 @@ IF = 1 << 9           # EFLAGS: interrupts on; a `hlt` then waits for the next i
 STEP_OFF_LIMIT = 256  # Run to the PC: steps to leave the row (a `rep` row repeats in place)
 RATE_MIN, RATE_MAX, RATE_DEFAULT = 1, 50, 10  # Animate: steps per second
 ACTIONS = ("start", "run", "pause", "step", "step_over", "step_out", "run_to", "animate", "reset",
-           "stop")
+           "stop", "type")
+MAX_TYPED = 256       # characters in one "type" request
 
 # `info registers`: "CS =f000 ffff0000 0000ffff 00009b00" (selector, base, limit, flags).
 SEGMENT_LINE = re.compile(r"^(ES|CS|SS|DS|FS|GS) =([0-9a-f]{4}) ([0-9a-f]{8})", re.M)
@@ -151,7 +154,7 @@ class Live:
         self.kernel = kernel
         self.facts = facts or FactsCache(kernel).get
         self.session_factory = session_factory or (
-            lambda: QemuSession(kernel, gdb_socket=True, handle_sigterm=False))
+            lambda: QemuSession(kernel, gdb_socket=True, serial_socket=True, handle_sigterm=False))
         self.connect = connect
         self.session = None
         self.gdb: rsp.RspClient | None = None
@@ -195,7 +198,7 @@ class Live:
 
     # ---------------------------------------------------------------------------------- actions
 
-    def control(self, action: str, address=None, rate=None) -> dict:
+    def control(self, action: str, address=None, rate=None, text=None) -> dict:
         if action not in ACTIONS:
             raise ControlError(f"unknown action {action!r}")
         with self.control_lock:
@@ -204,6 +207,8 @@ class Live:
                     self._run_to(address)
                 elif action == "animate":
                     self._animate(rate)
+                elif action == "type":
+                    self._type(text)
                 else:
                     getattr(self, "_" + action)()
             except rsp.RspError as error:
@@ -245,6 +250,16 @@ class Live:
             # says stopped: the next Start would make a second one.
             self._lost(str(error) or type(error).__name__)
             raise
+
+    def _type(self, text) -> None:
+        """Type `text` into COM1, as a terminal would. The kernel reads it while it runs; typed while
+        paused, it waits in QEMU until then."""
+        self._require("paused", "running", "animating")
+        if not isinstance(text, str) or not 0 < len(text) <= MAX_TYPED or not text.isascii():
+            raise ControlError(f"type needs a text of 1 to {MAX_TYPED} ASCII characters")
+        self.session.serial_write(text)
+        if self.state["status"] == "paused":
+            self.publish({**self.state, "note": "typed into COM1: the kernel reads it once it runs"})
 
     def _run(self) -> None:
         self._require("paused")
@@ -784,12 +799,12 @@ def make_handler(live: Live, pages: PageCache, closing: threading.Event, token: 
                 return
             try:
                 body = json.loads(self.rfile.read(length))
-                action, address, rate = body["action"], body.get("address"), body.get("rate")
+                action, address, rate, text = body["action"], body.get("address"), body.get("rate"), body.get("text")
             except (ValueError, KeyError, TypeError, AttributeError):
                 self.send_json(HTTPStatus.BAD_REQUEST, {"error": 'send {"action": ...}'})
                 return
             try:
-                state = live.control(action, address, rate)
+                state = live.control(action, address, rate, text)
             except ControlError as error:
                 self.send_json(HTTPStatus.CONFLICT, {"error": str(error)})
             except (SessionError, SetupError, rsp.RspError, OSError) as error:

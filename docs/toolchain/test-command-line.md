@@ -28,6 +28,7 @@ cargo build && tools/test_command_line.py
 | uptime | `uptime` | `uptime N s (M ticks)` |
 | help | `help` | One line per command, in table order (`map` and `peek` since step 9, `count` and `ps` since step 11) |
 | mem | `mem` | `frames: N free of M (K MiB usable)`, then memory map lines, one available entry starting at 0x00100000, then the `heap: … KiB mapped, …` line |
+| disk | `disk` | `disk: ATA primary master, …`, then `mounted at /: tar, read-only, no directories`, then one line per file with its sectors |
 | Unknown command | `nope` | `unknown command: nope (try help)` |
 | Backspace | `echx`, DEL, `o k` | `k` |
 | Arrow key | ESC `[A`, then `echo up` | `up`: the arrow did nothing |
