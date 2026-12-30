@@ -163,6 +163,8 @@ pub fn parse(sectors: u32, mut read_sector: impl FnMut(u32, &mut [u8; BLOCK]) ->
             Ok(_) => return stop(summary, TarError::BadChecksum),
             Err(error) => return stop(summary, error),
         }
+        // `usize` is 32 bits here: a size of 4 GiB or more overflows in `octal` (BadNumber), so it
+        // fits the table's u32.
         let size = match octal(&header[124..136]) {
             Ok(size) => size,
             Err(error) => return stop(summary, error),
@@ -338,6 +340,8 @@ mod tests {
         assert_eq!(octal(b"  17 \0"), Ok(15));
         assert_eq!(octal(b"0000008\0"), Err(TarError::BadNumber));
         assert_eq!(octal(b"\0\0\0"), Err(TarError::BadNumber));
+        assert_eq!(octal(b"37777777777\0"), Ok(u32::MAX as usize), "the largest size kept");
+        assert_eq!(octal(b"40000000000\0"), Err(TarError::BadNumber), "4 GiB does not fit");
     }
 
     #[test_case]

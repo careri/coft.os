@@ -127,7 +127,7 @@ sequenceDiagram
 | `files_open_read_close` (`user.rs`) | `cat hello.txt` exits 0 (the argument reaches `main`); `cat nosuch` exits 1 |
 | `listdir_lists_the_disk` (`user.rs`) | `ls` exits with the file count |
 | `exec_and_wait` (`user.rs`) | `parent` exits 118, `parent kmem` 214 (killed by #PF), `parent nosuch` −2; the table is empty after and every frame is back |
-| `ctrl_c_kills_a_spinning_or_blocked_program` (`user.rs`) | `spin` ends within a few ticks of `interrupt`, status killed 0; a blocked `readkey` too |
+| `ctrl_c_kills_a_spinning_or_blocked_program` (`user.rs`) | Once `spin` is in ring 3 (`in_user`, set by `loaded` before `enter_user`), it ends within a few ticks of `interrupt`, status killed 0; a blocked `readkey` too |
 | `ctrl_c_follows_wait` (`user.rs`) | `parent spin`: `interrupt(parent)` asks spin; parent exits 200 |
 | `ctrl_c_ends_what_the_program_started` (`user.rs`) | A parent not in `wait`, its child and grandchild: `interrupt(parent)` ends all three |
 | `a_parent_exit_frees_its_zombies` (`user.rs`) | `parent nowait hello`: the parent ends first; the table is empty once hello has ended too |

@@ -137,7 +137,11 @@ extern "C" fn user_entry(_: usize) {
         finish(Exit::LoadFailed(crate::syscall::ENOMEM));
     };
     match load(file) {
-        Ok(entry) => enter_user(entry, push_line(&line[..length])),
+        Ok(entry) => {
+            let esp = push_line(&line[..length]);
+            process::loaded();
+            enter_user(entry, esp)
+        }
         Err(error) => {
             crate::println!("run: {}: {error}", file.name());
             finish(Exit::LoadFailed(error.errno()));
@@ -547,9 +551,8 @@ mod tests {
     #[test_case]
     fn ctrl_c_kills_a_spinning_or_blocked_program() {
         let spin = run("spin").unwrap();
-        // Until it spins in ring 3: loading from the disk (ring 0, where a kill waits) takes up to
-        // about 4 of its ticks in the debug build; 10 leave a margin.
-        while tasks::state_of(spin).is_some_and(|(_, ticks)| ticks < 10) {
+        // Until it is in ring 3: during the load from the disk (ring 0) a kill waits.
+        while !process::in_user(spin) {
             // SAFETY: as in `wait`.
             unsafe { asm!("sti", "hlt", "cli", options(nomem, nostack)) };
         }

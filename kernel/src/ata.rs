@@ -94,10 +94,15 @@ fn wait_not_busy() -> Result<u8, DiskError> {
     Err(DiskError::Timeout)
 }
 
-/// Wait until a sector is ready (DRQ) or the drive reports an error.
+/// Wait until a sector is ready (DRQ, BSY clear) or the drive reports an error: one loop of
+/// [`POLLS`] status reads at most.
 fn wait_data() -> Result<(), DiskError> {
     for _ in 0..POLLS {
-        let status = wait_not_busy()?;
+        // SAFETY: as in `wait_not_busy`.
+        let status = unsafe { inb(STATUS) };
+        if status & BSY != 0 {
+            continue;
+        }
         if status & ERR != 0 {
             return Err(DiskError::Device);
         }
@@ -162,10 +167,17 @@ pub fn read(lba: u32, buffer: &mut [u8; SECTOR_SIZE]) -> Result<(), DiskError> {
         if lba >= ata.sectors {
             return Err(DiskError::OutOfRange);
         }
+        // A drive takes registers only when not busy, before and after the drive select. QEMU is
+        // never busy between commands; a real drive may be.
+        wait_not_busy()?;
         // SAFETY: the primary ATA channel; the lock keeps every other user out.
         unsafe {
             outb(DRIVE, MASTER_LBA | ((lba >> 24) & 0x0F) as u8);
             settle();
+        }
+        wait_not_busy()?;
+        // SAFETY: as above.
+        unsafe {
             outb(SECTOR_COUNT, 1);
             outb(LBA_LOW, lba as u8);
             outb(LBA_MID, (lba >> 8) as u8);

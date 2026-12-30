@@ -122,7 +122,7 @@ In gdb: `break kernel::kmain`, `continue`, `stepi`, `info registers`, `x/8i $eip
 
 ## Unit tests
 
-[`tools/test_run.py`](../../tools/test_run.py) (33 tests, no QEMU): the user programs (`-drive`
+[`tools/test_run.py`](../../tools/test_run.py) (32 tests, no QEMU): the user programs (`-drive`
 for the disk, none with `--no-user`, the `,` refusal, the names from `user/Cargo.toml`, a mocked build in
 `main`, the disk: order, plain ustar, repeatable bytes, whole sectors, the `.tmp` renamed, long and repeated names refused), the gdb stub, monitor and
 serial socket options and their refusals, the exec log options, and test mode: which file names count as a test build, the QEMU

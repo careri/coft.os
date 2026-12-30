@@ -46,9 +46,9 @@ a drive select before its status means anything.
 | Step | What |
 |------|------|
 | 1 | `lba` past the end: `OutOfRange`, nothing sent |
-| 2 | Drive/head: 0xE0 \| LBA bits 24–27; wait 400 ns |
+| 2 | Wait while BSY; drive/head: 0xE0 \| LBA bits 24–27; wait 400 ns; wait while BSY. A drive takes registers only when not busy (QEMU never is between commands; a real drive may be) |
 | 3 | Count 1, LBA bits 0–23, then READ SECTORS (0x20); wait 400 ns |
-| 4 | Poll the status: while BSY; ERR → `Device`; DRQ → ready |
+| 4 | Poll the status, one loop of at most 1,000,000 reads: BSY → again; ERR → `Device`; DRQ → ready |
 | 5 | `rep insw`: 256 words from the data port straight into the buffer |
 
 `port::insw` takes a byte buffer, so the sector lands where it is wanted with no copy. A first

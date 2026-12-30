@@ -56,6 +56,9 @@ struct Process {
     /// The command line, until the child has loaded and copied it.
     line: [u8; LINE_MAX],
     line_length: usize,
+    /// Set by [`loaded`] right before the program enters ring 3: from then on Ctrl+C acts within
+    /// a tick (during the load, in ring 0, a kill waits).
+    in_user: bool,
 }
 
 static TABLE: SpinLock<[Option<Process>; MAX_TASKS]> = SpinLock::new([const { None }; MAX_TASKS]);
@@ -83,7 +86,7 @@ pub enum SpawnError {
     BadLine,
     /// Every table entry is taken (zombies keep theirs).
     TableFull,
-    /// No frame for the page directory.
+    /// No frame for the page directory or for reading the first page.
     OutOfMemory,
     Task(tasks::SpawnError),
 }
@@ -96,7 +99,7 @@ impl fmt::Display for SpawnError {
             SpawnError::Disk(error) => write!(f, "disk error: {error}"),
             SpawnError::BadLine => write!(f, "the command line is empty or over {LINE_MAX} bytes"),
             SpawnError::TableFull => f.write_str("the process table is full"),
-            SpawnError::OutOfMemory => f.write_str("out of memory for a page directory"),
+            SpawnError::OutOfMemory => f.write_str("out of memory"),
             SpawnError::Task(error) => write!(f, "{error}"),
         }
     }
@@ -159,7 +162,7 @@ pub fn spawn(line: &str, parent: Option<u32>, entry: extern "C" fn(usize)) -> Re
         let mut saved = [0u8; LINE_MAX];
         saved[..line.len()].copy_from_slice(line.as_bytes());
         table[slot] = Some(Process { pid, parent, zombie: None, file, fds, waits_for: None, line: saved,
-                                     line_length: line.len() });
+                                     line_length: line.len(), in_user: false });
         Ok(pid)
     })
 }
@@ -173,6 +176,22 @@ pub fn start_info(line: &mut [u8; LINE_MAX]) -> Option<(&'static File, usize)> {
         line.copy_from_slice(&process.line);
         Some((process.file, process.line_length))
     })
+}
+
+/// The running process has loaded its program and is about to enter ring 3.
+pub fn loaded() {
+    let pid = tasks::current_id();
+    with(|table| {
+        if let Some(process) = find(table, pid) {
+            process.in_user = true;
+        }
+    })
+}
+
+/// Whether process `pid` has loaded its program and entered ring 3 ([`loaded`]), for the tests.
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn in_user(pid: u32) -> bool {
+    with(|table| find(table, pid).is_some_and(|process| process.in_user))
 }
 
 /// Whether the running process was started by another one (its end is then reported by `wait`,
