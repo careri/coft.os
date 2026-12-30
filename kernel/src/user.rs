@@ -291,6 +291,10 @@ pub fn kill(frame: &InterruptFrame) -> ! {
 fn finish(exit: Exit) -> ! {
     free_pages();
     without_interrupts(|| *LAST_EXIT.lock() = Some(exit));
+    // Interrupts off until the switch away: a tick between clearing BUSY and `tasks::exit` would let
+    // a waiter see the program done while its task is still Ready, so its stack is not reaped yet.
+    // The next task restores its own IF.
+    unsafe { asm!("cli", options(nostack)) };
     BUSY.store(false, Ordering::Release);
     tasks::exit()
 }
