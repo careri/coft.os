@@ -8,6 +8,28 @@ The driver is the simplest one that works: PIO (the CPU moves every word through
 polling (it reads the status register until the drive is ready), one sector per command, LBA28
 addressing, read only. No DMA and no IRQ 14.
 
+## Sectors
+
+A sector is the smallest unit a disk reads or writes: 512 bytes, numbered from 0.
+
+| Point | Detail |
+|-------|--------|
+| Size | 512 bytes on classic PC disks and on QEMU's IDE disk (newer physical disks use 4096 internally) |
+| Address | Its number from the start of the disk, the LBA (logical block address): sector 0 is bytes 0–511, sector 1 bytes 512–1023, sector *n* bytes 512·*n* to 512·*n* + 511 |
+| Whole sectors only | The drive cannot hand over 10 bytes from the middle. `read` always reads one full sector; `File::read_at` copies out the part asked for ([tarfs.md](tarfs.md#reading-a-file)) |
+| One command | READ SECTORS (0x20) with a count of 1: the drive then gives 256 16-bit words (512 bytes) on the data port |
+| LBA28 | The sector number has 28 bits: at most 2^28 sectors, 128 GiB |
+
+A tar block is also 512 bytes, so every tar header is exactly one sector and a file's data starts
+at the sector after its header ([tarfs.md](tarfs.md#the-tar-format-ustar)):
+
+```
+sector 0     header "hello"
+sector 1…    hello's data (its size rounded up to whole sectors)
+sector N     header "badptr"
+…
+```
+
 ## The registers
 
 The primary channel's registers are I/O ports ([ports.md](ports.md)):
