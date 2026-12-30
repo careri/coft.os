@@ -38,6 +38,7 @@ mod serial;
 mod sync;
 mod syscall;
 mod tasks;
+mod terminal;
 #[cfg(test)]
 mod testing;
 mod tss;
@@ -108,8 +109,10 @@ fn boot_done() {
 }
 
 /// What the kernel does once booted: sleep until an interrupt, then show the uptime on the status
-/// row once a second and run the command line on keys from the keyboard and COM1. All printing
-/// happens here, never in an interrupt handler (they take no locks).
+/// row once a second and run the command line on keys from the keyboard and COM1. While a program
+/// started by `run` is in the foreground, the keys go to it instead (`terminal`, step 13), and
+/// the prompt comes back when it ends. All printing happens here, never in an interrupt handler
+/// (they take no locks).
 fn idle() -> ! {
     let mut keyboard = keyboard::Decoder::new();
     let mut serial = input::SerialDecoder::new();
@@ -127,7 +130,7 @@ fn idle() -> ! {
         // A key held back by the serial decoder: a lone ESC once it has timed out. Each tick wakes
         // the `hlt`, so the timeout needs no timer of its own.
         let held = serial.poll(tick);
-        if scancode.is_none() && byte.is_none() && held.is_none() && second == shown {
+        if scancode.is_none() && byte.is_none() && held.is_none() && second == shown && !command_line.prompt_due() {
             if tasks::others_ready() {
                 // Other tasks have work: give them the CPU instead of sleeping (step 11).
                 unsafe { asm!("sti", options(nomem, nostack)) };
@@ -143,14 +146,18 @@ fn idle() -> ! {
             shown = second;
             vga::status(format_args!(" uptime {second} s "));
         }
-        if let Some(key) = scancode.and_then(|code| keyboard.feed(code)) {
-            command_line.key(key);
+        if command_line.prompt_due() {
+            command_line.prompt(); // the foreground program has ended
         }
-        if let Some(key) = held {
-            command_line.key(key);
-        }
-        if let Some(key) = byte.and_then(|byte| serial.feed(byte, tick)) {
-            command_line.key(key);
+        let keys = [scancode.and_then(|code| keyboard.feed(code)), held, byte.and_then(|byte| serial.feed(byte, tick))];
+        for key in keys.into_iter().flatten() {
+            // Asked again per key: `run` in the command line may just have made a program the
+            // foreground one.
+            if terminal::foreground().is_some() {
+                terminal::push(key);
+            } else {
+                command_line.key(key);
+            }
         }
     }
 }

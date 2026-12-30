@@ -39,3 +39,8 @@ bench = false
 name = "ownmem"
 test = false
 bench = false
+
+[[bin]]
+name = "readkey"
+test = false
+bench = false

@@ -122,6 +122,7 @@ on, so a syscall runs as kernel code of the calling task and can be preempted.
 |---|------|-----------|--------|
 | 0 | `exit` | EBX = status | Does not return: pages freed, `NAME exited (STATUS)` printed, the task exits. From ring 0: −ENOSYS |
 | 1 | `write` | EBX = buffer, ECX = length | Bytes printed to the screen and COM1; −EFAULT (bad buffer), −EINVAL (length > 4096) |
+| 2 | `read` | EBX = fd, ECX = buffer, EDX = length | Step 13. fd 0, the keyboard: blocks until a key is there, then up to `length` bytes (at most 256 a call), as typed, no echo ([terminal.md](terminal.md)); 0 for length 0. −EBADF (other fds, until files come), −EFAULT (buffer not writable user memory, checked before blocking), −EINVAL (length > 4096) |
 | other | | | −ENOSYS (38) |
 
 **The pointer check** (`user::check_range`): the range does not wrap, ends at or below
@@ -163,7 +164,7 @@ ring 0 path. A double fault goes to its task gate as before and stops the machin
 | `cli` | `cli` | `killed: … #GP general protection (13)` |
 | `port` | `in al, 0x60` | `killed: … #GP general protection (13)` |
 | `kmem` | Reads a byte at 0xC0100000 | `killed: … #PF page fault (14), error code 0x5, address 0xc0100000 (read, protection, user)` |
-
+| `readkey` | `read(0, buf, 1)`, exits with the byte | Blocks until a key; `readkey exited (120)` after `x` |
 | `ownmem` | Counts its starts in a static, spins about 0.3 s, exits with the count | `ownmem exited (1)`; two at once: both 1 (each in its own PD) |
 
 Kernel tests in `user.rs` run each and check the exit (`user::exit_of(id)`, the last 8 kept), that

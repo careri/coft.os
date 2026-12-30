@@ -70,15 +70,24 @@ impl Editor {
 /// The editor and its output.
 pub struct CommandLine {
     editor: Editor,
+    /// `run` started a foreground program: the prompt comes when it has ended (step 13).
+    prompt_owed: bool,
 }
 
 impl CommandLine {
     pub const fn new() -> Self {
-        Self { editor: Editor::new() }
+        Self { editor: Editor::new(), prompt_owed: false }
     }
 
-    pub fn prompt(&self) {
+    pub fn prompt(&mut self) {
+        self.prompt_owed = false;
         crate::print!("{PROMPT}");
+    }
+
+    /// A prompt is owed and the foreground program has ended (it may already have when `run`
+    /// returned).
+    pub fn prompt_due(&self) -> bool {
+        self.prompt_owed && crate::terminal::foreground().is_none()
     }
 
     pub fn key(&mut self, key: Key) {
@@ -88,7 +97,13 @@ impl CommandLine {
             Action::Submit(line) => {
                 crate::println!();
                 run_line(line, &mut Console);
-                self.prompt();
+                // A program started by `run` has the keys now; kmain prints the prompt when it
+                // ends (step 13).
+                if crate::terminal::foreground().is_none() {
+                    self.prompt();
+                } else {
+                    self.prompt_owed = true;
+                }
             }
             Action::Cancel => {
                 crate::println!("^C");
@@ -253,7 +268,7 @@ fn run(args: &str, out: &mut dyn Write) -> fmt::Result {
     if name.is_empty() {
         return crate::user::list(out);
     }
-    match crate::user::run(name) {
+    match crate::user::run_foreground(name) {
         Ok(_) => Ok(()),
         Err(error) => writeln!(out, "run: {name}: {error}"),
     }

@@ -26,6 +26,10 @@
 //!   interrupts off, so the handler can never find it taken.
 //! - RTC and PIT reads (`time`, index/data port pairs) are unlocked: safe while only task 0 uses
 //!   them; step 13 must lock them if other tasks do.
+//!
+//! **Blocking** (step 13). A task waits in a [`WaitQueue`] with [`wait_until`]: Blocked, it is
+//! never chosen until [`wake_all`] makes it Ready. Task 0 never blocks, so there is always a task
+//! to run.
 
 use core::arch::global_asm;
 use core::fmt::{self, Write};
@@ -54,6 +58,8 @@ const _: () = assert!(STACK_WINDOW as usize >= crate::heap::START + crate::heap:
 pub enum State {
     Ready,
     Running,
+    /// Waiting in a [`WaitQueue`] (step 13).
+    Blocked,
     Exited,
 }
 
@@ -62,6 +68,7 @@ impl State {
         match self {
             State::Ready => "ready",
             State::Running => "running",
+            State::Blocked => "blocked",
             State::Exited => "exited",
         }
     }
@@ -225,12 +232,12 @@ pub fn spawn_in(name: &'static str, entry: extern "C" fn(usize), arg: usize, fla
 
 /// Give the CPU to the next Ready task, if any; this task stays Ready. Never with a lock held.
 pub fn yield_now() {
-    schedule(false);
+    schedule(State::Ready);
 }
 
 /// End the running task. Its stack is freed by a later `schedule`, on another stack.
 pub fn exit() -> ! {
-    schedule(true);
+    schedule(State::Exited);
     unreachable!("tasks: an exited task was switched back in");
 }
 
@@ -251,31 +258,29 @@ pub fn preempt() {
         scheduler.slice == 0
     };
     if switch {
-        schedule(false);
+        schedule(State::Ready);
     }
 }
 
-/// The heart: reap, choose, update, switch. `exiting`: the running task has ended.
-fn schedule(exiting: bool) {
+/// The heart: reap, choose, update, switch. `old_state`: what the running task becomes: Ready
+/// (it yields or is preempted), Blocked (it waits, step 13), Exited (it has ended).
+fn schedule(old_state: State) {
+    debug_assert!(old_state != State::Running);
     without_interrupts(|| {
         let (old_esp, new_esp) = {
             let mut guard = SCHEDULER.lock();
             let Some(scheduler) = guard.as_mut() else { return };
             let current = scheduler.current;
-            assert!(!(exiting && current == 0), "tasks: kmain (task 0) must not exit");
+            assert!(!(current == 0 && old_state != State::Ready), "tasks: kmain (task 0) must not block or exit");
             scheduler.reap();
             scheduler.slice = SLICE;
-            if exiting {
-                scheduler.tasks[current].as_mut().unwrap().state = State::Exited;
-            }
             let Some(next) = scheduler.next_ready() else {
-                assert!(!exiting, "tasks: nothing left to run");
+                // Task 0 is Ready whenever another task runs, so only task 0 gets here.
+                assert!(old_state == State::Ready, "tasks: nothing left to run");
                 return; // only this task: go on
             };
             let old = scheduler.tasks[current].as_mut().unwrap();
-            if !exiting {
-                old.state = State::Ready;
-            }
+            old.state = old_state;
             let old_esp = &raw mut old.esp;
             let new = scheduler.tasks[next].as_mut().unwrap();
             new.state = State::Running;
@@ -340,6 +345,58 @@ pub fn current_name() -> &'static str {
         let scheduler = guard.as_ref().expect("tasks::init not called");
         scheduler.tasks[scheduler.current].as_ref().unwrap().name
     })
+}
+
+/// Tasks waiting for one thing (a key, a child's exit): a bitmask of task slots (`MAX_TASKS` is
+/// 64). A slot may stay in it after its task ended; a wake then finds the slot not Blocked, or a
+/// new task that checks its condition again and goes back to sleep.
+pub struct WaitQueue(SpinLock<u64>);
+
+const _: () = assert!(MAX_TASKS <= 64);
+
+impl WaitQueue {
+    pub const fn new() -> Self {
+        Self(SpinLock::new(0))
+    }
+}
+
+/// Block until `done()` is true. `done` runs with interrupts off, so a wake cannot slip in between
+/// the check and the block (no lost wakeup); it may take what it waited for (a byte) in the same
+/// step. Task code only, never task 0, never with a lock held.
+pub fn wait_until(queue: &WaitQueue, mut done: impl FnMut() -> bool) {
+    without_interrupts(|| {
+        while !done() {
+            let current = SCHEDULER.lock().as_ref().expect("tasks::init not called").current;
+            *queue.0.lock() |= 1 << current;
+            schedule(State::Blocked);
+        }
+    })
+}
+
+/// Make every task in `queue` Ready and empty it. Task code or an interrupt handler.
+pub fn wake_all(queue: &WaitQueue) {
+    without_interrupts(|| {
+        let slots = core::mem::take(&mut *queue.0.lock());
+        if slots == 0 {
+            return;
+        }
+        let mut guard = SCHEDULER.lock();
+        let scheduler = guard.as_mut().expect("tasks::init not called");
+        for index in 0..MAX_TASKS {
+            if slots & (1 << index) != 0 {
+                if let Some(task) = scheduler.tasks[index].as_mut().filter(|task| task.state == State::Blocked) {
+                    task.state = State::Ready;
+                }
+            }
+        }
+    })
+}
+
+/// The state of task `id`, if it has a slot.
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn state_of(id: u32) -> Option<(State, u32)> {
+    without_interrupts(|| SCHEDULER.lock().as_ref().expect("tasks::init not called")
+        .tasks.iter().flatten().find(|task| task.id == id).map(|task| (task.state, task.ticks)))
 }
 
 /// The running task's id.
@@ -594,6 +651,35 @@ mod tests {
         assert_eq!(unsafe { (*crate::tss::MAIN.get()).cr3 }, paging::kernel_directory());
         run_others_to_the_end();
         assert_eq!(frames::counts().0, before, "the reap freed the PD and the stack");
+    }
+
+    static QUEUE: WaitQueue = WaitQueue::new();
+    static OPEN: AtomicBool = AtomicBool::new(false);
+    static PASSED: AtomicU32 = AtomicU32::new(0);
+    extern "C" fn wait_for_open(_: usize) {
+        wait_until(&QUEUE, || OPEN.load(Ordering::Relaxed));
+        PASSED.fetch_add(1, Ordering::Relaxed);
+    }
+
+    #[test_case]
+    fn a_wait_queue_wakes_its_tasks() {
+        OPEN.store(false, Ordering::Relaxed);
+        PASSED.store(0, Ordering::Relaxed);
+        let a = spawn_with("wait-a", wait_for_open, 0, FLAGS_NO_IF).unwrap();
+        let b = spawn_with("wait-b", wait_for_open, 0, FLAGS_NO_IF).unwrap();
+        yield_now(); // both run and block
+        assert_eq!(state_of(a).map(|s| s.0), Some(State::Blocked));
+        assert_eq!(state_of(b).map(|s| s.0), Some(State::Blocked));
+        assert!(!others_ready(), "a blocked task is never chosen");
+        yield_now(); // nothing to switch to: back at once
+        wake_all(&QUEUE); // condition still false: they wake, check, block again
+        yield_now();
+        assert_eq!(PASSED.load(Ordering::Relaxed), 0);
+        assert_eq!(state_of(a).map(|s| s.0), Some(State::Blocked));
+        OPEN.store(true, Ordering::Relaxed);
+        wake_all(&QUEUE);
+        run_others_to_the_end();
+        assert_eq!(PASSED.load(Ordering::Relaxed), 2);
     }
 
     #[test_case]

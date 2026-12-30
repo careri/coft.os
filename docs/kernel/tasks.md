@@ -14,6 +14,8 @@ memory. The timer switches between them, so a busy task cannot stop the rest.
 | time slice | How long a task runs before the timer switches it out: 1 tick, 10 ms |
 | callee-saved | EBX, ESI, EDI, EBP: a called function must give them back unchanged (cdecl) |
 | reap | Free a finished task's stack, from another task |
+| blocked | Waiting for something (a key, step 13): never chosen until woken |
+| wait queue | The tasks blocked until one thing happens |
 
 ## Tasks
 
@@ -95,18 +97,53 @@ flowchart TD
     preempt -- yes --> schedule
     yield["yield_now"] --> schedule
     exit["exit"] --> schedule
+    wait["wait_until (step 13)"] --> schedule
     schedule["schedule (interrupts off):<br/>1. reap exited tasks<br/>2. choose the next ready one<br/>3. states, current, slice, esp0"] --> switch["switch_stacks"]
 ```
 
 | Rule | Why |
 |------|-----|
 | Round robin: the next ready slot after the current one, wrapping; the current task again if none | Simple and fair |
+| `schedule(old_state)`: the running task becomes Ready (yield, the timer), Blocked (`wait_until`) or Exited (`exit`) | Only a Ready task may stay when nothing else is Ready; task 0 never blocks or exits, so a blocking task always finds task 0 at least |
 | `schedule` runs with interrupts off | Nothing can run between choosing and switching |
 | Everything is changed before `switch_stacks`, nothing after | A task that runs for the first time returns into `task_entry`, not into `schedule`: code after the switch would be skipped for it. Step 12 sets the TSS's `esp0` here, so an interrupt from ring 3 lands on the new task's kernel stack. Step 13 loads the new task's CR3 here too (and `MAIN.cr3`), when it differs |
 | Reap at the start of `schedule` | Frees stacks (and process PDs, step 13) of exited tasks other than the running one: a task never frees the stack it runs on, nor the PD in CR3 |
 | The lock guard is dropped before `switch_stacks` | The other task must be able to take it. With interrupts off and a static table, the pointer to the old task's `esp` stays valid |
 | `preempt` does nothing before `tasks::init` | The timer runs from step 7 |
 | Idle loop | With no input and another task ready, `kmain` calls `yield_now` instead of `hlt` (`tasks::others_ready`) |
+
+## Blocking (step 13)
+
+A task that waits for something must not use the CPU meanwhile. `WaitQueue` is a 64-bit mask of
+task slots in a spin lock.
+
+| Function | Does |
+|----------|------|
+| `wait_until(&queue, done)` | With interrupts off: while `done()` is false, add this task's slot to the queue and `schedule(Blocked)`. When woken it checks `done()` again |
+| `wake_all(&queue)` | Takes the mask (emptying the queue) and makes each Blocked task in it Ready |
+| `state_of(id)` | A task's state and ticks (tests: a blocked task's ticks do not grow) |
+
+```mermaid
+sequenceDiagram
+    participant R as reader task
+    participant Q as wait queue
+    participant K as kmain (task 0)
+    R->>R: interrupts off; done()? no
+    R->>Q: add my slot
+    R->>K: schedule(Blocked): switch away
+    Note over R: never chosen: no CPU used
+    K->>K: a key arrives (hlt wakes), decode it
+    K->>Q: push the byte, wake_all
+    Q->>R: Ready
+    R->>R: switched in later; done()? yes (takes the byte)
+```
+
+| Rule | Why |
+|------|-----|
+| `done()` runs with interrupts off, and the task blocks in the same interrupts-off stretch | A wake between the check and the block would be lost: the task would sleep with its byte already there |
+| `done()` may take what it waited for (`terminal::read` takes the bytes inside it) | Two readers never both see one byte as there |
+| A slot can stay in a queue after its task ended | A wake then finds the slot not Blocked (nothing happens) or a new task, which checks its own condition and blocks again |
+| Wakes come from task code (kmain pushing a key) | Allowed from an interrupt handler too: every other holder of the queue and scheduler locks has interrupts off |
 
 ## Stacks
 
@@ -152,6 +189,7 @@ flowchart TD
 | `spawn_refuses_more_than_max_tasks` | 63 spawns fill the table, the next gives `TooManyTasks` and adds nothing; every stack frame comes back after the reap. Out of frames in `spawn` is not tested (the real allocator would have to run out) |
 | `schedule_sets_esp0_and_passes_the_argument` | A task sees `esp0` = its own stack top and gets its argument (0x1234); back on task 0, `esp0` is the boot stack top |
 | `schedule_loads_the_tasks_cr3` | A task spawned in a new PD sees CR3 and `MAIN.cr3` = its PD; back on task 0 both are the kernel PD; the reap frees the PD and the stack |
+| `a_wait_queue_wakes_its_tasks` | Two tasks block on one queue: Blocked, never chosen; a wake with the condition still false puts them back to sleep; with it true both run to their end |
 | `the_report_lists_kmain` | `ps` has a `  0  running … kmain` line (not the tick column: its width changes) |
 | [`test_tasks.py`](../toolchain/test-tasks.md) | In QEMU: `count 20` interleaves, `ps` during and after, the uptime keeps growing for 10 s |
 
@@ -159,4 +197,4 @@ flowchart TD
 
 | Step | Change |
 |------|--------|
-| 13 | A blocked state and wait queues; locks for the RTC and PIT ports |
+| 13 | Done: the blocked state and wait queues. Locks for the RTC and PIT ports are still not needed: no syscall reads them, only task 0 does |

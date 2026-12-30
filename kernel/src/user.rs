@@ -95,6 +95,16 @@ pub fn run(name: &str) -> Result<u32, RunError> {
     })
 }
 
+/// [`run`], and make the program the foreground one: it gets the keys until it ends (step 13).
+/// Interrupts off throughout, so the program cannot end before it is the foreground one.
+pub fn run_foreground(name: &str) -> Result<u32, RunError> {
+    without_interrupts(|| {
+        let id = run(name)?;
+        crate::terminal::set_foreground(id);
+        Ok(id)
+    })
+}
+
 /// The `run` command without a name: the ramdisk's files and their sizes.
 pub fn list(out: &mut dyn Write) -> fmt::Result {
     let files = ramdisk::files();
@@ -275,7 +285,9 @@ fn finish(exit: Exit) -> ! {
     // still Ready. The next task restores its own IF.
     // SAFETY: we are about to leave this task for good.
     unsafe { asm!("cli", options(nostack)) };
-    record_exit(tasks::current_id(), exit);
+    let id = tasks::current_id();
+    record_exit(id, exit);
+    crate::terminal::ended(id); // the command line gets the keys back
     tasks::exit()
 }
 
@@ -383,6 +395,27 @@ mod tests {
         assert_eq!(run_to_end("cli"), Exit::Killed(13));
         assert_eq!(run_to_end("port"), Exit::Killed(13));
         assert_eq!(run_to_end("kmem"), Exit::Killed(interrupts::PAGE_FAULT as u32));
+    }
+
+    #[test_case]
+    fn a_blocked_reader_uses_no_cpu() {
+        crate::terminal::clear();
+        let id = run("readkey").unwrap();
+        // Until it has run into `read` and blocked.
+        while tasks::state_of(id).map(|(state, _)| state) != Some(tasks::State::Blocked) {
+            // SAFETY: as in `wait`.
+            unsafe { asm!("sti", "hlt", "cli", options(nomem, nostack)) };
+        }
+        let (_, ticks) = tasks::state_of(id).unwrap();
+        let start = crate::pit::TICKS.load(core::sync::atomic::Ordering::Relaxed);
+        while crate::pit::TICKS.load(core::sync::atomic::Ordering::Relaxed) < start + 20 {
+            // SAFETY: as in `wait`.
+            unsafe { asm!("sti", "hlt", "cli", options(nomem, nostack)) };
+        }
+        assert_eq!(tasks::state_of(id), Some((tasks::State::Blocked, ticks)), "no tick in 20 while blocked");
+        crate::terminal::push(crate::input::Key::Char(b'x'));
+        wait(id);
+        assert_eq!(exit_of(id), Some(Exit::Code(b'x' as i32)));
     }
 
     #[test_case]

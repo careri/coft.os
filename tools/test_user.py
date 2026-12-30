@@ -12,23 +12,26 @@ over COM1:
   * `run cli`, `run port`: a privileged instruction, killed by #GP
   * `run kmem`: reads kernel memory, killed by #PF (read, protection, user)
   * `run ownmem`: its own address space, `ownmem exited (1)`
+  * `run readkey`, then `x`: the program has the keys (foreground) and blocks in `read` until the
+    key comes; `readkey exited (120)`, then the prompt again
   * `run hello.txt`: a text file, refused as a bad ELF
   * after each, `uptime` (the kernel goes on); at the end `ps` (only kmain)
 
-Program lines arrive after the prompt (the program runs in its own task), so they are matched by
-pattern anywhere in the COM1 text, never by position.
+A program started by `run` is in the foreground: the prompt comes back when it has ended. Its lines
+are still matched by pattern anywhere in the COM1 text, never by position.
 
 Exits 0 if all checks pass, 1 if a check fails, 2 if the kernel or a tool is missing.
 """
 
 import re
 import sys
+import time
 
 from qemu_session import QemuSession, kernel_path, main_wrapper
 from test_command_line import answer, boot, check, typed
 from test_tasks import ps_names, uptime
 
-PROGRAMS = ["hello", "badptr", "cli", "port", "kmem", "ownmem"]
+PROGRAMS = ["hello", "badptr", "cli", "port", "kmem", "ownmem", "readkey"]
 FILES = ["hello.txt"]
 # What ends each program, after the optional prompt the line may follow.
 ENDS = {
@@ -39,15 +42,25 @@ ENDS = {
     "kmem": r"kmem killed: CPU exception #PF page fault \(14\), error code 0x5, "
             r"address 0xc0100000 \(read, protection, user\)",
     "ownmem": r"ownmem exited \(1\)",
+    "readkey": r"readkey exited \(120\)",
     "hello.txt": r"run: hello\.txt: bad ELF: no ELF magic",
 }
+# Typed while the program runs (it has the keys).
+TYPED_AFTER = {"readkey": "x"}
 LISTED = re.compile(r"^([\w.]+)\s+\d+ bytes$", re.MULTILINE)
 
 
 def run_program(session: QemuSession, name: str) -> tuple[str, int | None]:
     """Type `run NAME`, wait for its last line; returns the COM1 text since then and the uptime."""
     start = len(session.serial_output())
-    answer(session, typed(session, f"run {name}\r"))
+
+    def send():
+        session.serial_write(f"run {name}\r")
+        if name in TYPED_AFTER:
+            time.sleep(0.5)  # it blocks in `read` meanwhile
+            session.serial_write(TYPED_AFTER[name])
+
+    answer(session, send)  # the prompt comes back once the program has ended
     pattern = re.compile(rf"^(?:> )?{ENDS[name]}", re.MULTILINE)
     text = session.wait_for_serial(lambda text: pattern.search(text[start:]), ENDS[name], timeout=10)[start:]
     return text, uptime(session)
@@ -62,7 +75,7 @@ def test() -> int:
         after = ps_names(session)
         serial = session.serial_output()
 
-    checks = {"run: lists the six programs and hello.txt": listed == PROGRAMS + FILES,
+    checks = {"run: lists the seven programs and hello.txt": listed == PROGRAMS + FILES,
               "hello: printed its line": re.search(r"^(?:> )?hello from ring 3$", results["hello"][0], re.MULTILINE) is not None,
               "badptr: printed nothing": "badptr exited (-14)" in results["badptr"][0]
                                          and "from ring 3" not in results["badptr"][0]}

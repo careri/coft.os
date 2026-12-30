@@ -9,7 +9,7 @@ is its own ELF file; `run.py` packs them, with the data files in `user/files/`, 
 
 | File | Purpose |
 |------|---------|
-| [`user/Cargo.toml`](../../user/Cargo.toml) | The crate: a library and the binaries `hello`, `badptr`, `cli`, `port`, `kmem`, `ownmem`; no tests of its own. `run.py` reads the binary names from here |
+| [`user/Cargo.toml`](../../user/Cargo.toml) | The crate: a library and the binaries `hello`, `badptr`, `cli`, `port`, `kmem`, `ownmem`, `readkey`; no tests of its own. `run.py` reads the binary names from here |
 | [`user/build.rs`](../../user/build.rs) | Passes `linker.ld` and `--strip-debug` to the linker |
 | [`user/files/`](../../user/files) | Data files packed into the ramdisk next to the programs: `hello.txt` |
 | [`user/linker.ld`](../../user/linker.ld) | Everything from 0x00400000, each section on its own page |
@@ -22,8 +22,9 @@ is its own ELF file; `run.py` packs them, with the data files in `user/files/`, 
 |------|------|
 | `exit(code) -> !` | Syscall 0: `int 0x80` with EAX = 0, EBX = code |
 | `write(&[u8]) -> i32` | Syscall 1: bytes printed, or −errno |
+| `read(fd, &mut [u8]) -> i32` | Syscall 2 (step 13): fd 0 waits for a key; the count, or −errno |
 | `unsafe write_raw(ptr, len)` | `write` with any pointer; the kernel checks it (`badptr` uses it) |
-| `EXIT`, `WRITE`, `EFAULT`, `EINVAL`, `ENOSYS` | The numbers, as in the kernel's `syscall.rs` |
+| `EXIT`, `WRITE`, `READ`, `EBADF`, `EFAULT`, `EINVAL`, `ENOSYS` | The numbers, as in the kernel's `syscall.rs` |
 | `entry!(main)` | Defines `_start`: calls `main() -> i32`, then `exit` with the result |
 | Panic handler | `exit(-1)` |
 

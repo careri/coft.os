@@ -29,6 +29,7 @@ The kernel binary itself, step by step (see [steps.md](../steps.md)).
 | [`kernel/src/heap.rs`](../../kernel/src/heap.rs), [`heap/free_list.rs`](../../kernel/src/heap/free_list.rs), [`heap/bump.rs`](../../kernel/src/heap/bump.rs) | The kernel heap: the window at 0xF0000000, the global allocator, growth; the free list; the bump allocator (tests only) | [heap.md](heap.md) |
 | [`kernel/src/tasks.rs`](../../kernel/src/tasks.rs) | Kernel tasks: the table, `switch_stacks`, `task_entry`, spawn/yield/exit, the round-robin scheduler, `ps` | [tasks.md](tasks.md) |
 | [`kernel/src/ramdisk.rs`](../../kernel/src/ramdisk.rs) | The ramdisk: the tar module's headers, the file table, `files`/`find` | [ramdisk.md](ramdisk.md) |
+| [`kernel/src/terminal.rs`](../../kernel/src/terminal.rs) | Keys for user programs (fd 0): the input ring, the foreground program, the blocking `read` | [terminal.md](terminal.md) |
 | [`kernel/src/user.rs`](../../kernel/src/user.rs) | User programs: load from the ramdisk, enter ring 3 (`iret`), exit, kill on an exception, free; `check_range`; `run` | [user-mode.md](user-mode.md) |
 | [`kernel/src/syscall.rs`](../../kernel/src/syscall.rs) | `int 0x80`: `exit`, `write` | [user-mode.md](user-mode.md#syscalls) |
 | [`kernel/src/elf.rs`](../../kernel/src/elf.rs) | Checks a user program's ELF, lists its `PT_LOAD` segments | [elf.md](elf.md) |
