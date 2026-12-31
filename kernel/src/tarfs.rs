@@ -227,8 +227,10 @@ fn write_summary(out: &mut dyn fmt::Write, sectors: Option<u32>, files: &[File])
         return writeln!(out, "disk: none (boot with run.py to attach disk.tar)");
     };
     let bytes: usize = files.iter().map(File::size).sum();
+    // Two 512-byte sectors are one KiB; no product, so no overflow for a disk of 4 GiB or more.
+    const _: () = assert!(SECTOR_SIZE == 512);
     writeln!(out, "disk: ATA primary master, {sectors} sectors ({} KiB); tar: {} files, {bytes} bytes",
-             sectors as usize * SECTOR_SIZE >> 10, files.len())
+             sectors / 2, files.len())
 }
 
 /// The `disk` command: the boot line, how the files are reached, then each file with its size and
@@ -240,8 +242,13 @@ pub fn report(out: &mut dyn fmt::Write) -> fmt::Result {
     }
     writeln!(out, "mounted at /: tar, read-only, no directories")?;
     for file in files() {
-        let last = file.start + (file.size as usize).div_ceil(SECTOR_SIZE).max(1) as u32 - 1;
-        writeln!(out, "  {:<12} {:>8} bytes  sectors {}-{}", file.name(), file.size, file.start, last)?;
+        write!(out, "  {:<12} {:>8} bytes  ", file.name(), file.size)?;
+        if file.size == 0 {
+            writeln!(out, "no sectors")?; // the sector after its header is the next header
+        } else {
+            let last = file.start + (file.size as usize).div_ceil(SECTOR_SIZE) as u32 - 1;
+            writeln!(out, "sectors {}-{}", file.start, last)?;
+        }
     }
     Ok(())
 }
@@ -383,6 +390,10 @@ mod tests {
         file.size = 1000;
         write_summary(&mut text, Some(40), &[file, file]).unwrap();
         assert_eq!(text.as_str(), "disk: ATA primary master, 40 sectors (20 KiB); tar: 2 files, 2000 bytes\n");
+        let mut text = crate::testing::Text::new();
+        write_summary(&mut text, Some(u32::MAX), &[]).unwrap();
+        assert_eq!(text.as_str(), "disk: ATA primary master, 4294967295 sectors (2147483647 KiB); tar: 0 files, 0 bytes\n",
+                   "no overflow past 4 GiB");
     }
 
     #[test_case]

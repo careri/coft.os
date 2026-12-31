@@ -134,7 +134,7 @@ Under the buttons, a status row of fields: `QEMU` (the state with the stop reaso
 sample). Notes follow, each on its own line starting with "note:": the server's note, the
 instruction-map warning, "kernel changed since Start", and, while paused outside the kernel, the
 hint to Run to `_start` first (from the reset vector the firmware is millions of instructions,
-hours at 50 steps a second). QEMU runs with COM1 on a socket as well (`serial_socket=True`), which `type` writes to. Text typed while paused waits in QEMU until the kernel runs; the note says so.
+hours at 50 steps a second). QEMU runs with COM1 on a socket as well (`serial_socket=True`), which `type` writes to. Text typed while paused waits in QEMU until the kernel runs; the note says so. The field takes 255 characters, but a user program reads keys through the kernel's 64-byte key ring ([terminal.md](../kernel/terminal.md)): a longer line sent at once to a running program loses the bytes that do not fit, without a message. The kernel command line reads each key at once and is not affected.
 
 A refused action (409) shows its reason on the last line, for example
 why Step out cannot work here.
