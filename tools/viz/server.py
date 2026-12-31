@@ -13,6 +13,7 @@ over Server-Sent Events. While running, the same is read and pushed at each halt
 HALT_POLL seconds), with `sampled_at`, so the page follows a kernel that never stops.
 
     GET  /             the page (built from the kernel and target/viz/boot.json, live controls on)
+    GET  /fs           the file system page (fs_page.py, from target/user/disk.img; also /fs.html)
     GET  /api/state    the current state as JSON
     GET  /api/events   Server-Sent Events: the state after every change
     POST /api/control  {"action": "start" | "run" | "pause" | "step" | "step_over" | "step_out" | "reset" | "stop"}
@@ -54,6 +55,8 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent))
 import build_page  # noqa: E402
 import elfinfo  # noqa: E402
+import ext2info  # noqa: E402
+import fs_page  # noqa: E402
 import rsp  # noqa: E402
 import stackdelta  # noqa: E402
 from qemu_session import QemuSession, SessionError, SetupError  # noqa: E402
@@ -660,8 +663,9 @@ class PageCache:
             return self.page
 
 
-def make_handler(live: Live, pages: PageCache, closing: threading.Event, token: str | None):
-    """`token` None: no token check (development)."""
+def make_handler(live: Live, pages: PageCache, closing: threading.Event, token: str | None,
+                 fs_pages: fs_page.FsPageCache | None = None):
+    """`token` None: no token check (development). `fs_pages` None: no /fs page."""
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
         server_version = "os-viz"
@@ -744,6 +748,14 @@ def make_handler(live: Live, pages: PageCache, closing: threading.Event, token: 
                                    {"error": f"cannot read the kernel (being built?): {error!r}"})
                     return
                 self.send_body(HTTPStatus.OK, page, "text/html; charset=utf-8")
+            elif self.path in ("/fs", "/fs.html") and fs_pages is not None:
+                try:
+                    page = fs_pages.get()
+                except (OSError, ext2info.Ext2Error) as error:
+                    self.send_json(HTTPStatus.SERVICE_UNAVAILABLE,
+                                   {"error": f"cannot read the disk image (run.py builds it): {error}"})
+                    return
+                self.send_body(HTTPStatus.OK, page, "text/html; charset=utf-8")
             elif self.path == "/api/state":
                 self.send_json(HTTPStatus.OK, live.state)
             elif self.path == "/api/events":
@@ -824,6 +836,7 @@ def main() -> int:
     parser.add_argument("--token", action="store_true",
                         help="require the random token in the URL (off by default during development)")
     parser.add_argument("--trace", default=str(build_page.DEFAULT_TRACE), help="recorded boot to include")
+    parser.add_argument("--disk", default=str(ext2info.DEFAULT_IMAGE), help="ext2 image for the /fs page")
     args = parser.parse_args()
 
     kernel = Path(args.kernel)
@@ -836,7 +849,8 @@ def main() -> int:
     token = secrets.token_urlsafe(16) if args.token else None
     try:
         server = ThreadingHTTPServer(("127.0.0.1", args.port),
-                                     make_handler(live, PageCache(kernel, Path(args.trace), facts), closing, token))
+                                     make_handler(live, PageCache(kernel, Path(args.trace), facts), closing, token,
+                                                  fs_page.FsPageCache(Path(args.disk))))
     except OSError as error:
         print(f"server.py: cannot listen on 127.0.0.1:{args.port}: {error}", file=sys.stderr)
         return 2

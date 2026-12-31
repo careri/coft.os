@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The disk</title>
+<style>
+/*FS_CSS*/
+</style>
+</head>
+<body>
+<header>
+  <h1>How the disk holds files</h1>
+  <p id="image-line" class="muted"></p>
+  <p class="muted"><a href="/">← How the kernel boots</a></p>
+</header>
+
+<main>
+  <div class="content">
+    <section>
+      <h2>The disk, block by block</h2>
+      <p class="muted">ext2 splits the disk into blocks of <span class="fact" data-fact="block_size"></span> bytes. The kernel's ATA driver reads <span class="fact" data-fact="sector_size"></span>-byte sectors, so one block is two sectors. Hover over a block to see what it holds; click a file's block to open the file.</p>
+      <div id="legend" class="legend"></div>
+      <div id="map" class="disk-map"></div>
+      <p id="hover" class="mono hover-line">&nbsp;</p>
+    </section>
+
+    <section>
+      <h2>Superblock</h2>
+      <p class="muted" id="super-about"></p>
+      <table id="superblock" class="fields"></table>
+    </section>
+
+    <section>
+      <h2>Block groups</h2>
+      <p class="muted" id="groups-about"></p>
+      <table id="groups" class="fields"></table>
+    </section>
+
+    <section>
+      <h2>Inodes, directories and indirect blocks</h2>
+      <div id="explain" class="explain"></div>
+    </section>
+  </div>
+
+  <aside>
+    <section>
+      <h2>Files</h2>
+      <p class="muted">Every path on the disk, read from the directories as the kernel reads them. Click one.</p>
+      <ul id="tree" class="tree"></ul>
+    </section>
+    <section id="selected" hidden>
+      <h2 id="selected-path"></h2>
+      <h3>Looking it up</h3>
+      <ol id="walk" class="walk"></ol>
+      <h3>Its inode</h3>
+      <p class="muted" id="inode-where"></p>
+      <table id="inode" class="fields"></table>
+      <h3>Block pointers</h3>
+      <table id="pointers" class="fields"></table>
+      <div id="indirect"></div>
+      <div id="dirents-box" hidden>
+        <h3>Directory entries</h3>
+        <table id="dirents" class="fields"></table>
+      </div>
+    </section>
+  </aside>
+</main>
+
+<script>
+const FACTS = /*EXT2INFO*/null;
+/*FS_JS*/
+</script>
+</body>
+</html>

@@ -33,6 +33,7 @@ flowchart LR
 |---------|--------|
 | `GET /?token=…` | Only with `--token`. With the right token: sets the cookie `os-viz-<port>` (HttpOnly, SameSite=Strict) and redirects to `/` (303); a wrong token: 403 |
 | `GET /` | The page, built like `build_page.py` does (kernel facts, `target/viz/boot.json` if it matches the kernel) with `LIVE = true`. Rebuilt when the kernel file or the trace file changes; 503 if the kernel cannot be read (cargo still writing it) |
+| `GET /fs`, `GET /fs.html` | The file system page ([fs-page.md](fs-page.md)) for the image given with `--disk` (default `target/user/disk.img`). Rebuilt when the image changes; 503 if it cannot be read |
 | `GET /api/state` | The current state (below) |
 | `GET /api/events` | Server-Sent Events: the current state at once, then the state after every change; a comment line every 15 s. The browser's `EventSource` reconnects by itself |
 | `POST /api/control` | `{"action": "start" \| "run" \| "pause" \| "step" \| "step_over" \| "step_out" \| "reset" \| "stop"}`, `{"action": "run_to", "address": N}` (N a number, the linear address), `{"action": "animate", "rate": R}` (R steps per second, 1–50; optional, default 10 or the last rate), or `{"action": "type", "text": S}` (1–256 ASCII characters into COM1: `\r` for Enter, `\x03` for Ctrl+C) → `{"ok": true, "state": …}`; 409 with `{"error"}` if the action does not fit the state; 500 if QEMU or the gdb stub fails |

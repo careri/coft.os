@@ -3,13 +3,14 @@
 The boot visualiser shows how the OS boots: which code runs, in which order, and at which address.
 This page explains how to use it. How each part works is in [docs/viz/](../viz/README.md).
 
-## Three ways to use it
+## Ways to use it
 
 | Mode | Command | Needs | Shows |
 |------|---------|-------|-------|
 | Start page | `tools/viz/build_page.py` | A kernel build | Memory map, boot phases, call graph and disassembly, all from the ELF. Opens from disk, with no server |
 | Replay | `tools/viz/record.py` | QEMU and gdb | The start page plus one recorded boot that you can step forward and back through: the PCs, the call timeline, and the screen and COM1 at the end |
 | Live | `tools/viz/server.py` | QEMU | The page with controls that drive a real QEMU, from the reset vector on |
+| File system | `tools/viz/fs_page.py`, or `/fs` on the server | A disk image from `run.py` | How the ext2 disk holds files: a block map, the superblock, inodes, and the lookup of a path ([fs-page.md](../viz/fs-page.md)) |
 
 All three write to `target/viz/` or read from it. Nothing is published.
 
@@ -40,6 +41,7 @@ tools/viz/server.py             # live; open the URL it prints
 | `--no-trace` | `record.py`, `build_page.py` | Record only, or build the start page without a recording |
 | `-o` | `record.py`, `build_page.py` | Write somewhere other than `target/viz/` |
 | `--port N` | `server.py` | Use another port; the default is 8486 |
+| `--disk IMAGE` | `server.py` | The image for `/fs`; the default is `target/user/disk.img` |
 | `--token` | `server.py` | Refuse every request that lacks the random token from the printed URL. It is off by default during development, so without it any user on this machine can drive QEMU |
 
 ## After changing the kernel

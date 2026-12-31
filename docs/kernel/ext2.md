@@ -9,6 +9,8 @@ It replaced a tar archive (steps 13 and 13f): tar has no directories as objects,
 file in it cannot grow. ext2 has what POSIX describes: paths and directories, inodes with owner,
 mode, times and link count, and room to write later.
 
+The visualiser's file system page shows this disk block by block: [fs-page.md](../viz/fs-page.md).
+
 ## The disk
 
 ```

@@ -836,6 +836,18 @@ class Http(unittest.TestCase):
         self.assertEqual(status, 503)
         self.assertIn("being built", json.loads(body)["error"])
 
+    def test_fs_page(self):
+        self.assertEqual(self.request("GET", "/fs")[0], 404)  # no FsPageCache given
+        fs_pages = FakePages()
+        self.httpd.RequestHandlerClass = server.make_handler(self.live, self.pages, self.closing, TOKEN, fs_pages)
+        for path in ("/fs", "/fs.html"):
+            self.assertEqual(self.request("GET", path), (200, b"<!DOCTYPE html><p>page"), path)
+        self.assertEqual(self.request("GET", "/fs", cookie=False)[0], 403)
+        fs_pages.error = FileNotFoundError("disk.img")
+        status, body = self.request("GET", "/fs")
+        self.assertEqual(status, 503)
+        self.assertIn("run.py builds it", json.loads(body)["error"])
+
     def test_localhost_host_is_allowed(self):
         self.assertEqual(self.request("GET", "/", headers={"Host": f"localhost:{self.port}"})[0], 200)
 
