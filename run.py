@@ -186,14 +186,15 @@ def build_disk(programs: list[str], files_dir: Path = USER_FILES, out: Path = DI
         command = [find_mke2fs(), *MKE2FS_OPTIONS, "-d", str(root), str(temporary), f"{disk_size_kib(entries)}k"]
         made = subprocess.run(command, capture_output=True, text=True,
                               env={**os.environ, "SOURCE_DATE_EPOCH": "0", "LC_ALL": "C"})
+        if made.returncode != 0:
+            errors = "\n".join(line for line in made.stderr.splitlines() if MKE2FS_WARNING not in line)
+            raise RuntimeError("mke2fs failed (`-d` with a tar archive needs e2fsprogs 1.47.1 or later, "
+                               f"built with libarchive):\n{' '.join(command)}\n{errors}")
+        temporary.replace(out)
     finally:
+        # Also on Ctrl+C: the PID in the names would leave one more file at each stop.
         root.unlink(missing_ok=True)
-    if made.returncode != 0:
-        temporary.unlink(missing_ok=True)
-        errors = "\n".join(line for line in made.stderr.splitlines() if MKE2FS_WARNING not in line)
-        raise RuntimeError("mke2fs failed (`-d` with a tar archive needs e2fsprogs 1.47.1 or later, "
-                           f"built with libarchive):\n{' '.join(command)}\n{errors}")
-    temporary.replace(out)
+        temporary.unlink(missing_ok=True)  # gone already if renamed
     return str(out)
 
 

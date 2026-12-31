@@ -212,6 +212,17 @@ class TestMode(unittest.TestCase):
             self.assertIn(f".root.{os.getpid()}.tar", command[command.index("-d") + 1])
             self.assertEqual(list(Path(folder).iterdir()), [], "no archive or .tmp left behind")
 
+    def test_ctrl_c_during_mke2fs_leaves_no_temporary_files(self):
+        def interrupted(command, **kwargs):
+            Path(command[-2]).write_bytes(b"half an image")
+            raise KeyboardInterrupt
+        with tempfile.TemporaryDirectory() as folder, \
+                mock.patch.object(run, "find_mke2fs", return_value="/sbin/mke2fs"), \
+                mock.patch.object(run.subprocess, "run", side_effect=interrupted):
+            with self.assertRaises(KeyboardInterrupt):
+                run.build_disk([], Path(folder) / "none", Path(folder) / "disk.img")
+            self.assertEqual(list(Path(folder).iterdir()), [])
+
     def test_cargo_test_binary_is_a_test_kernel(self):
         self.assertTrue(run.is_test_kernel("target/i486-os/debug/build/kernel/59654ee2930c4cb2/out/kernel-59654ee2930c4cb2"))
         self.assertTrue(run.is_test_kernel("target/i486-os/debug/deps/kernel-0123456789abcdef"))
