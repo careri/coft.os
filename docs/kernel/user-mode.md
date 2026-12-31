@@ -89,8 +89,8 @@ flowchart TD
 
 | Part | How |
 |------|-----|
-| Task | An ordinary kernel task; its name is the program's (`ps` shows it) |
-| Loading | `user_entry` reads the program's first page from the disk and checks its headers again (`process::headers`, [elf.md](elf.md)), maps fresh zeroed frames and reads each segment's bytes from the disk straight into them through the direct map (CR0.WP: the kernel cannot write a read-only page itself; [tarfs.md](tarfs.md)). A disk error: `run: NAME: disk error: …`, exit status −EIO. Ctrl+C during the load waits until the program is in ring 3 |
+| Task | An ordinary kernel task; its name is the last word of the program's path, at most 16 bytes (`ps` shows it) |
+| Loading | `user_entry` reads the program's first page from the disk and checks its headers again (`process::headers`, [elf.md](elf.md)), maps fresh zeroed frames and reads each segment's bytes from the disk straight into them through the direct map (CR0.WP: the kernel cannot write a read-only page itself; [ext2.md](ext2.md)). A disk error: `run: NAME: disk error: …`, exit status −EIO. Ctrl+C during the load waits until the program is in ring 3 |
 | `enter_user` | Pushes SS, ESP, EFLAGS (0x202), CS, EIP and runs `iret`. The CS it pops has RPL 3, so the CPU drops to ring 3 and also pops SS:ESP. General registers are zeroed first, so no kernel address leaks |
 | Never returns | An interrupt from ring 3 starts at `esp0`, the top of this kernel stack, and overwrites what `user_entry` and `task_entry` left there |
 | Arguments | `user_entry` copies the command line (kept in the process entry, [process.md](process.md)) to the top of the user stack, 16-aligned, and below it `_start`'s cdecl arguments: a return address 0, the line's address, its length. ESP + 4 is 16-aligned at `_start`, as after a `call`; the registers stay zeroed |
@@ -171,7 +171,7 @@ below), as the shell does.
 | `kmem` | Reads a byte at 0xC0100000 | `killed: … #PF page fault (14), error code 0x5, address 0xc0100000 (read, protection, user)` |
 | `readkey` | `read(0, buf, 1)`, exits with the byte | Blocks until a key; `readkey exited (120)` after `x` |
 | `cat NAME` | Opens NAME, reads it in 64-byte pieces, writes it to fd 1 | `cat exited (0)`; 1 with a message if NAME cannot be opened |
-| `ls` | `listdir` until 0, one name per line | `ls exited (13)`: the file count |
+| `ls [DIR]` | `listdir(DIR, default /)` until 0, one name per line; the name buffer is a `static` | `ls exited (3)` for `/`, 12 for `/bin`: the entry count; −20 (ENOTDIR) for a file |
 | `spin` | Prints `spin: spinning until Ctrl+C`, then `loop {}` without a syscall | Only Ctrl+C ends it: `spin killed: Ctrl+C` |
 | `parent [NAME …]` | `exec(NAME, default hello)`, `wait`; first checks `wait(0)` gives −ECHILD. `parent nowait NAME` exits at once | `parent exited (118)`: 100 + hello's 18; 200 + the exception if the child was killed |
 | `sh` | The shell (step 14) | `exit [CODE]` ([shell.md](../user/shell.md)) |

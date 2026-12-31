@@ -60,20 +60,29 @@ The [`user/` crate](../user/README.md) is built in its own target directory, `ta
 `cargo test` that runs `run.py` holds the lock on `target/`, and a nested build there would wait
 for it forever. Cargo's own cache makes the build quick when nothing changed (about 0.1 s).
 
-Step 13f: `build_disk` packs every program ELF, then the files in `user/files/` (sorted), into
-one tar archive, `target/user/disk.tar`, which QEMU attaches as the primary IDE disk. The kernel
-reads it with its ATA driver ([ata.md](../kernel/ata.md)) and tar file system
-([tarfs.md](../kernel/tarfs.md)). (Step 13 passed the same archive as a Multiboot module, the
-ramdisk, with `-initrd`.)
+Step 15: `build_disk` makes an ext2 image, `target/user/disk.img`, which QEMU attaches as the
+primary IDE disk. The kernel reads it with its ATA driver ([ata.md](../kernel/ata.md)) and ext2
+file system ([ext2.md](../kernel/ext2.md)). (Step 13 passed a tar archive as a Multiboot module, the
+ramdisk; step 13f put the tar archive on the disk.)
 
-The archive is written to `disk.tar.tmp` and renamed over `disk.tar`: a QEMU still running from
-the old image keeps a whole file.
+| Step | What |
+|------|------|
+| 1. Entries (`disk_entries`) | `bin/` and every program as `bin/NAME` (mode 0755), then `user/files/` with its folders (sorted; files 0644, folders 0755). In test mode also `test/big.bin`: 300 KiB in which each 4-byte word holds its offset / 4, so the kernel tests reach the double-indirect blocks. A path over 255 bytes, or one given twice (a `user/files/bin/`), is refused (`ValueError`) |
+| 2. Archive (`archive`) | A ustar archive (`tarfile.USTAR_FORMAT`: Python's default, PAX, adds extra entries), owner 0:0, mtime 0, written next to the image as `disk.root.tar` |
+| 3. Image | `mke2fs -q -F -t ext2 -b 1024 -I 128 -m 0 -O none,filetype -U <fixed> -E hash_seed=<fixed> -L os -d disk.root.tar disk.img.tmp SIZE`, with `SOURCE_DATE_EPOCH=0`; then renamed over `disk.img`, so a QEMU still running from the old image keeps a whole file |
+| Size (`disk_size_kib`) | The files' total × 1.25 plus 256 KiB, rounded up to 64 KiB, at least 1 MiB: 2816 KiB today |
+| Test mode | `disk.test.img` (with `test/big.bin`), so a `cargo test` and a QEMU script at the same time never rebuild each other's file |
 
-| Tar detail | Why |
-|------------|-----|
-| `format=tarfile.USTAR_FORMAT` | Python's default is PAX, which adds extra header entries; the kernel reads plain ustar |
-| mtime 0, uid and gid 0, no owner names, mode 0644 | The same files give the same bytes on every build |
-| Flat names, at most 31 bytes, each once | What the kernel keeps; a longer or repeated name is refused here, before booting (`ValueError`) |
+| `mke2fs` detail | Why |
+|-----------------|-----|
+| `-d` with a tar archive, not a folder | A folder gives every file the host user's uid and gid; the archive says 0:0. Needs e2fsprogs 1.47.1 or later built with libarchive; if `mke2fs` refuses, run.py exits 2 and says so |
+| `SOURCE_DATE_EPOCH=0`, fixed UUID and hash seed | The same input gives the same bytes: every time in the image is 0, also "created" (`E2FSPROGS_FAKE_TIME` does not reach that one) |
+| `-b 1024 -I 128 -O none,filetype` | 1 KiB blocks, 128-byte inodes, no feature but `filetype`: what the kernel reads |
+| `-m 0` | No blocks reserved for root |
+| The "128-byte inodes cannot handle dates beyond 2038" warning | Printed even with `-q`; times are 0 here. Output is shown only on failure, without that line |
+| `mke2fs` not on the PATH | Looked for in `/usr/sbin` and `/sbin` too; missing: exit 2, "install e2fsprogs" |
+
+`/lost+found` is in every image: `mke2fs` makes it, and `e2fsck` wants it.
 
 A disk path containing `,` is refused (it is the `-drive` separator). `--no-user` builds nothing and attaches no disk.
 
@@ -84,7 +93,7 @@ A disk path containing `,` is refused (it is the `-drive` separator). `--no-user
 | `-cpu 486` | Emulate a 486. **Not a complete check**: QEMU 10.2 raises #UD (invalid opcode) for `cmov`, `cmpxchg8b` and SSE, but runs `rdtsc`, `cpuid`, MMX, long `nop` and x87 (its 486 has an FPU). That is why `check_elf.py` runs first |
 | `-m 32M` | 32 MiB of RAM, plenty for this OS and small enough to keep memory maps readable |
 | `-kernel <elf>` | QEMU's built-in Multiboot 1 loader: reads the Multiboot header, loads the 32-bit ELF at its physical address, and jumps to it in protected mode (see [boot.md](../kernel/boot.md)) |
-| `-drive file=<disk.tar>,format=raw,if=ide,index=0,media=disk,snapshot=on` | (unless `--no-user`) The user programs and files as the primary IDE disk. `snapshot=on` sends the guest's writes to a temporary file, so `disk.tar` never changes (`readonly=on` is refused by QEMU for an IDE disk) |
+| `-drive file=<disk.img>,format=raw,if=ide,index=0,media=disk,snapshot=on` | (unless `--no-user`) The user programs and files as the primary IDE disk. `snapshot=on` sends the guest's writes to a temporary file, so `disk.img` never changes (`readonly=on` is refused by QEMU for an IDE disk) |
 | `-nic none` | No network card. QEMU adds an e1000 by default, whose boot ROM runs before the kernel; the OS has no network driver |
 | `-no-reboot` | On a triple fault, exit instead of rebooting in a loop. QEMU exits with status 0, so a status of 0 alone never means success (test mode checks the `isa-debug-exit` value instead) |
 | `-no-shutdown` | (`--gdb`, `--gdb-socket`, `--trace`) Together with `-no-reboot`: on a triple fault, stop the CPU but keep QEMU running, so gdb and the monitor can still inspect the machine |

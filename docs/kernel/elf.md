@@ -37,7 +37,7 @@ Other segment types (`PT_GNU_STACK`, `PT_PHDR`) are ignored. `run` prints
 |------|--------|
 | Headers | The first page read from the disk into a fresh frame and checked, in `spawn` and again in the child (`process::headers`); the frame is freed, the `Image` is a copy |
 | Pages | Each page any segment touches gets one fresh zeroed frame, U/S = 1, writable if any segment on it has `PF_W` (two segments may share a page) |
-| Copy | The file bytes, read from the disk ([tarfs.md](tarfs.md)) straight into the frame through the direct map, not the user address: CR0.WP stops the kernel from writing a read-only page. The rest of `memsz` stays zero (`.bss`) |
+| Copy | The file bytes, read from the disk ([ext2.md](ext2.md)) straight into the frame through the direct map, not the user address: CR0.WP stops the kernel from writing a read-only page. The rest of `memsz` stays zero (`.bss`) |
 | Failure | Out of memory or a disk error: `finish` unmaps and frees every page in the user page tables, so a half-loaded program leaves nothing |
 
 ## Tests

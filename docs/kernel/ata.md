@@ -1,8 +1,8 @@
 # ATA disk driver
 
 Step 13f. [`kernel/src/ata.rs`](../../kernel/src/ata.rs) reads sectors from the primary IDE disk,
-where QEMU attaches `run.py`'s `disk.tar` ([run-py.md](../toolchain/run-py.md#user-programs)). The
-tar file system reads its files through it ([tarfs.md](tarfs.md)).
+where QEMU attaches `run.py`'s `disk.img` ([run-py.md](../toolchain/run-py.md#user-programs)). The
+ext2 file system reads its files through it ([ext2.md](ext2.md), step 15; until then a tar archive).
 
 The driver is the simplest one that works: PIO (the CPU moves every word through an I/O port),
 polling (it reads the status register until the drive is ready), one sector per command, LBA28
@@ -16,18 +16,19 @@ A sector is the smallest unit a disk reads or writes: 512 bytes, numbered from 0
 |-------|--------|
 | Size | 512 bytes on classic PC disks and on QEMU's IDE disk (newer physical disks use 4096 internally) |
 | Address | Its number from the start of the disk, the LBA (logical block address): sector 0 is bytes 0–511, sector 1 bytes 512–1023, sector *n* bytes 512·*n* to 512·*n* + 511 |
-| Whole sectors only | The drive cannot hand over 10 bytes from the middle. `read` always reads one full sector; `File::read_at` copies out the part asked for ([tarfs.md](tarfs.md#reading-a-file)) |
+| Whole sectors only | The drive cannot hand over 10 bytes from the middle. `read` always reads one full sector; `Inode::read_at` copies out the part asked for ([ext2.md](ext2.md#reading)) |
 | One command | READ SECTORS (0x20) with a count of 1: the drive then gives 256 16-bit words (512 bytes) on the data port |
 | LBA28 | The sector number has 28 bits: at most 2^28 sectors, 128 GiB |
 
-A tar block is also 512 bytes, so every tar header is exactly one sector and a file's data starts
-at the sector after its header ([tarfs.md](tarfs.md#the-tar-format-ustar)):
+An ext2 block is two sectors (1024 bytes), so byte *b* of block *n* is in sector *n* × 2 + *b* / 512
+([ext2.md](ext2.md#the-disk)):
 
 ```
-sector 0     header "hello"
-sector 1…    hello's data (its size rounded up to whole sectors)
-sector N     header "badptr"
+sectors 0-1   block 0: the boot block (unused)
+sectors 2-3   block 1: the superblock
+sectors 4-5   block 2: the group descriptor table
 …
+sectors 10-…  block 5 on: the inode table, then data blocks
 ```
 
 ## The registers
@@ -45,7 +46,7 @@ The primary channel's registers are I/O ports ([ports.md](ports.md)):
 
 ## Finding the disk (`init`)
 
-Once, at boot, from `tarfs::init`, with interrupts off:
+Once, at boot, from `ext2::init`, with interrupts off:
 
 | Step | What | Why |
 |------|------|-----|
@@ -94,8 +95,8 @@ a child that failed to load ([syscalls.md](syscalls.md), [process.md](process.md
 
 ## QEMU
 
-`-drive file=disk.tar,format=raw,if=ide,index=0,media=disk,snapshot=on`: the primary master.
-`snapshot=on` sends any write to a temporary file, so the guest can never change `disk.tar`.
+`-drive file=disk.img,format=raw,if=ide,index=0,media=disk,snapshot=on`: the primary master.
+`snapshot=on` sends any write to a temporary file, so the guest can never change `disk.img`.
 (`readonly=on` would say it more plainly, but QEMU refuses it for an IDE disk.)
 
 ## Tests

@@ -43,8 +43,8 @@ Spaces around the line are dropped; an empty line gives a new prompt. The kernel
 | Line | Effect |
 |------|--------|
 | `exit [CODE]` | Ends the shell with CODE (default 0). Not a number: `sh: exit: not a number` |
-| `help` | `built-ins: exit [CODE], help`, then `files:` and every file on the disk (`listdir`) |
-| Anything else | `exec(line)`: the first word names the program, the rest are its arguments. Then `wait(pid)` |
+| `help` | `built-ins: exit [CODE], help`, then `programs:` and the programs in `/bin` (`listdir("/bin", …)`) |
+| Anything else | `exec(line)`: the first word names the program (a path, or a name looked for in `/bin`), the rest are its arguments. Then `wait(pid)` |
 
 | After the program | Printed |
 |-------------------|---------|
@@ -56,7 +56,7 @@ Spaces around the line are dropped; an empty line gives a new prompt. The kernel
 | `exec` fails | Printed |
 |--------------|---------|
 | −ENOENT | `sh: NAME: not found` |
-| −ENOEXEC | `sh: NAME: not a program` (a text file such as `hello.txt`) |
+| −ENOEXEC | `sh: NAME: not a program` (a text file such as `/hello.txt`, or a directory) |
 | Another error | `sh: NAME: error -N` |
 
 While the program runs the shell is blocked in `wait` and reads nothing, so the program gets the

@@ -97,7 +97,7 @@ buffer in the tests.
 | `halt` | `halted` | `power::halt()`: `cli`, then `hlt` for good. The visualiser shows "halted in kernel::halt_forever" |
 | `help` | `name     help text`, one line per command | From the table, so new commands appear by themselves |
 | `map ADDR` | `0xc00b8000 -> 0x000b8000 rw`, or `0x00100000 not mapped` | `paging::translate` ([paging.md](paging.md)); `0x` hex or decimal |
-| `disk` | `disk: ATA primary master, 4040 sectors (2020 KiB); tar: 13 files, 2056753 bytes`, `mounted at /: tar, read-only, no directories`, then one line per file: `  hello          166988 bytes  sectors 1-327` (`no sectors` for an empty file) | `tarfs::report` ([tarfs.md](tarfs.md#use)): the sectors hold the file's data; its header is the sector before ([ata.md](ata.md#sectors)). Without a disk only the `disk: none …` line |
+| `disk` | `disk: ATA primary master, 5632 sectors (2816 KiB); ext2: 1024-byte blocks, 352 inodes (327 free), 2816 blocks (781 free)`, `mounted at /: ext2, read-only`, then a header and one line per directory and file: `     12       dir  /bin/`, `     13    166988  /bin/hello` (inode, size, path) | `ext2::report` ([ext2.md](ext2.md#use)). Without a disk only the `disk: none …` line |
 | `mem` | `frames: 7739 free of 7769 (30 MiB usable)`, then one line per memory map entry: `0x00100000-0x01fdffff available`, then `heap: 64 KiB mapped, 0 bytes used, 1 free blocks, largest 65536 bytes` | `frames::report` ([frames.md](frames.md)), `heap::report` ([heap.md](heap.md)) |
 | `peek ADDR` | `0xc00b8000: 0x0720073e` (the cells "> " after `clear`) | Reads 4 bytes at any address, also one that is not a multiple of 4. An unmapped address panics with the page-fault message, on purpose |
 | `ps` | ` id  state     ticks  name`, then one line per task: `  0  running      29  kmain` | `tasks::report` ([tasks.md](tasks.md)) |
@@ -142,5 +142,5 @@ Added so far: `mem` (step 8, its heap line step 10), `map` and `peek` (step 9), 
 | `command_line::lines_split_into_name_and_arguments` | Splitting, empty and blank lines |
 | `command_line::the_table_is_sorted_and_found` | Names in order, each found, an unknown one not |
 | `command_line::commands_answer` | `echo`, `time`, `uptime`, `help`, `mem` (with its heap line), an unknown command, into a text buffer |
-| `tarfs::the_report_lists_every_file` | `disk`: the disk line, the mount line, one line per file |
+| [`test_command_line.py`](../toolchain/test-command-line.md) | `disk`: the disk line with ext2, the mount line, `/` as inode 2, `/bin/hello`, `/lost+found/` |
 | [`test_command_line.py`](../toolchain/test-command-line.md) | In QEMU: commands over COM1 (`mem` included) and the keyboard, `reboot`, `halt` |

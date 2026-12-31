@@ -21,7 +21,11 @@ code comments refer to these numbers.
 | 12 | User mode (ring 3) and syscalls (`int 0x80`); user programs as Multiboot modules, a minimal ELF loader | done |
 | 13 | Programs and files: ramdisk, a page directory per process, blocking, processes with `exec` and `wait`, Ctrl+C; 13f: the files on an ATA disk instead of the ramdisk | done |
 | 14 | Shell, running in ring 3: `sh`, started with `run sh`; syscall 8 lets it take Ctrl+C as a byte | done |
-| 15 | Optional: our own two-stage bootloader instead of Multiboot | |
+| 15 | POSIX file system: ext2 instead of tar, read-only; programs in `/bin`, paths, `listdir(path)` | done |
+| 16 | POSIX syscalls for reading: a current directory, `chdir`, `getcwd`, `getdents`, `stat`, `lseek`; `cd` and `pwd` in `sh` | |
+| 17 | Writing ext2: `write`, `O_CREAT`, `unlink`, `mkdir` | |
+| 18 | A memory syscall (`brk`), then a C library | |
+| 19 | Optional: our own two-stage bootloader instead of Multiboot | |
 
 ## Decisions that shape the code
 

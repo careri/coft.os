@@ -17,18 +17,20 @@ The kernel's key ring holds 64 bytes, so text is typed in parts of 32 bytes, eac
 
 | # | Typed | Expected |
 |---|-------|----------|
-| 1 | `ls` | Every file on the disk, then `[13]` (ls exits with the file count) |
+| 1 | `ls` | `lost+found`, `bin`, `hello.txt`, then `[3]` (ls exits with the entry count) |
+| 1b | `ls /bin` | The programs, then `[12]` |
 | 2 | `hello` | `hello from ring 3`, `[18]` |
 | 3 | `cat hello.txt` | The file, no code (it exits 0) |
 | 4 | `parent` | `hello from ring 3`, `[118]` |
 | 5 | `nosuch` | `sh: nosuch: not found` |
-| 6 | `hello.txt` | `sh: hello.txt: not a program` |
+| 6 | `hello.txt` | `sh: hello.txt: not found` (not in `/bin`) |
+| 6b | `/hello.txt` | `sh: /hello.txt: not a program` |
 | 7 | `spin`, then Ctrl+C once it prints its line | `spin killed: Ctrl+C`, no code, a new prompt |
 | 8 | Ctrl+C at the prompt | Exactly `^C`, a new prompt |
 | 9 | `ab`, Ctrl+C, Enter | `ab^C`, a prompt, and Enter runs nothing: a second prompt |
 | 10 | `ab`, Backspace, `c`, Enter | `sh: ac: not found` |
 | 11 | 130 × `x` | `sh: ` + 127 × `x` + `: not found` |
-| 12 | `help` | `built-ins: exit [CODE], help` and `files:` with every file, `sh` among them |
+| 12 | `help` | `built-ins: exit [CODE], help` and `programs:` with the programs in `/bin` |
 | 13 | `exit abc` | `sh: exit: not a number` |
 | 14 | `exit 3` | `sh exited (3)` and the kernel prompt |
 | 15 | `ps` (kernel) | Only kmain |

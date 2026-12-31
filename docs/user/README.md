@@ -2,8 +2,9 @@
 
 Step 12. The [`user/`](../../user) crate holds the programs that run in ring 3
 ([user-mode.md](../kernel/user-mode.md)): a small library and one binary per program. Each binary
-is its own ELF file; `run.py` packs them, with the data files in `user/files/`, into a tar archive,
-`disk.tar`, which QEMU attaches as the primary IDE disk (step 13f, [tarfs.md](../kernel/tarfs.md)).
+is its own ELF file; `run.py` puts them in `/bin` of an ext2 image, `disk.img`, with the data files
+in `user/files/` at `/`, and QEMU attaches it as the primary IDE disk (step 15,
+[ext2.md](../kernel/ext2.md)).
 
 ## Files
 
@@ -25,7 +26,9 @@ is its own ELF file; `run.py` packs them, with the data files in `user/files/`, 
 | `print(&str)`, `print_number(i32)` | `write` to fd 1; a number in decimal |
 | `read(fd, &mut [u8]) -> i32` | Syscall 2 (step 13): fd 0 waits for a key; a file gives 0 at its end; the count, or −errno |
 | `open(name) -> i32`, `close(fd) -> i32` | Syscalls 3, 4: a file on the disk; the fd (≥ 3), or −errno |
-| `listdir(index, &mut [u8]) -> i32` | Syscall 5: the name of the disk's file `index`; its length, 0 past the last |
+| `listdir(path, index, &mut [u8]) -> i32` | Syscall 5 (step 15): the name of entry `index` of directory `path`, without `.` and `..`; its length, 0 past the last, or −errno (`-ENOTDIR`, …) |
+| `unsafe syscall5(n, a, b, c, d, e)` | A syscall with five arguments; ESI is swapped in around `int 0x80` (LLVM may use it, so it cannot be an operand) |
+| `PATH_MAX`, `NAME_MAX` | 255: the longest path and name |
 | `exec(line) -> i32` | Syscall 6: starts `line` (program name and arguments) as a child; its pid, or −errno |
 | `wait(pid) -> Result<Status, i32>` | Syscall 7: blocks until child `pid` ends: `Exited(code)` or `Killed(exception)` |
 | `interrupt_mode(mode) -> i32` | Syscall 8 (step 14): `MODE_KILL` (0, the default) or `MODE_BYTE` (1, Ctrl+C arrives as 0x03 on fd 0); 0, or −EINVAL |
@@ -77,4 +80,4 @@ build uses more stack than a release build) touches the unmapped page below and 
 |------|-|
 | 1 | `user/src/bin/NAME.rs`: `#![no_std]`, `#![no_main]`, `user::entry!(main);`, `fn main(args: &str) -> i32` |
 | 2 | A `[[bin]]` entry in `user/Cargo.toml` (`test = false`, `bench = false`) |
-| 3 | Boot with `run.py`; `run` lists it, `run NAME` starts it. The disk's tar file system keeps at most 32 files, names up to 31 bytes |
+| 3 | Boot with `run.py`; `run` lists it, `run NAME` starts it (a name without `/` is looked for in `/bin`) |
