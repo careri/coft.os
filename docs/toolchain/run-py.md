@@ -68,8 +68,8 @@ ramdisk; step 13f put the tar archive on the disk.)
 | Step | What |
 |------|------|
 | 1. Entries (`disk_entries`) | `bin/` and every program as `bin/NAME` (mode 0755), then `user/files/` with its folders (sorted; files 0644, folders 0755). In test mode also `test/big.bin`: 300 KiB in which each 4-byte word holds its offset / 4, so the kernel tests reach the double-indirect blocks. A path over 255 bytes, or one given twice (a `user/files/bin/`), is refused (`ValueError`) |
-| 2. Archive (`archive`) | A ustar archive (`tarfile.USTAR_FORMAT`: Python's default, PAX, adds extra entries), owner 0:0, mtime 0, written next to the image as `disk.root.tar` |
-| 3. Image | `mke2fs -q -F -t ext2 -b 1024 -I 128 -m 0 -O none,filetype -U <fixed> -E hash_seed=<fixed> -L os -d disk.root.tar disk.img.tmp SIZE`, with `SOURCE_DATE_EPOCH=0`; then renamed over `disk.img`, so a QEMU still running from the old image keeps a whole file |
+| 2. Archive (`archive`) | A ustar archive (`tarfile.USTAR_FORMAT`: Python's default, PAX, adds extra entries), owner 0:0, mtime 0, written next to the image as `disk.root.PID.tar` and removed after `mke2fs` |
+| 3. Image | `mke2fs -q -F -t ext2 -b 1024 -I 128 -m 0 -O none,filetype -U <fixed> -E hash_seed=<fixed> -L os -d disk.root.PID.tar disk.img.PID.tmp SIZE`, with `SOURCE_DATE_EPOCH=0`; then renamed over `disk.img`, so a QEMU still running from the old image keeps a whole file. The process id (PID) keeps two `run.py` at once from writing the same temporary files |
 | Size (`disk_size_kib`) | The files' total × 1.25 plus 256 KiB, rounded up to 64 KiB, at least 1 MiB: 2816 KiB today |
 | Test mode | `disk.test.img` (with `test/big.bin`), so a `cargo test` and a QEMU script at the same time never rebuild each other's file |
 

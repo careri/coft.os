@@ -3,7 +3,7 @@
 
     tools/test_shell.py [path/to/kernel]     (default: target/i486-os/debug/kernel)
 
-Boots the kernel (run.py builds the user programs and packs them into disk.tar) with COM1 on a
+Boots the kernel (run.py builds the user programs and puts them on the ext2 image disk.img) with COM1 on a
 socket, types `run sh` at the kernel prompt `> `, then talks to the shell's prompt `$ `:
   * `ls`: the entries of /, then `[3]` (ls exits with the entry count); `ls /bin`: the programs, `[12]`
   * `hello`: its line, then `[18]`; `cat hello.txt`: the file, nothing after (code 0)

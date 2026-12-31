@@ -165,6 +165,8 @@ class Image:
             raw = self.block(block)
             at = 0
             while at < self.block_size:
+                if at + 8 > self.block_size:
+                    raise Ext2Error(f"damaged dirent in block {block} at byte {at}: no room for a header")
                 number, length, name_length, kind = struct.unpack_from("<IHBB", raw, at)
                 if length < 8 or length % 4 or at + length > self.block_size or name_length + 8 > length:
                     raise Ext2Error(f"damaged dirent in block {block} at byte {at}")
@@ -178,7 +180,16 @@ class Image:
 
 
 def analyse(path: Path) -> dict:
+    """The facts about the image at `path`. Raises OSError (cannot read it) or Ext2Error (not an
+    image this reads, or damaged: a cut or broken image gives Ext2Error, never IndexError)."""
     data = Path(path).read_bytes()
+    try:
+        return facts_of(path, data)
+    except (IndexError, struct.error, ZeroDivisionError) as error:
+        raise Ext2Error(f"damaged image: {error}") from error
+
+
+def facts_of(path: Path, data: bytes) -> dict:
     image = Image(data)
     roles = ["free"] * image.blocks_count
     owners = [0] * image.blocks_count

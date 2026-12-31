@@ -67,7 +67,9 @@ warning line at boot:
 | Inode size 128 or more, a power of two, at most a block | `inode size N` |
 | `s_feature_incompat` holds only `filetype` (0x2) | `unsupported ext2 features 0x…` (extents, 64-bit, compression, …) |
 | Blocks and inodes per group not 0 | `0 blocks or inodes per group` (they divide) |
-| Blocks × 2 sectors within the disk | `more blocks than the disk holds` |
+| At most 8192 blocks and inodes per group (one bitmap block) | `over 8192 blocks or inodes per group`; also keeps index × inode size in range |
+| `s_first_data_block` = 1 (the only value with 1 KiB blocks) | `first data block N (1 with 1024-byte blocks)` |
+| Blocks × 2 sectors within the disk, and more than the superblock and group table | `more blocks than the disk holds` |
 
 The compatible and read-only-compatible features are not checked: a reader may ignore them.
 
@@ -114,7 +116,8 @@ A directory is a file of *dirents*, packed into its blocks:
 Every directory starts with `.` (itself) and `..` (its parent; `/`'s parent is `/`). A dirent never
 crosses a block but may span its two sectors, so `entries()` reads a whole block at a time into a
 1 KiB buffer on the heap (not on the 16 KiB kernel stack). A record length under 8, not a multiple
-of 4, past the block's end, or shorter than its name is `Damaged`.
+of 4, past the block's end, or shorter than its name is `Damaged`, and so are fewer than 8 bytes left
+for the next header.
 
 ## Reading
 
@@ -123,7 +126,7 @@ Nothing reads a whole block onto the stack. Byte *b* of block *n* is in sector *
 | Function | Reads |
 |----------|-------|
 | `Fs::read_inode(n)` | One sector of the inode table |
-| `Fs::read_at(inode, offset, buffer)`, `Inode::read_at` | Sector by sector: for each, the block pointer (direct, or from an indirect block), then the data sector. The last pointer sector read is kept for the call, so a 4 KiB page under one indirect block reads its pointers once. Returns the count, 0 at the end |
+| `Fs::read_at(inode, offset, buffer)`, `Inode::read_at` | Sector by sector: for each, the block pointer (direct, or from an indirect block), then the data sector. The last pointer sector read is kept for the call, one per level (the top of the double-indirect block; the single-indirect block or a block below the top), so a run of blocks reads each pointer sector once. Returns the count, 0 at the end |
 | `Fs::entries(dir, visit)` | Each block of the directory, then each dirent |
 | `Fs::lookup(path)` | Word by word from inode 2: the directory's entries, the next inode |
 
@@ -173,11 +176,13 @@ Symlinks are not followed: `open` gives −ENXIO, `exec` −ENOEXEC.
 
 | Test | Checks |
 |------|--------|
-| `the_superblock_is_checked` | A good superblock, then each refusal: magic, revision 0, 2048-byte blocks, 0 blocks per group, an unknown feature (extents), inode size 100, more blocks than the disk |
+| `the_superblock_is_checked` | A good superblock, then each refusal: magic, revision 0, 2048-byte blocks, 0 blocks per group, too many inodes per group, first data block 0 and 0xFFFFFFFF, too few blocks, an unknown feature (extents), inode size 100, more blocks than the disk |
 | `inodes_outside_the_table_are_damaged` | Inode 0 and past `s_inodes_count` (an image in memory) |
 | `read_at_follows_direct_and_indirect_pointers_and_holes` | Across a data block, a hole and the next; the single-indirect block; the end of the file |
 | `a_pointer_past_the_end_is_damaged`, `a_file_of_4_gib_is_too_big` | `Damaged`, `TooBig` |
-| `broken_dirents_are_damaged` | Record length 0, 6, past the block; a name longer than its record |
+| `broken_dirents_are_damaged` | Record length 0, 6, past the block; a name longer than its record; records that end at byte 1020 |
+| `two_groups_have_two_inode_tables` | `read_groups` with 2 groups of 32 blocks; an inode in each group |
+| `double_indirect_reads_each_pointer_sector_once` | 2 blocks under the double-indirect block: 4 data sectors and 2 pointer sectors read |
 | `lookup_walks_the_tree` | Every row of the path table above, on an image in memory |
 | `the_tree_is_on_the_disk` | The real disk: `/bin/hello` is an ELF, `/hello.txt`'s text, the path rules; `/` lists `lost+found`, `bin`, `hello.txt`, `test` |
 | `bin_holds_every_program_and_dot_entries` | `/bin` lists the programs in order; `.` and `..` of `/` are inode 2; `entry_at` |

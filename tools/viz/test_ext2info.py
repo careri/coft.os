@@ -113,6 +113,32 @@ class Ext2Info(unittest.TestCase):
         for entry in root[2:]:
             self.assertEqual(self.facts["paths"][str(entry["inode"])].lstrip("/"), entry["name"])
 
+    def damaged(self, change) -> Path:
+        data = bytearray(self.image.read_bytes())
+        change(data)
+        path = Path(self.folder.name) / "damaged.img"
+        path.write_bytes(bytes(data))
+        return path
+
+    def test_a_dirent_ending_at_1020_is_damaged(self):
+        block = self.facts["directories"]["2"][0]["block"]
+
+        def change(data):
+            at = block * 1024
+            data[at:at + 1024] = bytes(1024)
+            data[at:at + 8] = (2).to_bytes(4, "little") + (1008).to_bytes(2, "little") + bytes([1, 2])
+            data[at + 8] = ord(".")
+            data[at + 1008:at + 1016] = (2).to_bytes(4, "little") + (12).to_bytes(2, "little") + bytes([2, 2])
+            data[at + 1016:at + 1018] = b".."
+        with self.assertRaisesRegex(ext2info.Ext2Error, "no room for a header"):
+            ext2info.analyse(self.damaged(change))
+
+    def test_a_cut_image_is_an_ext2_error(self):
+        def cut(data):
+            del data[8 * 1024:]
+        with self.assertRaises(ext2info.Ext2Error):
+            ext2info.analyse(self.damaged(cut))
+
     def test_page_embeds_the_facts(self):
         page = fs_page.build(self.facts)
         for slot in (fs_page.CSS_SLOT, fs_page.JS_SLOT, fs_page.DATA_SLOT):

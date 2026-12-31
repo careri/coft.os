@@ -25,6 +25,8 @@ const SECTORS_PER_BLOCK: u32 = (BLOCK_SIZE / SECTOR_SIZE) as u32;
 /// Block pointers in one indirect block.
 const POINTERS: u32 = (BLOCK_SIZE / 4) as u32;
 const DIRECT: u32 = 12;
+/// Blocks or inodes in a group at most: the bits in one 1 KiB bitmap block.
+const GROUP_MAX: u32 = (BLOCK_SIZE * 8) as u32;
 const MAGIC: u16 = 0xEF53;
 /// `s_feature_incompat`: dirents hold the file type. The only incompatible feature read here.
 const INCOMPAT_FILETYPE: u32 = 0x0002;
@@ -81,6 +83,10 @@ pub enum SuperError {
     InodeSize(u16),
     /// Blocks or inodes per group of 0.
     EmptyGroups,
+    /// More blocks or inodes per group than one bitmap block has bits for.
+    GroupTooBig,
+    /// `s_first_data_block` is not 1 (the only value with 1 KiB blocks).
+    FirstDataBlock(u32),
     /// More blocks than the disk has sectors for.
     PastTheDisk,
     Features(u32),
@@ -94,6 +100,8 @@ impl fmt::Display for SuperError {
             SuperError::BlockSize(size) => write!(f, "{size}-byte blocks (only {BLOCK_SIZE} are read)"),
             SuperError::InodeSize(size) => write!(f, "inode size {size}"),
             SuperError::EmptyGroups => f.write_str("0 blocks or inodes per group"),
+            SuperError::GroupTooBig => write!(f, "over {GROUP_MAX} blocks or inodes per group"),
+            SuperError::FirstDataBlock(block) => write!(f, "first data block {block} (1 with {BLOCK_SIZE}-byte blocks)"),
             SuperError::PastTheDisk => f.write_str("more blocks than the disk holds"),
             SuperError::Features(bits) => write!(f, "unsupported ext2 features {bits:#x}"),
         }
@@ -150,8 +158,17 @@ impl Fs {
         if blocks_per_group == 0 || inodes_per_group == 0 {
             return Err(SuperError::EmptyGroups);
         }
+        // One bitmap block per group: this also keeps `index × inode_size` in `read_inode` in range.
+        if blocks_per_group > GROUP_MAX || inodes_per_group > GROUP_MAX {
+            return Err(SuperError::GroupTooBig);
+        }
+        let first_data_block = u32_at(bytes, 20);
+        if first_data_block != 1 {
+            return Err(SuperError::FirstDataBlock(first_data_block));
+        }
         let blocks_count = u32_at(bytes, 4);
-        if blocks_count as u64 * SECTORS_PER_BLOCK as u64 > disk_sectors as u64 {
+        // The superblock and the group table must fit (so `groups` cannot go below 0).
+        if blocks_count <= first_data_block + 1 || blocks_count as u64 * SECTORS_PER_BLOCK as u64 > disk_sectors as u64 {
             return Err(SuperError::PastTheDisk);
         }
         Ok(Fs {
@@ -159,7 +176,7 @@ impl Fs {
             blocks_count,
             free_blocks: u32_at(bytes, 12),
             free_inodes: u32_at(bytes, 16),
-            first_data_block: u32_at(bytes, 20),
+            first_data_block,
             blocks_per_group,
             inodes_per_group,
             inode_size: inode_size as u32,
@@ -241,15 +258,16 @@ impl Fs {
     }
 
     /// Up to `buffer.len()` bytes of `inode` from `offset`; the count, 0 at or past the end.
-    /// Sector by sector; the last block-pointer sector read is kept, so a run of blocks under one
-    /// indirect block reads its pointers once.
+    /// Sector by sector. The last pointer sector read is kept for each level (single and the
+    /// second level of double indirect in one slot, the top of double indirect in the other), so a
+    /// run of blocks reads each pointer sector once.
     pub fn read_at(&self, read: &mut impl ReadSector, inode: &Inode, offset: usize, buffer: &mut [u8]) -> Result<usize, FsError> {
         let size = inode.size as usize;
         if offset >= size || buffer.is_empty() {
             return Ok(0);
         }
         let end = size.min(offset + buffer.len());
-        let mut pointers = Pointers { lba: u32::MAX, sector: [0; SECTOR_SIZE] };
+        let mut pointers = [Pointers::EMPTY, Pointers::EMPTY];
         let mut data = [0u8; SECTOR_SIZE];
         let mut at = offset;
         while at < end {
@@ -270,15 +288,18 @@ impl Fs {
     }
 
     /// The disk block holding block `index` of the file (0: a hole).
-    fn block_of(&self, read: &mut impl ReadSector, inode: &Inode, index: u32, pointers: &mut Pointers) -> Result<u32, FsError> {
+    /// `pointers[0]` keeps the top sector of the double-indirect block, `pointers[1]` the last one
+    /// below it (or of the single-indirect block).
+    fn block_of(&self, read: &mut impl ReadSector, inode: &Inode, index: u32, pointers: &mut [Pointers; 2]) -> Result<u32, FsError> {
+        let [top, low] = pointers;
         let block = if index < DIRECT {
             inode.blocks[index as usize]
         } else if index < DIRECT + POINTERS {
-            self.pointer(read, inode.blocks[12], index - DIRECT, pointers)?
+            self.pointer(read, inode.blocks[12], index - DIRECT, low)?
         } else if index < DIRECT + POINTERS + POINTERS * POINTERS {
             let rest = index - DIRECT - POINTERS;
-            let level = self.pointer(read, inode.blocks[13], rest / POINTERS, pointers)?;
-            self.pointer(read, level, rest % POINTERS, pointers)?
+            let level = self.pointer(read, inode.blocks[13], rest / POINTERS, top)?;
+            self.pointer(read, level, rest % POINTERS, low)?
         } else {
             return Err(FsError::TooBig); // triple indirect
         };
@@ -316,6 +337,9 @@ impl Fs {
             }
             let mut at = 0;
             while at < BLOCK_SIZE {
+                if at + 8 > BLOCK_SIZE {
+                    return Err(FsError::Damaged); // no room for a dirent header
+                }
                 let length = u16_at(&block[..], at + 4) as usize;
                 let name_length = block[at + 6] as usize;
                 if length < 8 || length % 4 != 0 || at + length > BLOCK_SIZE || name_length + 8 > length {
@@ -365,6 +389,10 @@ impl Fs {
 struct Pointers {
     lba: u32,
     sector: [u8; SECTOR_SIZE],
+}
+
+impl Pointers {
+    const EMPTY: Pointers = Pointers { lba: u32::MAX, sector: [0; SECTOR_SIZE] };
 }
 
 /// A directory entry, borrowed from the block being walked.
@@ -702,6 +730,63 @@ mod tests {
             let root = fs.read_inode(&mut read, 2).unwrap();
             assert_eq!(fs.entries(&mut read, &root, |_| true), Err(FsError::Damaged), "length {length}, name {name_length}");
         }
+        // Records that pass every check but end at byte 1020: 4 bytes left, no room for a header.
+        let mut image = image();
+        put_inode(&mut image, 2, TYPE_DIR | 0o755, 1024, &[20]);
+        put_entry(&mut image, 20, 0, 2, 1008, b".");
+        put_entry(&mut image, 20, 1008, 2, 12, b"..");
+        let mut read = reader(&image);
+        let root = fs.read_inode(&mut read, 2).unwrap();
+        assert_eq!(fs.entries(&mut read, &root, |_| true), Err(FsError::Damaged), "ends at 1020");
+    }
+
+    #[test_case]
+    fn two_groups_have_two_inode_tables() {
+        // 64 blocks in groups of 32 (blocks 1-32, 33-63), 8 inodes each; tables at blocks 5 and 40.
+        let mut bytes = good_super();
+        bytes[0..4].copy_from_slice(&16u32.to_le_bytes());
+        bytes[4..8].copy_from_slice(&IMAGE_BLOCKS.to_le_bytes());
+        bytes[32..36].copy_from_slice(&32u32.to_le_bytes());
+        bytes[40..44].copy_from_slice(&8u32.to_le_bytes());
+        let mut fs = Fs::parse_super(&bytes, IMAGE_BLOCKS * 2).unwrap();
+        assert_eq!(fs.groups(), 2);
+        let mut image = image();
+        put_u32(&mut image, 2, 2, INODE_TABLE); // group 0: bg_inode_table at byte 8
+        put_u32(&mut image, 2, 8 + 2, 40); // group 1: byte 32 + 8
+        put_inode(&mut image, 3, TYPE_FILE, 7, &[]); // group 0, index 2
+        let at = 40 * BLOCK_SIZE + 128; // inode 10: group 1, index 1
+        image[at..at + 2].copy_from_slice(&TYPE_FILE.to_le_bytes());
+        image[at + 4..at + 8].copy_from_slice(&99u32.to_le_bytes());
+        let mut read = reader(&image);
+        fs.read_groups(&mut read).unwrap();
+        assert_eq!(fs.inode_tables, [INODE_TABLE, 40]);
+        assert_eq!(fs.read_inode(&mut read, 3).map(|i| i.size), Ok(7));
+        assert_eq!(fs.read_inode(&mut read, 10).map(|i| i.size), Ok(99));
+        assert_eq!(fs.read_inode(&mut read, 17).err(), Some(FsError::Damaged), "past the inodes");
+    }
+
+    #[test_case]
+    fn double_indirect_reads_each_pointer_sector_once() {
+        // 12 + 256 + 2 blocks: the last two through the double-indirect block 30 -> 31 -> 50, 51.
+        let mut image = image();
+        let fs = fs();
+        let mut pointers = [0u32; 14];
+        pointers[13] = 30;
+        put_inode(&mut image, 12, TYPE_FILE, (DIRECT + POINTERS + 2) * BLOCK_SIZE as u32, &pointers);
+        put_u32(&mut image, 30, 0, 31);
+        put_u32(&mut image, 31, 0, 50);
+        put_u32(&mut image, 31, 1, 51);
+        let reads = core::cell::Cell::new(0);
+        let mut read = |lba: u32, buffer: &mut [u8; SECTOR_SIZE]| {
+            reads.set(reads.get() + 1);
+            reader(&image)(lba, buffer)
+        };
+        let inode = fs.read_inode(&mut read, 12).unwrap();
+        reads.set(0);
+        let mut buffer = [0u8; 2048];
+        let offset = ((DIRECT + POINTERS) * BLOCK_SIZE as u32) as usize;
+        assert_eq!(fs.read_at(&mut read, &inode, offset, &mut buffer), Ok(2048));
+        assert_eq!(reads.get(), 4 + 2, "4 data sectors, the top pointer sector and one below it");
     }
 
     #[test_case]
@@ -764,6 +849,10 @@ mod tests {
         assert_eq!(refused(&|b| b[76] = 0), Some(SuperError::Revision(0)));
         assert_eq!(refused(&|b| b[24] = 1), Some(SuperError::BlockSize(2048)));
         assert_eq!(refused(&|b| b[32..36].fill(0)), Some(SuperError::EmptyGroups));
+        assert_eq!(refused(&|b| b[40..44].fill(0xFF)), Some(SuperError::GroupTooBig), "inodes x size overflows");
+        assert_eq!(refused(&|b| b[20..24].fill(0xFF)), Some(SuperError::FirstDataBlock(u32::MAX)));
+        assert_eq!(refused(&|b| b[20..24].fill(0)), Some(SuperError::FirstDataBlock(0)));
+        assert_eq!(refused(&|b| b[4..8].copy_from_slice(&2u32.to_le_bytes())), Some(SuperError::PastTheDisk), "no room past the group table");
         assert_eq!(refused(&|b| b[96] |= 0x40), Some(SuperError::Features(0x40)), "extents");
         assert_eq!(refused(&|b| b[88] = 100), Some(SuperError::InodeSize(100)));
         assert_eq!(Fs::parse_super(&good_super(), disk - 1).err(), Some(SuperError::PastTheDisk));

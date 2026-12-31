@@ -173,17 +173,21 @@ def find_mke2fs() -> str:
 
 def build_disk(programs: list[str], files_dir: Path = USER_FILES, out: Path = DISK, test: bool = False) -> str:
     """Make the ext2 image at `out` and return its path: the entries (`disk_entries`) as a tar
-    archive next to it (`NAME.root.tar`), turned into ext2 by `mke2fs -d`. The image is written to
-    `out`.tmp and renamed, so a QEMU still reading the old one keeps a whole file. Raises
+    archive next to it (`NAME.root.PID.tar`), turned into ext2 by `mke2fs -d`. The image is written to
+    `out`.PID.tmp and renamed, so a QEMU still reading the old one keeps a whole file; the process id
+    keeps two run.py at once apart. The archive is removed afterwards. Raises
     ValueError for a bad path, RuntimeError if mke2fs is missing or fails."""
     entries = disk_entries(programs, files_dir, test)
     out.parent.mkdir(parents=True, exist_ok=True)
-    root = out.with_name(out.stem + ".root.tar")
+    root = out.with_name(f"{out.stem}.root.{os.getpid()}.tar")
     root.write_bytes(archive(entries))
-    temporary = out.with_name(out.name + ".tmp")
-    command = [find_mke2fs(), *MKE2FS_OPTIONS, "-d", str(root), str(temporary), f"{disk_size_kib(entries)}k"]
-    made = subprocess.run(command, capture_output=True, text=True,
-                          env={**os.environ, "SOURCE_DATE_EPOCH": "0", "LC_ALL": "C"})
+    temporary = out.with_name(f"{out.name}.{os.getpid()}.tmp")
+    try:
+        command = [find_mke2fs(), *MKE2FS_OPTIONS, "-d", str(root), str(temporary), f"{disk_size_kib(entries)}k"]
+        made = subprocess.run(command, capture_output=True, text=True,
+                              env={**os.environ, "SOURCE_DATE_EPOCH": "0", "LC_ALL": "C"})
+    finally:
+        root.unlink(missing_ok=True)
     if made.returncode != 0:
         temporary.unlink(missing_ok=True)
         errors = "\n".join(line for line in made.stderr.splitlines() if MKE2FS_WARNING not in line)

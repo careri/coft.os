@@ -14,7 +14,8 @@ Exit status: 0 written, 2 if the image is missing or not one it reads.
 
 It reads the same subset as the kernel's driver ([ext2.md](../kernel/ext2.md)): revision 1, 1 KiB
 blocks, and block pointers up to double indirect. Anything else raises `Ext2Error`, as the kernel
-refuses it. The reader is a second, separate implementation in Python, so the tests can compare it
+refuses it. A cut or damaged image also gives `Ext2Error` (never `IndexError` or `struct.error`), so
+`/fs` answers 503 and `fs_page.py` exits 2. The reader is a second, separate implementation in Python, so the tests can compare it
 with `debugfs`.
 
 | Step | From |
@@ -23,7 +24,7 @@ with `debugfs`.
 | Group descriptors | The block after the superblock, 32 bytes per group |
 | Inodes in use | The inode bitmap, then the inode table; inodes with 0 links are skipped (except 1 and 2) |
 | File blocks | The 15 pointers: direct, single indirect, double indirect. A 0 pointer is a hole |
-| Directories | The dirents of every directory block, with a damage check on each record length |
+| Directories | The dirents of every directory block, with a damage check on each record length and on room for the next header |
 | Roles | What each block is (below). Blocks the bitmap marks as used but no file owns are `reserved` |
 | Tree | A walk from inode 2, at most 16 levels deep |
 
@@ -57,4 +58,5 @@ The tests are skipped if e2fsprogs is not installed.
 | Blocks match debugfs | Our data and indirect blocks are the ones `debugfs -R "blocks PATH"` lists |
 | Inode location, dirents | Inode 2 is index 1 of the table; `/`'s records fill one block; each entry's inode has that name |
 | Page | `fs_page.build` fills every slot and embeds the facts unchanged; the cache rebuilds |
+| Damaged | A dirent ending at byte 1020; an image cut after 8 KiB |
 | Errors | Not ext2, too small, `fs_page.py` exits 2 for a missing image |

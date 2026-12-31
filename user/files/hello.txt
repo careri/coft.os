@@ -1,2 +1,2 @@
 Hello from the disk.
-This file is hello.txt, packed by run.py into disk.tar.
+This file is hello.txt, put by run.py on the ext2 image disk.img.

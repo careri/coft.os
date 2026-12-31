@@ -3,7 +3,7 @@
 
     tools/test_user.py [path/to/kernel]     (default: target/i486-os/debug/kernel)
 
-Boots the kernel (run.py builds the user programs and packs them into disk.tar, the primary IDE
+Boots the kernel (run.py builds the user programs and puts them on the ext2 image disk.img, the primary IDE
 disk) with COM1 on a socket, runs it to `kernel::boot_done`, waits for the prompt, then types
 over COM1:
   * `run` (the programs in /bin)

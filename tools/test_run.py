@@ -193,8 +193,8 @@ class TestMode(unittest.TestCase):
             time.sleep(1.1)  # the creation time must not change the bytes
             run.build_disk(programs, files, out, test=True)
             self.assertEqual(out.read_bytes(), first, "same input, same bytes")
-            self.assertEqual(sorted(p.name for p in out.parent.iterdir()), ["disk.img", "disk.root.tar"],
-                             "the .tmp is renamed")
+            self.assertEqual(sorted(p.name for p in out.parent.iterdir()), ["disk.img"],
+                             "the .tmp is renamed and the archive removed")
 
     def test_mke2fs_failure_drops_the_2038_warning(self):
         failed = subprocess.CompletedProcess([], 1, "", f"{run.MKE2FS_WARNING} and are deprecated\nbad archive\n")
@@ -207,6 +207,10 @@ class TestMode(unittest.TestCase):
             self.assertNotIn(run.MKE2FS_WARNING, str(raised.exception))
             self.assertIn("1.47.1", str(raised.exception))
             self.assertEqual(called.call_args.kwargs["env"]["SOURCE_DATE_EPOCH"], "0")
+            command = called.call_args.args[0]
+            self.assertIn(f".{os.getpid()}.tmp", command[-2], "the process id keeps two runs apart")
+            self.assertIn(f".root.{os.getpid()}.tar", command[command.index("-d") + 1])
+            self.assertEqual(list(Path(folder).iterdir()), [], "no archive or .tmp left behind")
 
     def test_cargo_test_binary_is_a_test_kernel(self):
         self.assertTrue(run.is_test_kernel("target/i486-os/debug/build/kernel/59654ee2930c4cb2/out/kernel-59654ee2930c4cb2"))
