@@ -29,12 +29,13 @@ A debug option (--gdb, --gdb-socket, --monitor-socket, --trace, --exec-log, --se
 mode off, so a failing test kernel can be debugged: it boots as usual, the tests run, and QEMU
 exits with 33 or 35 as its own status. `--test` with a debug option is an error.
 
-User programs (steps 12, 13, 13f): before booting, run.py builds the `user` crate (`cargo build -p
-user`, in its own target directory target/user, so it never waits for the lock of a running `cargo
-test`), packs every program ELF and the files in user/files/ into one tar archive,
-target/user/disk.tar, and gives it to QEMU as the primary IDE disk (`-drive ...,snapshot=on`: the
-guest's writes go to a temporary file, never to disk.tar). The kernel reads it with ATA PIO.
---no-user boots without a disk.
+User programs (steps 12, 13, 13f, 15): before booting, run.py builds the `user` crate (`cargo build
+-p user`, in its own target directory target/user, so it never waits for the lock of a running
+`cargo test`), packs every program ELF (as bin/NAME) and the files in user/files/ (subfolders kept)
+into a tar archive, and lets `mke2fs -d` (e2fsprogs 1.47.1 or later) turn that into an ext2 image,
+target/user/disk.img (disk.test.img in test mode, which also holds test/big.bin). QEMU gets it as
+the primary IDE disk (`-drive ...,snapshot=on`: the guest's writes go to a temporary file, never to
+the image). The kernel reads it with ATA PIO. --no-user boots without a disk.
 
 Before booting, tools/check_elf.py must pass: QEMU's -cpu 486 does not trap every instruction a
 486 lacks, so the static check is the only reliable one.
@@ -45,6 +46,7 @@ The QEMU monitor is on Ctrl-A C when headless; in the window, use Ctrl+Alt+2.
 import argparse
 import io
 import os
+import math
 import tarfile
 import tomllib
 import re
@@ -66,8 +68,17 @@ USER_CRATE = ROOT / "user"
 USER_TARGET = ROOT / "target" / "user"           # its own target directory: no lock shared with cargo test
 USER_PROGRAMS_DIR = USER_TARGET / "i486-os" / "debug"
 USER_FILES = USER_CRATE / "files"                # data files for the disk
-DISK = USER_TARGET / "disk.tar"
-DISK_NAME_MAX = 31                               # the kernel's tarfs keeps names up to 31 bytes
+DISK = USER_TARGET / "disk.img"
+TEST_DISK = USER_TARGET / "disk.test.img"        # test mode: its own file, so a test and a script never rebuild each other's
+PATH_MAX = 255                                   # the kernel's longest path, in bytes
+BIG_FILE = "test/big.bin"                        # test mode: reaches ext2's double-indirect blocks
+BIG_SIZE = 300 * 1024                            # 12 direct + 256 single-indirect 1 KiB blocks = 268 KiB, so more
+# mke2fs: 1 KiB blocks, 128-byte inodes, only the `filetype` feature: what the kernel's ext2.rs reads.
+# A fixed UUID and hash seed and SOURCE_DATE_EPOCH=0: the same archive gives the same bytes.
+MKE2FS_OPTIONS = ["-q", "-F", "-t", "ext2", "-b", "1024", "-I", "128", "-m", "0", "-O", "none,filetype",
+                  "-U", "6f730000-0000-4000-8000-000000000001",
+                  "-E", "hash_seed=6f730000-0000-4000-8000-000000000002", "-L", "os"]
+MKE2FS_WARNING = "128-byte inodes cannot handle dates beyond 2038"  # printed even with -q; times are 0 here
 DEBUG_OPTIONS = "--gdb, --gdb-socket, --monitor-socket, --trace, --exec-log, --serial-file, --serial-socket"
 
 
@@ -95,36 +106,89 @@ def user_programs() -> list[str]:
     return paths
 
 
-def build_disk(programs: list[str], files_dir: Path = USER_FILES, out: Path = DISK) -> str:
-    """Pack the programs, then the files in `files_dir` (sorted), into a ustar archive at `out`
-    and return its path. Flat names; mtime, owner and mode fixed, so the same input gives the same
-    bytes. The archive is written to `out`.tmp and renamed, so a QEMU still reading the old disk
-    keeps a whole file. Raises ValueError for a name the kernel would skip (too long) or a name
-    given twice."""
-    entries = [Path(path) for path in programs]
+def big_file() -> bytes:
+    """test/big.bin: each 4-byte word holds its own offset / 4 (little-endian), so a reader can tell
+    where any byte came from."""
+    return b"".join(index.to_bytes(4, "little") for index in range(BIG_SIZE // 4))
+
+
+def disk_entries(programs: list[str], files_dir: Path, test: bool) -> list[tuple[str, bytes | None, int]]:
+    """What the disk holds, in order: (path, data or None for a folder, mode). `bin/` and the
+    programs, then `files_dir`'s folders and files (sorted, subfolders kept), then in test mode
+    `test/big.bin`. Raises ValueError for a path over PATH_MAX bytes or one given twice."""
+    entries: list[tuple[str, bytes | None, int]] = [("bin", None, 0o755)]
+    entries += [(f"bin/{Path(path).name}", Path(path).read_bytes(), 0o755) for path in programs]
     if files_dir.is_dir():
-        entries += sorted(path for path in files_dir.iterdir() if path.is_file())
-    names = [path.name for path in entries]
+        for path in sorted(files_dir.rglob("*")):
+            name = path.relative_to(files_dir).as_posix()
+            if path.is_dir():
+                entries.append((name, None, 0o755))
+            elif path.is_file():
+                entries.append((name, path.read_bytes(), 0o644))
+    if test:
+        entries += [("test", None, 0o755), (BIG_FILE, big_file(), 0o644)]
+    names = [name for name, _, _ in entries]
     for name in names:
-        if len(name.encode()) > DISK_NAME_MAX:
-            raise ValueError(f"disk file name longer than {DISK_NAME_MAX} bytes: {name}")
+        if len(("/" + name).encode()) > PATH_MAX:
+            raise ValueError(f"disk path longer than {PATH_MAX} bytes: /{name}")
     duplicates = sorted({name for name in names if names.count(name) > 1})
     if duplicates:
-        raise ValueError("disk file names given twice: " + ", ".join(duplicates))
+        raise ValueError("disk paths given twice: " + ", ".join(duplicates))
+    return entries
+
+
+def archive(entries: list[tuple[str, bytes | None, int]]) -> bytes:
+    """A ustar archive of `entries`: owner 0:0, mtime 0, so the same input gives the same bytes."""
     buffer = io.BytesIO()
-    with tarfile.open(fileobj=buffer, mode="w", format=tarfile.USTAR_FORMAT) as archive:
-        for path in entries:
-            data = path.read_bytes()
-            info = tarfile.TarInfo(path.name)
-            info.size = len(data)
+    with tarfile.open(fileobj=buffer, mode="w", format=tarfile.USTAR_FORMAT) as tar:
+        for name, data, mode in entries:
+            info = tarfile.TarInfo(name)
             info.mtime = 0
-            info.mode = 0o644
+            info.mode = mode
             info.uid = info.gid = 0
             info.uname = info.gname = ""
-            archive.addfile(info, io.BytesIO(data))
+            if data is None:
+                info.type = tarfile.DIRTYPE
+                tar.addfile(info)
+            else:
+                info.size = len(data)
+                tar.addfile(info, io.BytesIO(data))
+    return buffer.getvalue()
+
+
+def disk_size_kib(entries: list[tuple[str, bytes | None, int]]) -> int:
+    """The image size: the files' total × 1.25 plus 256 KiB, rounded up to 64 KiB, at least 1 MiB."""
+    total = sum(len(data) for _, data, _ in entries if data is not None)
+    return max(1024, math.ceil((total * 1.25 / 1024 + 256) / 64) * 64)
+
+
+def find_mke2fs() -> str:
+    """mke2fs on the PATH, or in /usr/sbin or /sbin (often not on a user's PATH)."""
+    found = shutil.which("mke2fs") or next((path for path in ("/usr/sbin/mke2fs", "/sbin/mke2fs")
+                                            if os.access(path, os.X_OK)), None)
+    if found is None:
+        raise RuntimeError("mke2fs not found: install e2fsprogs (1.47.1 or later)")
+    return found
+
+
+def build_disk(programs: list[str], files_dir: Path = USER_FILES, out: Path = DISK, test: bool = False) -> str:
+    """Make the ext2 image at `out` and return its path: the entries (`disk_entries`) as a tar
+    archive next to it (`NAME.root.tar`), turned into ext2 by `mke2fs -d`. The image is written to
+    `out`.tmp and renamed, so a QEMU still reading the old one keeps a whole file. Raises
+    ValueError for a bad path, RuntimeError if mke2fs is missing or fails."""
+    entries = disk_entries(programs, files_dir, test)
     out.parent.mkdir(parents=True, exist_ok=True)
+    root = out.with_name(out.stem + ".root.tar")
+    root.write_bytes(archive(entries))
     temporary = out.with_name(out.name + ".tmp")
-    temporary.write_bytes(buffer.getvalue())
+    command = [find_mke2fs(), *MKE2FS_OPTIONS, "-d", str(root), str(temporary), f"{disk_size_kib(entries)}k"]
+    made = subprocess.run(command, capture_output=True, text=True,
+                          env={**os.environ, "SOURCE_DATE_EPOCH": "0", "LC_ALL": "C"})
+    if made.returncode != 0:
+        temporary.unlink(missing_ok=True)
+        errors = "\n".join(line for line in made.stderr.splitlines() if MKE2FS_WARNING not in line)
+        raise RuntimeError("mke2fs failed (`-d` with a tar archive needs e2fsprogs 1.47.1 or later, "
+                           f"built with libarchive):\n{' '.join(command)}\n{errors}")
     temporary.replace(out)
     return str(out)
 
@@ -275,7 +339,7 @@ def main() -> int:
     # A debug option on a test build: boot it as usual, so gdb (or the visualiser) can drive it.
     test = opts.test or (is_test_kernel(opts.kernel) and not debugging)
     try:
-        disk = None if opts.no_user else build_disk(user_programs())
+        disk = None if opts.no_user else build_disk(user_programs(), out=TEST_DISK if test else DISK, test=test)
     except (RuntimeError, ValueError) as error:
         print(f"run.py: {error}", file=sys.stderr)
         return 2

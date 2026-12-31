@@ -136,10 +136,13 @@ def test() -> int:
             and any(line.startswith("0x00100000-") and line.endswith("available") for line in results["mem"][1:-1])
             and bool(MEM_HEAP.fullmatch(results["mem"][-1])),
         "unknown command": results["nope"] == ["unknown command: nope (try help)"],
-        "disk: the disk, mounted at /, every file with its sectors": (
+        "disk: the disk, ext2 mounted at /, the tree with inode numbers": (
             results["disk"][:1] and results["disk"][0].startswith("disk: ATA primary master, ")
-            and results["disk"][1:2] == ["mounted at /: tar, read-only, no directories"]
-            and len(results["disk"]) > 2 and all(" sectors " in line for line in results["disk"][2:])),
+            and "; ext2: 1024-byte blocks, " in results["disk"][0]
+            and results["disk"][1:3] == ["mounted at /: ext2, read-only", "  inode      size  path"]
+            and results["disk"][3].split() == ["2", "dir", "/"]
+            and any(line.split()[2:] == ["/bin/hello"] for line in results["disk"][4:])
+            and any(line.split()[1:] == ["dir", "/lost+found/"] for line in results["disk"][4:])),
         "Backspace edits the line": results["backspace"] == ["k"],
         "an arrow key is ignored": results["arrow"] == ["up"],
         "Ctrl-C drops the line": results["ctrl-c"] == [],

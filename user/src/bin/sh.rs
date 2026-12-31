@@ -133,12 +133,16 @@ fn run(line: &str) -> Option<i32> {
     None
 }
 
-/// The built-ins, then every file on the disk (`listdir`).
+/// A directory entry's name for `help`: in `.bss`, not on the one-page user stack.
+static mut NAME: [u8; user::NAME_MAX] = [0; user::NAME_MAX];
+
+/// The built-ins, then the programs in `/bin` (`listdir`).
 fn help() {
-    print("built-ins: exit [CODE], help\nfiles:");
-    let mut name = [0u8; 32];
+    print("built-ins: exit [CODE], help\nprograms:");
+    // SAFETY: the only reference to NAME; a program has one thread.
+    let name = unsafe { &mut *(&raw mut NAME) };
     let mut index = 0;
-    while let length @ 1.. = user::listdir(index, &mut name) {
+    while let length @ 1.. = user::listdir("/bin", index, name) {
         print(" ");
         user::write(STDOUT, &name[..length as usize]);
         index += 1;

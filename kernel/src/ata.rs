@@ -199,16 +199,16 @@ mod tests {
     #[test_case]
     fn the_disk_is_found() {
         let sectors = sectors().expect("run.py attaches the disk image");
-        // Python's tarfile pads an archive to 10240 bytes: 20 sectors.
-        assert_eq!(sectors % 20, 0, "{sectors} sectors");
+        // run.py rounds the ext2 image up to 64 KiB: 128 sectors.
+        assert_eq!(sectors % 128, 0, "{sectors} sectors");
     }
 
     #[test_case]
-    fn sector_0_is_the_first_tar_header() {
+    fn sector_2_holds_the_ext2_magic() {
+        // The superblock starts at byte 1024 (sector 2); its magic is at byte 56.
         let mut sector = [0u8; SECTOR_SIZE];
-        read(0, &mut sector).unwrap();
-        assert_eq!(&sector[257..262], b"ustar");
-        assert_eq!(&sector[..6], b"hello\0", "the first program");
+        read(2, &mut sector).unwrap();
+        assert_eq!(&sector[56..58], &0xEF53u16.to_le_bytes());
     }
 
     #[test_case]

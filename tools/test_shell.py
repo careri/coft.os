@@ -5,16 +5,17 @@
 
 Boots the kernel (run.py builds the user programs and packs them into disk.tar) with COM1 on a
 socket, types `run sh` at the kernel prompt `> `, then talks to the shell's prompt `$ `:
-  * `ls`: every file on the disk, then `[13]` (ls exits with the file count)
+  * `ls`: the entries of /, then `[3]` (ls exits with the entry count); `ls /bin`: the programs, `[12]`
   * `hello`: its line, then `[18]`; `cat hello.txt`: the file, nothing after (code 0)
   * `parent`: hello's line, then `[118]` (the shell's child runs a child of its own)
-  * `nosuch`: `sh: nosuch: not found`; `hello.txt`: `sh: hello.txt: not a program`
+  * `nosuch`: `sh: nosuch: not found`; `hello.txt` (not in /bin): not found; `/hello.txt`:
+    `sh: /hello.txt: not a program`
   * `spin`, then Ctrl+C once it prints its line: `spin killed: Ctrl+C`, the shell's prompt again
   * Ctrl+C at the prompt: `^C` and a new prompt; `ab` then Ctrl+C: the line is dropped, and Enter
     then runs nothing
   * `ab`, Backspace, `c`, Enter: runs `ac` (`sh: ac: not found`)
   * a 130-byte line: kept to 127 bytes, `not found`, the shell is not killed (its stack is one page)
-  * `help`: the built-ins and the files, `sh` among them; `exit abc`: `sh: exit: not a number`
+  * `help`: the built-ins and the programs in /bin, `sh` among them; `exit abc`: `sh: exit: not a number`
   * `exit 3`: `sh exited (3)` and the kernel prompt; `ps`: only kmain
 
 Exits 0 if all checks pass, 1 if a check fails, 2 if the kernel or a tool is missing.
@@ -25,7 +26,7 @@ import sys
 from qemu_session import QemuSession, kernel_path, main_wrapper
 from test_command_line import PROMPT, boot, check
 from test_tasks import ps_names
-from test_user import FILES, PROGRAMS, SPINNING
+from test_user import PROGRAMS, ROOT, SPINNING
 
 SH_PROMPT = "$ "
 LONG = "x" * 130
@@ -75,11 +76,13 @@ def test() -> int:
         session.wait_for_serial(lambda out: SH_PROMPT in out[start:], "the shell's first prompt")
         out = {
             "ls": shell(session, "ls\r"),
+            "ls /bin": shell(session, "ls /bin\r"),
             "hello": shell(session, "hello\r"),
             "cat": shell(session, "cat hello.txt\r"),
             "parent": shell(session, "parent\r"),
             "nosuch": shell(session, "nosuch\r"),
             "hello.txt": shell(session, "hello.txt\r"),
+            "/hello.txt": shell(session, "/hello.txt\r"),
             "spin": shell(session, "spin\r\x03", wait_for=SPINNING),
             "ctrl-c": shell(session, "\x03"),
             "ab ctrl-c": shell(session, "ab\x03\r", prompts=2),
@@ -96,23 +99,24 @@ def test() -> int:
         processes = ps_names(session)
         serial = session.serial_output()
 
-    names = PROGRAMS + FILES
-    help_files = next((line for line in lines(out["help"]) if line.startswith("files:")), "").split()[1:]
+    help_programs = next((line for line in lines(out["help"]) if line.startswith("programs:")), "").split()[1:]
     checks = {
-        "ls: every file, then [13]": lines(out["ls"]) == names + [f"[{len(names)}]"],
+        "ls: the entries of /, then [3]": lines(out["ls"]) == ROOT + [f"[{len(ROOT)}]"],
+        "ls /bin: the programs, then [12]": lines(out["ls /bin"]) == PROGRAMS + [f"[{len(PROGRAMS)}]"],
         "hello: its line, then [18]": lines(out["hello"]) == ["hello from ring 3", "[18]"],
         "cat hello.txt: the file, no code": lines(out["cat"])[:1] == ["Hello from the disk."]
                                             and not any(line.startswith("[") for line in lines(out["cat"])),
         "parent: [118]": lines(out["parent"]) == ["hello from ring 3", "[118]"],
         "nosuch: not found": lines(out["nosuch"]) == ["sh: nosuch: not found"],
-        "hello.txt: not a program": lines(out["hello.txt"]) == ["sh: hello.txt: not a program"],
+        "hello.txt: not in /bin, not found": lines(out["hello.txt"]) == ["sh: hello.txt: not found"],
+        "/hello.txt: not a program": lines(out["/hello.txt"]) == ["sh: /hello.txt: not a program"],
         "spin + Ctrl+C: killed, no code": "spin killed: Ctrl+C" in out["spin"]
                                           and not any(line.startswith("[") for line in lines(out["spin"])),
         "Ctrl+C at the prompt: ^C, new prompt": out["ctrl-c"] == "^C\n" + SH_PROMPT,
         "ab + Ctrl+C: dropped, Enter runs nothing": out["ab ctrl-c"] == "ab^C\n" + SH_PROMPT + "\n" + SH_PROMPT,
         "ab, Backspace, c: runs ac": lines(out["backspace"]) == ["sh: ac: not found"],
         "130 bytes: kept to 127, not found": lines(out["long"]) == [f"sh: {LONG[:127]}: not found"],
-        "help: built-ins and files with sh": "built-ins: exit [CODE], help" in out["help"] and help_files == names,
+        "help: built-ins and the programs": "built-ins: exit [CODE], help" in out["help"] and help_programs == PROGRAMS,
         "exit abc: not a number": lines(out["exit abc"]) == ["sh: exit: not a number"],
         "exit 3: sh exited (3), kernel prompt": "sh exited (3)" in out["exit 3"],
         "the shell was never killed": "sh killed" not in serial,

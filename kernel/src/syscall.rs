@@ -10,7 +10,8 @@
 
 use crate::interrupts::Frame;
 use crate::process::{self, FdError, Open, Status, WaitError, LINE_MAX};
-use crate::{tarfs, user};
+use crate::ext2::{self, FsError};
+use crate::user;
 
 pub const EXIT: u32 = 0;
 pub const WRITE: u32 = 1;
@@ -25,12 +26,15 @@ pub const INTERRUPT_MODE: u32 = 8;
 pub const ENOENT: i32 = 2;
 pub const EINTR: i32 = 4;
 pub const EIO: i32 = 5;
+pub const ENXIO: i32 = 6;
 pub const ENOEXEC: i32 = 8;
 pub const EBADF: i32 = 9;
 pub const ECHILD: i32 = 10;
 pub const EAGAIN: i32 = 11;
 pub const ENOMEM: i32 = 12;
 pub const EFAULT: i32 = 14;
+pub const ENOTDIR: i32 = 20;
+pub const EISDIR: i32 = 21;
 pub const EINVAL: i32 = 22;
 pub const EMFILE: i32 = 24;
 pub const ENAMETOOLONG: i32 = 36;
@@ -43,14 +47,14 @@ const CHUNK: usize = 256;
 
 /// Called by `interrupt_handler` for vector 0x80.
 pub fn dispatch(frame: &mut Frame) {
-    let (a, b, c) = (frame.ebx, frame.ecx, frame.edx);
+    let (a, b, c, d, e) = (frame.ebx, frame.ecx, frame.edx, frame.esi, frame.edi);
     let result = match frame.eax {
         EXIT if frame.from_user() => user::exit(a as i32),
         WRITE => write(a, b, c),
         READ => read(a, b, c),
         OPEN => open(a, b),
         CLOSE => close(a),
-        LISTDIR => listdir(a, b, c),
+        LISTDIR => listdir(a, b, c, d, e),
         EXEC => exec(a, b),
         WAIT => wait(a, b),
         INTERRUPT_MODE => interrupt_mode(a),
@@ -148,7 +152,7 @@ fn read(fd: u32, buffer: u32, length: u32) -> i32 {
 
 /// Open the file on the disk named by `length` bytes at `path`; returns the fd.
 fn open(path: u32, length: u32) -> i32 {
-    let mut name = [0u8; tarfs::NAME_MAX];
+    let mut name = [0u8; ext2::PATH_MAX];
     let name = match copy_in(path, length, &mut name, -ENAMETOOLONG) {
         Ok(name) => name,
         Err(error) => return error,
@@ -156,6 +160,10 @@ fn open(path: u32, length: u32) -> i32 {
     match process::open(name) {
         Ok(fd) => fd as i32,
         Err(FdError::NotFound) => -ENOENT,
+        Err(FdError::NameTooLong) => -ENAMETOOLONG,
+        Err(FdError::IsADirectory) => -EISDIR,
+        Err(FdError::NotAFile) => -ENXIO,
+        Err(FdError::Io) => -EIO,
         Err(FdError::TooMany) => -EMFILE,
         Err(FdError::BadFd) => -EBADF,
     }
@@ -168,18 +176,43 @@ fn close(fd: u32) -> i32 {
     }
 }
 
-/// The name of the disk's file `index`, copied to `buffer`; returns its length, 0 past the last file.
-fn listdir(index: u32, buffer: u32, length: u32) -> i32 {
-    let Some(file) = tarfs::files().get(index as usize) else { return 0 };
-    let name = file.name().as_bytes();
-    if name.len() > length as usize {
+/// The errno for a file system error.
+fn fs_errno(error: FsError) -> i32 {
+    match error {
+        FsError::NotFound | FsError::NotMounted => -ENOENT,
+        FsError::NotADirectory => -ENOTDIR,
+        FsError::NameTooLong => -ENAMETOOLONG,
+        FsError::TooBig | FsError::Damaged | FsError::Disk(_) => -EIO,
+    }
+}
+
+/// Entry `index` (without `.` and `..`) of the directory named by `length` bytes at `path`: its
+/// name copied to `buffer` (`size` bytes); returns the name's length, 0 past the last entry.
+fn listdir(path: u32, length: u32, index: u32, buffer: u32, size: u32) -> i32 {
+    let mut text = [0u8; ext2::PATH_MAX];
+    let path = match copy_in(path, length, &mut text, -ENAMETOOLONG) {
+        Ok(path) => path,
+        Err(error) => return error,
+    };
+    let dir = match ext2::lookup(path) {
+        Ok(inode) if inode.is_dir() => inode,
+        Ok(_) => return -ENOTDIR,
+        Err(error) => return fs_errno(error),
+    };
+    let mut name = [0u8; ext2::NAME_MAX];
+    let length = match ext2::entry_at(&dir, index as usize, &mut name) {
+        Ok(Some((length, _))) => length,
+        Ok(None) => return 0,
+        Err(error) => return fs_errno(error),
+    };
+    if length > size as usize {
         return -EINVAL;
     }
-    if !user::check_range(buffer, name.len() as u32, true) {
+    if !user::check_range(buffer, length as u32, true) {
         return -EFAULT;
     }
-    copy_out(buffer, name);
-    name.len() as i32
+    copy_out(buffer, &name[..length]);
+    length as i32
 }
 
 /// Start the command line at `line` (program name, then its arguments) as a child; returns its pid.
@@ -193,7 +226,9 @@ fn exec(line: u32, length: u32) -> i32 {
         Ok(pid) => pid as i32,
         Err(process::SpawnError::NotFound) => -ENOENT,
         Err(process::SpawnError::NotElf(_)) => -ENOEXEC,
-        Err(process::SpawnError::Disk(_)) => -EIO,
+        Err(process::SpawnError::Fs(_)) => -EIO,
+        Err(process::SpawnError::NameTooLong) => -ENAMETOOLONG,
+        Err(process::SpawnError::NotAFile) => -ENOEXEC,
         Err(process::SpawnError::BadLine) => -EINVAL,
         Err(process::SpawnError::TableFull | process::SpawnError::Task(crate::tasks::SpawnError::TooManyTasks)) => -EAGAIN,
         Err(process::SpawnError::OutOfMemory | process::SpawnError::Task(crate::tasks::SpawnError::OutOfMemory)) => -ENOMEM,
@@ -248,6 +283,15 @@ mod tests {
         fake.eax as i32
     }
 
+    /// A syscall with five arguments (EBX, ECX, EDX, ESI, EDI).
+    fn call5(eax: u32, ebx: u32, ecx: u32, edx: u32, esi: u32, edi: u32) -> i32 {
+        let mut fake = frame(eax, ebx, ecx, edx);
+        fake.esi = esi;
+        fake.edi = edi;
+        dispatch(&mut fake);
+        fake.eax as i32
+    }
+
     #[test_case]
     fn an_unknown_syscall_is_enosys() {
         assert_eq!(call(99, 0, 0, 0), -ENOSYS);
@@ -268,11 +312,13 @@ mod tests {
         assert_eq!(call(READ, 3, 0, 0), -EBADF, "task 0 has no open files");
         assert_eq!(call(READ, 0, 0xC010_0000, 1), -EFAULT, "checked before blocking");
         assert_eq!(call(OPEN, 0xC010_0000, 5, 0), -EFAULT);
-        assert_eq!(call(OPEN, 0, tarfs::NAME_MAX as u32 + 1, 0), -ENAMETOOLONG);
+        assert_eq!(call(OPEN, 0, ext2::PATH_MAX as u32 + 1, 0), -ENAMETOOLONG);
         assert_eq!(call(CLOSE, 0, 0, 0), -EBADF);
-        assert_eq!(call(LISTDIR, 0, 0xC010_0000, 32), -EFAULT);
-        assert_eq!(call(LISTDIR, 0, 0, 2), -EINVAL, "hello needs 5 bytes");
-        assert_eq!(call(LISTDIR, 1000, 0, 0), 0, "past the last file");
+        // listdir(path, length, index, buffer, size): task 0 has no user memory for a path, so
+        // only the checks before the lookup; the rest through `ls` (user.rs).
+        assert_eq!(call5(LISTDIR, 0xC010_0000, 1, 0, 0, 32), -EFAULT, "the path");
+        assert_eq!(call5(LISTDIR, 0, ext2::PATH_MAX as u32 + 1, 0, 0, 32), -ENAMETOOLONG);
+        assert_eq!(call5(LISTDIR, 0, 0, 0, 0, 32), -ENOENT, "an empty path");
         assert_eq!(call(EXEC, 0xC010_0000, 5, 0), -EFAULT);
         assert_eq!(call(EXEC, 0, LINE_MAX as u32 + 1, 0), -EINVAL);
         assert_eq!(call(WAIT, 1, 0xC010_0000, 0), -EFAULT);

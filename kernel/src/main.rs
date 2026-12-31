@@ -18,6 +18,7 @@ mod boot;
 mod command_line;
 mod console;
 mod elf;
+mod ext2;
 mod frames;
 mod heap;
 mod interrupts;
@@ -38,7 +39,6 @@ mod rtc;
 mod serial;
 mod sync;
 mod syscall;
-mod tarfs;
 mod tasks;
 mod terminal;
 #[cfg(test)]
@@ -77,7 +77,7 @@ pub extern "C" fn kmain(magic: u32, multiboot_info: u32) -> ! {
     let direct_end = paging::init(); // the low identity mapping is gone from here on
     heap::init();
     tasks::init(); // kmain becomes task 0
-    tarfs::init(); // the disk and its files: programs and data (steps 13, 13f)
+    ext2::init(); // the disk and its file system: programs and data (steps 13, 13f, 15)
 
     #[cfg(test)]
     test_main(); // runs every #[test_case], then exits QEMU
@@ -93,7 +93,7 @@ pub extern "C" fn kmain(magic: u32, multiboot_info: u32) -> ! {
     println!("paging: kernel page directory at {:#010x}, {} MiB mapped at {:#010x}",
              paging::cr3(), direct_end >> 20, paging::KERNEL_BASE);
     let _ = heap::summary(&mut console::Console);
-    let _ = tarfs::summary(&mut console::Console);
+    let _ = ext2::summary(&mut console::Console);
     serial_println!("(this line goes to COM1 only)");
 
     boot_done();

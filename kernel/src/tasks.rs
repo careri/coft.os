@@ -74,9 +74,45 @@ impl State {
     }
 }
 
+/// Longest task name kept, in bytes.
+pub const NAME_LENGTH: usize = 16;
+
+/// A task's name, copied in (step 15: a program's name comes from a path, not from a table that
+/// lives for ever). A longer name is cut at a character boundary.
+#[derive(Clone, Copy)]
+pub struct Name {
+    bytes: [u8; NAME_LENGTH],
+    length: u8,
+}
+
+impl Name {
+    const EMPTY: Name = Name { bytes: [0; NAME_LENGTH], length: 0 };
+
+    pub fn new(text: &str) -> Name {
+        let mut length = text.len().min(NAME_LENGTH);
+        while !text.is_char_boundary(length) {
+            length -= 1;
+        }
+        let mut bytes = [0; NAME_LENGTH];
+        bytes[..length].copy_from_slice(&text.as_bytes()[..length]);
+        Name { bytes, length: length as u8 }
+    }
+
+    pub fn as_str(&self) -> &str {
+        // SAFETY: copied from a `str`, cut at a character boundary.
+        unsafe { core::str::from_utf8_unchecked(&self.bytes[..self.length as usize]) }
+    }
+}
+
+impl fmt::Display for Name {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.pad(self.as_str())
+    }
+}
+
 struct Task {
     id: u32,
-    name: &'static str,
+    name: Name,
     state: State,
     /// Saved ESP while not running.
     esp: u32,
@@ -161,7 +197,7 @@ global_asm!(
 pub fn init() {
     paging::reserve_tables(STACK_WINDOW, STACK_WINDOW + MAX_TASKS as u32 * SLOT, 0);
     let mut tasks = [const { None }; MAX_TASKS];
-    tasks[0] = Some(Task { id: 0, name: "kmain", state: State::Running, esp: 0, ticks: 0,
+    tasks[0] = Some(Task { id: 0, name: Name::new("kmain"), state: State::Running, esp: 0, ticks: 0,
                            stack_top: crate::boot::stack_top(), directory: paging::kernel_directory(),
                            kill_requested: false });
     let mut slot = SCHEDULER.lock();
@@ -200,19 +236,19 @@ fn unmap_stack_above(index: usize, lowest: u32) {
 }
 
 /// Start `entry(arg)` as a new task with interrupts on. Returns its id.
-pub fn spawn(name: &'static str, entry: extern "C" fn(usize), arg: usize) -> Result<u32, SpawnError> {
+pub fn spawn(name: &str, entry: extern "C" fn(usize), arg: usize) -> Result<u32, SpawnError> {
     spawn_with(name, entry, arg, FLAGS_IF)
 }
 
 /// [`spawn`] with the task's first EFLAGS. Tests start tasks with IF = 0, so a pending timer
 /// interrupt does not decide their order.
-pub fn spawn_with(name: &'static str, entry: extern "C" fn(usize), arg: usize, flags: u32) -> Result<u32, SpawnError> {
+pub fn spawn_with(name: &str, entry: extern "C" fn(usize), arg: usize, flags: u32) -> Result<u32, SpawnError> {
     spawn_in(name, entry, arg, flags, paging::kernel_directory())
 }
 
 /// [`spawn_with`] in the page directory `directory` (a process's, step 13). The task owns it from
 /// here on: the reap frees it. On an error it is still the caller's.
-pub fn spawn_in(name: &'static str, entry: extern "C" fn(usize), arg: usize, flags: u32, directory: u32) -> Result<u32, SpawnError> {
+pub fn spawn_in(name: &str, entry: extern "C" fn(usize), arg: usize, flags: u32, directory: u32) -> Result<u32, SpawnError> {
     without_interrupts(|| {
         let mut guard = SCHEDULER.lock();
         let scheduler = guard.as_mut().expect("tasks::init not called");
@@ -228,7 +264,7 @@ pub fn spawn_in(name: &'static str, entry: extern "C" fn(usize), arg: usize, fla
         unsafe { core::ptr::write(esp as usize as *mut [u32; 6], frame) };
         let id = scheduler.next_id;
         scheduler.next_id += 1;
-        scheduler.tasks[index] = Some(Task { id, name, state: State::Ready, esp, ticks: 0, stack_top: stack_top(index),
+        scheduler.tasks[index] = Some(Task { id, name: Name::new(name), state: State::Ready, esp, ticks: 0, stack_top: stack_top(index),
                                              directory, kill_requested: false });
         Ok(id)
     })
@@ -343,7 +379,7 @@ pub fn current_stack_top() -> u32 {
 }
 
 /// The running task's name (a user program's name, step 13).
-pub fn current_name() -> &'static str {
+pub fn current_name() -> Name {
     without_interrupts(|| {
         let guard = SCHEDULER.lock();
         let scheduler = guard.as_ref().expect("tasks::init not called");
@@ -458,7 +494,7 @@ pub fn others_ready() -> bool {
 /// The `ps` command: one line per task.
 pub fn report(out: &mut dyn Write) -> fmt::Result {
     // Copy first, print after: no lock held while writing (printing can take a while).
-    let mut rows = [(0u32, State::Ready, 0u32, ""); MAX_TASKS];
+    let mut rows = [(0u32, State::Ready, 0u32, Name::EMPTY); MAX_TASKS];
     let count = without_interrupts(|| {
         let guard = SCHEDULER.lock();
         let mut count = 0;

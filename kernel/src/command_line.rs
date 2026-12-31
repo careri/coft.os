@@ -169,7 +169,7 @@ fn clear(_: &str, _: &mut dyn Write) -> fmt::Result {
 }
 
 fn disk(_: &str, out: &mut dyn Write) -> fmt::Result {
-    crate::tarfs::report(out)
+    crate::ext2::report(out)
 }
 
 fn echo(args: &str, out: &mut dyn Write) -> fmt::Result {

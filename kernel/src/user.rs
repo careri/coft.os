@@ -1,4 +1,4 @@
-//! User programs in ring 3 (step 12): load one from the disk (steps 13, 13f), enter it, end it.
+//! User programs in ring 3 (step 12): load one from the disk (steps 13, 13f, 15), enter it, end it.
 //!
 //! A program runs as a process (`process.rs`, step 13): a kernel task with a page directory of its
 //! own. The task's entry, [`user_entry`], maps the program's ELF segments from 0x00400000 and a stack
@@ -16,7 +16,7 @@ use crate::elf::{Image, PROGRAM_END, PROGRAM_START};
 use crate::frames::{self, Frame, FRAME_SIZE};
 use crate::interrupts::{Frame as InterruptFrame, Report, PAGE_FAULT};
 use crate::process::{self, SpawnError, Status, LINE_MAX};
-use crate::tarfs::{self, File};
+use crate::ext2::{self, FsError, Inode};
 use crate::paging::{self, KERNEL_BASE, PAGE_SIZE, USER, WRITABLE};
 use crate::sync::{without_interrupts, SpinLock};
 use crate::{gdt, tasks};
@@ -91,7 +91,7 @@ impl fmt::Display for RunError {
 /// Start the program named by the first word of `line` (the rest are its arguments) as a process
 /// with no parent. Returns its pid.
 pub fn run(line: &str) -> Result<u32, RunError> {
-    if tarfs::files().is_empty() {
+    if ext2::mounted().is_err() {
         return Err(RunError::NoPrograms);
     }
     process::spawn(line, None, user_entry).map_err(RunError::Spawn)
@@ -112,19 +112,23 @@ pub fn run_foreground(line: &str) -> Result<u32, RunError> {
     })
 }
 
-/// The `run` command without a name: the disk's files and their sizes.
+/// The `run` command without a name: the programs in `/bin` and their sizes.
 pub fn list(out: &mut dyn Write) -> fmt::Result {
-    let files = tarfs::files();
-    if files.is_empty() {
-        return writeln!(out, "run: {}", RunError::NoPrograms);
-    }
-    for file in files {
-        writeln!(out, "{:<12} {:>7} bytes", file.name(), file.size())?;
+    let names = match ext2::lookup("/bin").and_then(|bin| ext2::list(&bin)) {
+        Ok(names) => names,
+        Err(FsError::NotMounted) => return writeln!(out, "run: {}", RunError::NoPrograms),
+        Err(error) => return writeln!(out, "run: /bin: {error}"),
+    };
+    for (name, number) in names {
+        match ext2::mounted().and_then(|fs| fs.read_inode(&mut crate::ata::read, number)) {
+            Ok(inode) => writeln!(out, "{name:<12} {:>7} bytes", inode.size)?,
+            Err(error) => writeln!(out, "{name:<12} {error}")?,
+        }
     }
     Ok(())
 }
 
-fn name() -> &'static str {
+fn name() -> tasks::Name {
     tasks::current_name()
 }
 
@@ -136,14 +140,14 @@ extern "C" fn user_entry(_: usize) {
         crate::println!("{}: not a process", name());
         finish(Exit::LoadFailed(crate::syscall::ENOMEM));
     };
-    match load(file) {
+    match load(&file) {
         Ok(entry) => {
             let esp = push_line(&line[..length]);
             process::loaded();
             enter_user(entry, esp)
         }
         Err(error) => {
-            crate::println!("run: {}: {error}", file.name());
+            crate::println!("run: {}: {error}", name());
             finish(Exit::LoadFailed(error.errno()));
         }
     }
@@ -167,14 +171,14 @@ fn push_line(line: &[u8]) -> u32 {
 enum LoadError {
     Headers(SpawnError),
     OutOfMemory,
-    Disk(crate::ata::DiskError),
+    Fs(FsError),
 }
 
 impl LoadError {
     /// The errno its parent sees (negated) in the exit status.
     fn errno(&self) -> i32 {
         match self {
-            LoadError::Headers(SpawnError::Disk(_)) | LoadError::Disk(_) => crate::syscall::EIO,
+            LoadError::Headers(SpawnError::Fs(_)) | LoadError::Fs(_) => crate::syscall::EIO,
             LoadError::Headers(SpawnError::NotElf(_)) => crate::syscall::ENOEXEC, // changed since `spawn`: not expected
             LoadError::Headers(_) | LoadError::OutOfMemory => crate::syscall::ENOMEM,
         }
@@ -186,7 +190,7 @@ impl fmt::Display for LoadError {
         match self {
             LoadError::Headers(error) => write!(f, "{error}"),
             LoadError::OutOfMemory => f.write_str("out of memory"),
-            LoadError::Disk(error) => write!(f, "disk error: {error}"),
+            LoadError::Fs(error) => write!(f, "{error}"),
         }
     }
 }
@@ -194,7 +198,7 @@ impl fmt::Display for LoadError {
 /// Map the program and its stack in the current PD: the headers again ([`process::headers`]),
 /// then each segment's bytes from the disk straight into its frames. Returns the entry address.
 /// On failure the caller's `finish` frees what was mapped.
-fn load(file: &File) -> Result<u32, LoadError> {
+fn load(file: &Inode) -> Result<u32, LoadError> {
     let image = process::headers(file).map_err(LoadError::Headers)?;
     map_segments(file, &image)?;
     let stack = frames::alloc().ok_or(LoadError::OutOfMemory)?;
@@ -206,7 +210,7 @@ fn load(file: &File) -> Result<u32, LoadError> {
 /// Each page the segments touch gets one fresh frame, U/S = 1, writable if any segment on it is
 /// (two segments may share a page). The file bytes are read from the disk into the frame through
 /// the direct map: the kernel cannot write to a read-only page itself (CR0.WP).
-fn map_segments(file: &File, image: &Image) -> Result<(), LoadError> {
+fn map_segments(file: &Inode, image: &Image) -> Result<(), LoadError> {
     let mut page = PROGRAM_START;
     while page < PROGRAM_END {
         let on_page = image.segments().iter().filter(|s| s.address < page + PAGE_SIZE && s.end() > page);
@@ -235,7 +239,7 @@ fn map_segments(file: &File, image: &Image) -> Result<(), LoadError> {
                         Ok(_) => unreachable!("user: a segment past the file's end"),
                         Err(error) => {
                             frames::free(frame);
-                            return Err(LoadError::Disk(error));
+                            return Err(LoadError::Fs(error));
                         }
                     }
                 }
@@ -514,7 +518,11 @@ mod tests {
 
     #[test_case]
     fn listdir_lists_the_disk() {
-        assert_eq!(run_to_end("ls"), Exit::Code(tarfs::files().len() as i32));
+        let root = ext2::list(&ext2::lookup("/").unwrap()).unwrap().len() as i32;
+        assert_eq!(run_to_end("ls"), Exit::Code(root), "ls lists /");
+        let bin = ext2::list(&ext2::lookup("/bin").unwrap()).unwrap().len() as i32;
+        assert_eq!(run_to_end("ls /bin"), Exit::Code(bin));
+        assert_eq!(run_to_end("ls /hello.txt"), Exit::Code(-crate::syscall::ENOTDIR));
     }
 
     #[test_case]
@@ -668,7 +676,8 @@ mod tests {
     #[test_case]
     fn run_refuses_unknown_names_and_files_that_are_not_elf() {
         assert_eq!(run("nosuch"), Err(RunError::Spawn(SpawnError::NotFound)));
-        assert!(matches!(run("hello.txt"), Err(RunError::Spawn(SpawnError::NotElf(_)))), "not an ELF");
+        assert!(matches!(run("/hello.txt"), Err(RunError::Spawn(SpawnError::NotElf(_)))), "not an ELF");
+        assert_eq!(run("hello.txt"), Err(RunError::Spawn(SpawnError::NotFound)), "not in /bin");
         assert_eq!(process::count(), 0);
     }
 }

@@ -5,7 +5,9 @@ debug options on a test kernel. No QEMU needed.
     tools/test_run.py
 """
 
+import io
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -108,9 +110,9 @@ class ExecLog(unittest.TestCase):
 
 class TestMode(unittest.TestCase):
     def test_the_disk_is_the_primary_ide_drive(self):
-        built = run.qemu_args("k", gdb=False, trace=False, headless=True, disk="/a/disk.tar")
+        built = run.qemu_args("k", gdb=False, trace=False, headless=True, disk="/a/disk.img")
         self.assertEqual(built[built.index("-drive") + 1],
-                         "file=/a/disk.tar,format=raw,if=ide,index=0,media=disk,snapshot=on")
+                         "file=/a/disk.img,format=raw,if=ide,index=0,media=disk,snapshot=on")
         self.assertNotIn("-initrd", built)
         self.assertNotIn("-drive", run.qemu_args("k", gdb=False, trace=False, headless=True))
         with self.assertRaises(ValueError):
@@ -119,41 +121,92 @@ class TestMode(unittest.TestCase):
     def test_user_program_names_come_from_the_manifest(self):
         self.assertEqual(run.user_program_names(), ["hello", "badptr", "cli", "port", "kmem", "ownmem", "readkey", "cat", "ls", "parent", "spin", "sh"])
 
-    def test_disk_holds_programs_then_files(self):
-        with tempfile.TemporaryDirectory() as folder:
-            folder = Path(folder)
-            (folder / "bin").mkdir()
-            (folder / "files").mkdir()
-            (folder / "bin" / "hello").write_bytes(b"\x7fELF hello")
-            (folder / "files" / "b.txt").write_bytes(b"bee")
-            (folder / "files" / "a.txt").write_bytes(b"")
-            out = folder / "out" / "disk.tar"
-            path = run.build_disk([str(folder / "bin" / "hello")], folder / "files", out)
-            self.assertEqual(path, str(out))
-            first = out.read_bytes()
-            self.assertEqual(first[257:263], b"ustar\x00", "plain ustar, no PAX headers")
-            with tarfile.open(out) as archive:
-                members = archive.getmembers()
-                self.assertEqual([m.name for m in members], ["hello", "a.txt", "b.txt"])
-                self.assertTrue(all(m.mtime == 0 and m.uid == 0 and m.isfile() for m in members))
-                self.assertEqual(archive.extractfile("b.txt").read(), b"bee")
-            run.build_disk([str(folder / "bin" / "hello")], folder / "files", out)
-            self.assertEqual(out.read_bytes(), first, "same input, same bytes")
-            self.assertEqual(len(first) % 512, 0, "whole sectors")
-            self.assertEqual(sorted(p.name for p in out.parent.iterdir()), ["disk.tar"], "the .tmp is renamed")
+    def make_input(self, folder: Path) -> tuple[list[str], Path]:
+        (folder / "bin").mkdir()
+        (folder / "files" / "docs").mkdir(parents=True)
+        (folder / "bin" / "hello").write_bytes(b"\x7fELF hello")
+        (folder / "files" / "b.txt").write_bytes(b"bee")
+        (folder / "files" / "a.txt").write_bytes(b"")
+        (folder / "files" / "docs" / "notes.txt").write_bytes(b"notes")
+        return [str(folder / "bin" / "hello")], folder / "files"
 
-    def test_disk_refuses_long_and_duplicate_names(self):
+    def test_disk_entries_programs_then_files(self):
+        with tempfile.TemporaryDirectory() as folder:
+            programs, files = self.make_input(Path(folder))
+            entries = run.disk_entries(programs, files, test=False)
+            self.assertEqual([(name, mode) for name, _, mode in entries],
+                             [("bin", 0o755), ("bin/hello", 0o755), ("a.txt", 0o644), ("b.txt", 0o644),
+                              ("docs", 0o755), ("docs/notes.txt", 0o644)])
+            self.assertEqual(entries[3][1], b"bee")
+            self.assertIsNone(entries[0][1], "a folder")
+            test_entries = run.disk_entries(programs, files, test=True)
+            self.assertEqual([name for name, _, _ in test_entries[-2:]], ["test", "test/big.bin"])
+            big = test_entries[-1][1]
+            self.assertEqual(len(big), run.BIG_SIZE)
+            self.assertEqual(big[4 * 1000:4 * 1001], (1000).to_bytes(4, "little"))
+
+    def test_archive_has_fixed_owner_and_time(self):
+        data = run.archive([("bin", None, 0o755), ("bin/x", b"xy", 0o755)])
+        self.assertEqual(data[257:263], b"ustar\x00", "plain ustar, no PAX headers")
+        with tarfile.open(fileobj=io.BytesIO(data)) as archive:
+            members = archive.getmembers()
+            self.assertEqual([(m.name, m.isdir()) for m in members], [("bin", True), ("bin/x", False)])
+            self.assertTrue(all(m.mtime == 0 and m.uid == 0 and m.gid == 0 for m in members))
+        self.assertEqual(run.archive([("bin", None, 0o755)]), run.archive([("bin", None, 0o755)]))
+
+    def test_disk_size(self):
+        self.assertEqual(run.disk_size_kib([("a", b"", 0o644)]), 1024, "at least 1 MiB")
+        self.assertEqual(run.disk_size_kib([("a", bytes(2_000_000), 0o644)]), 2752)  # 2441 + 256 → 2752
+        self.assertEqual(run.disk_size_kib([("a", bytes(2_000_000), 0o644)]) % 64, 0)
+
+    def test_disk_refuses_long_and_duplicate_paths(self):
         with tempfile.TemporaryDirectory() as folder:
             folder = Path(folder)
-            long_name = folder / ("x" * 32)
-            long_name.write_bytes(b"")
-            with self.assertRaises(ValueError):
-                run.build_disk([str(long_name)], folder / "none", folder / "r.tar")
             (folder / "files").mkdir()
-            (folder / "files" / "hello").write_bytes(b"")
-            (folder / "hello").write_bytes(b"")
+            (folder / "files" / ("x" * 255)).write_bytes(b"")
             with self.assertRaises(ValueError):
-                run.build_disk([str(folder / "hello")], folder / "files", folder / "r.tar")
+                run.disk_entries([], folder / "files", test=False)  # "/" + 255 bytes
+            (folder / "files" / ("x" * 255)).unlink()
+            (folder / "files" / "bin").mkdir()  # the programs' folder
+            with self.assertRaises(ValueError):
+                run.disk_entries([], folder / "files", test=False)
+
+    def test_mke2fs_missing(self):
+        with mock.patch.object(run.shutil, "which", return_value=None), \
+                mock.patch.object(run.os, "access", return_value=False):
+            with self.assertRaises(RuntimeError):
+                run.find_mke2fs()
+
+    @unittest.skipUnless(shutil.which("e2fsck") or os.access("/usr/sbin/e2fsck", os.X_OK), "e2fsprogs missing")
+    def test_disk_is_a_clean_ext2_image_and_the_same_each_time(self):
+        e2fsck = shutil.which("e2fsck") or "/usr/sbin/e2fsck"
+        with tempfile.TemporaryDirectory() as folder:
+            folder = Path(folder)
+            programs, files = self.make_input(folder)
+            out = folder / "out" / "disk.img"
+            self.assertEqual(run.build_disk(programs, files, out, test=True), str(out))
+            first = out.read_bytes()
+            self.assertEqual(first[1024 + 56:1024 + 58], b"\x53\xef", "the ext2 magic in the superblock")
+            self.assertEqual(len(first) % (64 * 1024), 0)
+            check = subprocess.run([e2fsck, "-fn", str(out)], capture_output=True, text=True)
+            self.assertEqual(check.returncode, 0, check.stdout + check.stderr)
+            time.sleep(1.1)  # the creation time must not change the bytes
+            run.build_disk(programs, files, out, test=True)
+            self.assertEqual(out.read_bytes(), first, "same input, same bytes")
+            self.assertEqual(sorted(p.name for p in out.parent.iterdir()), ["disk.img", "disk.root.tar"],
+                             "the .tmp is renamed")
+
+    def test_mke2fs_failure_drops_the_2038_warning(self):
+        failed = subprocess.CompletedProcess([], 1, "", f"{run.MKE2FS_WARNING} and are deprecated\nbad archive\n")
+        with tempfile.TemporaryDirectory() as folder, \
+                mock.patch.object(run, "find_mke2fs", return_value="/sbin/mke2fs"), \
+                mock.patch.object(run.subprocess, "run", return_value=failed) as called:
+            with self.assertRaises(RuntimeError) as raised:
+                run.build_disk([], Path(folder) / "none", Path(folder) / "disk.img")
+            self.assertIn("bad archive", str(raised.exception))
+            self.assertNotIn(run.MKE2FS_WARNING, str(raised.exception))
+            self.assertIn("1.47.1", str(raised.exception))
+            self.assertEqual(called.call_args.kwargs["env"]["SOURCE_DATE_EPOCH"], "0")
 
     def test_cargo_test_binary_is_a_test_kernel(self):
         self.assertTrue(run.is_test_kernel("target/i486-os/debug/build/kernel/59654ee2930c4cb2/out/kernel-59654ee2930c4cb2"))
@@ -224,7 +277,7 @@ class DebuggingATestKernel(unittest.TestCase):
                 mock.patch.object(run.subprocess, "run",
                                   return_value=subprocess.CompletedProcess([], 0, "", "")), \
                 mock.patch.object(run, "user_programs", return_value=["/u/hello"]), \
-                mock.patch.object(run, "build_disk", return_value="/u/disk.tar"), \
+                mock.patch.object(run, "build_disk", return_value="/u/disk.img"), \
                 mock.patch.object(run, "run_test", return_value=0) as run_test, \
                 mock.patch.object(run.os, "execvp") as execvp, \
                 mock.patch.object(sys, "argv", ["run.py", str(kernel), *options]), \
@@ -253,7 +306,7 @@ class DebuggingATestKernel(unittest.TestCase):
     def test_the_disk_is_attached(self):
         _, run_test, _ = self.run_main()
         args = run_test.call_args.args[0]
-        self.assertTrue(args[args.index("-drive") + 1].startswith("file=/u/disk.tar,"))
+        self.assertTrue(args[args.index("-drive") + 1].startswith("file=/u/disk.img,"))
         self.assertNotIn("-initrd", args)
 
     def test_no_user_boots_without_a_disk(self):

@@ -7,11 +7,10 @@
 
 use core::fmt;
 
-use crate::ata::DiskError;
 use crate::elf::{self, Image, FIRST_PAGE};
+use crate::ext2::{self, FsError, Inode};
 use crate::frames::{self, FRAME_SIZE};
 use crate::paging;
-use crate::tarfs::{self, File};
 use crate::sync::{without_interrupts, SpinLock};
 use crate::tasks::{self, WaitQueue, MAX_TASKS};
 
@@ -31,8 +30,8 @@ pub enum Open {
     Keyboard,
     /// fd 1 and 2: the screen and COM1.
     Screen,
-    /// A file on the disk (`tarfs`) and how far it has been read.
-    File { file: &'static File, offset: usize },
+    /// A file on the disk (`ext2`, a copy of its inode) and how far it has been read.
+    File { file: Inode, offset: usize },
 }
 
 /// How a process ended.
@@ -58,7 +57,8 @@ struct Process {
     parent: Option<u32>,
     /// Set once it has ended, while its parent may still collect it.
     zombie: Option<Status>,
-    file: &'static File,
+    /// The program's inode (a copy: the disk is read-only).
+    file: Inode,
     fds: [Option<Open>; MAX_FDS],
     /// The child it is blocked in `wait` for: Ctrl+C follows this (step 13e).
     waits_for: Option<u32>,
@@ -89,10 +89,14 @@ fn find(table: &mut [Option<Process>; MAX_TASKS], pid: u32) -> Option<&mut Proce
 pub enum SpawnError {
     /// No such file on the disk.
     NotFound,
+    /// The program's path is over `ext2::PATH_MAX` bytes.
+    NameTooLong,
+    /// A directory, symlink or device, not a regular file.
+    NotAFile,
     /// The file is not a program this kernel can load.
     NotElf(elf::ElfError),
-    /// Reading the file's first page failed.
-    Disk(DiskError),
+    /// Reading the file failed: the disk, or a damaged file system.
+    Fs(FsError),
     /// The command line is longer than [`LINE_MAX`], or empty.
     BadLine,
     /// Every table entry is taken (zombies keep theirs).
@@ -106,8 +110,10 @@ impl fmt::Display for SpawnError {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
             SpawnError::NotFound => f.write_str("no such program (run lists them)"),
+            SpawnError::NameTooLong => write!(f, "path over {} bytes", ext2::PATH_MAX),
+            SpawnError::NotAFile => f.write_str("not a regular file"),
             SpawnError::NotElf(error) => write!(f, "bad ELF: {error}"),
-            SpawnError::Disk(error) => write!(f, "disk error: {error}"),
+            SpawnError::Fs(error) => write!(f, "{error}"),
             SpawnError::BadLine => write!(f, "the command line is empty or over {LINE_MAX} bytes"),
             SpawnError::TableFull => f.write_str("the process table is full"),
             SpawnError::OutOfMemory => f.write_str("out of memory"),
@@ -124,7 +130,7 @@ pub fn program_name(line: &str) -> &str {
 /// Read `file`'s first page (at most [`FIRST_PAGE`] bytes) from the disk into a fresh frame and
 /// check its ELF headers against the file's size. The frame is freed again; the [`Image`] is a
 /// copy. Used by [`spawn`] and by the child when it loads the program.
-pub fn headers(file: &File) -> Result<Image, SpawnError> {
+pub fn headers(file: &Inode) -> Result<Image, SpawnError> {
     const _: () = assert!(FIRST_PAGE <= FRAME_SIZE);
     let frame = frames::alloc().ok_or(SpawnError::OutOfMemory)?;
     // SAFETY: a fresh frame, in the direct map, used by nothing else until it is freed below.
@@ -134,10 +140,34 @@ pub fn headers(file: &File) -> Result<Image, SpawnError> {
     let length = file.size().min(FIRST_PAGE);
     let result = match file.read_at(0, &mut page[..length]) {
         Ok(_) => elf::parse_headers(&page[..length], file.size()).map_err(SpawnError::NotElf),
-        Err(error) => Err(SpawnError::Disk(error)),
+        Err(error) => Err(SpawnError::Fs(error)),
     };
     frames::free(frame);
     result
+}
+
+/// The file a program name names: a path if it holds a `/`, else `/bin/NAME` (as a shell's PATH
+/// with one entry).
+pub fn find_program(name: &str) -> Result<Inode, SpawnError> {
+    const BIN: &str = "/bin/";
+    let mut buffer = [0u8; ext2::PATH_MAX];
+    let path = if name.contains('/') {
+        name
+    } else {
+        if BIN.len() + name.len() > ext2::PATH_MAX {
+            return Err(SpawnError::NameTooLong);
+        }
+        buffer[..BIN.len()].copy_from_slice(BIN.as_bytes());
+        buffer[BIN.len()..BIN.len() + name.len()].copy_from_slice(name.as_bytes());
+        core::str::from_utf8(&buffer[..BIN.len() + name.len()]).unwrap()
+    };
+    match ext2::lookup(path) {
+        Ok(inode) if inode.is_file() => Ok(inode),
+        Ok(_) => Err(SpawnError::NotAFile),
+        Err(FsError::NotFound | FsError::NotADirectory | FsError::NotMounted) => Err(SpawnError::NotFound),
+        Err(FsError::NameTooLong) => Err(SpawnError::NameTooLong),
+        Err(error) => Err(SpawnError::Fs(error)),
+    }
 }
 
 /// Start the program named by the first word of `line` as a new process, child of `parent`
@@ -152,14 +182,16 @@ pub fn spawn(line: &str, parent: Option<u32>, entry: extern "C" fn(usize)) -> Re
     if name.is_empty() {
         return Err(SpawnError::BadLine);
     }
-    let file = tarfs::find(name).ok_or(SpawnError::NotFound)?;
-    headers(file)?;
+    let file = find_program(name)?;
+    headers(&file)?;
+    // The task is named after the last word of the path: `/bin/hello` and `hello` are `hello`.
+    let task_name = name.rsplit('/').next().unwrap_or(name);
     // Interrupts off from here to the entry: the child cannot run before its entry is complete.
     without_interrupts(|| {
         let mut table = TABLE.lock();
         let slot = table.iter().position(Option::is_none).ok_or(SpawnError::TableFull)?;
         let directory = paging::new_directory().ok_or(SpawnError::OutOfMemory)?;
-        let pid = match tasks::spawn_in(file.name(), entry, 0, tasks::FLAGS_IF, directory) {
+        let pid = match tasks::spawn_in(task_name, entry, 0, tasks::FLAGS_IF, directory) {
             Ok(pid) => pid,
             Err(error) => {
                 paging::free_directory(directory);
@@ -180,7 +212,7 @@ pub fn spawn(line: &str, parent: Option<u32>, entry: extern "C" fn(usize)) -> Re
 
 /// The running process's program file and its command line, copied into `line`; `None` if the
 /// running task is not a process.
-pub fn start_info(line: &mut [u8; LINE_MAX]) -> Option<(&'static File, usize)> {
+pub fn start_info(line: &mut [u8; LINE_MAX]) -> Option<(Inode, usize)> {
     let pid = tasks::current_id();
     with(|table| {
         let process = find(table, pid)?;
@@ -357,15 +389,31 @@ pub fn interrupt(pid: u32) -> u32 {
 pub enum FdError {
     /// No such file.
     NotFound,
+    /// The path is over `ext2::PATH_MAX` bytes.
+    NameTooLong,
+    /// A directory (`open` reads files only).
+    IsADirectory,
+    /// A symlink or device: not followed or not supported yet.
+    NotAFile,
+    /// The disk failed or the file system is damaged.
+    Io,
     /// All [`MAX_FDS`] in use.
     TooMany,
     /// Not an open fd (or not one for this).
     BadFd,
 }
 
-/// Open the file `name` on the disk for reading; returns the fd.
-pub fn open(name: &str) -> Result<u32, FdError> {
-    let file = tarfs::find(name).ok_or(FdError::NotFound)?;
+/// Open the file at `path` on the disk for reading (a relative path is taken from `/` for now);
+/// returns the fd.
+pub fn open(path: &str) -> Result<u32, FdError> {
+    let file = match ext2::lookup(path) {
+        Ok(inode) if inode.is_file() => inode,
+        Ok(inode) if inode.is_dir() => return Err(FdError::IsADirectory),
+        Ok(_) => return Err(FdError::NotAFile),
+        Err(FsError::NotFound | FsError::NotADirectory | FsError::NotMounted) => return Err(FdError::NotFound),
+        Err(FsError::NameTooLong) => return Err(FdError::NameTooLong),
+        Err(_) => return Err(FdError::Io),
+    };
     let pid = tasks::current_id();
     with(|table| {
         let process = find(table, pid).ok_or(FdError::BadFd)?;
@@ -424,7 +472,10 @@ mod tests {
         let long = [b'a'; LINE_MAX + 1];
         assert_eq!(spawn(core::str::from_utf8(&long).unwrap(), None, never), Err(SpawnError::BadLine));
         assert_eq!(spawn("nosuch", None, never), Err(SpawnError::NotFound));
-        assert!(matches!(spawn("hello.txt", None, never), Err(SpawnError::NotElf(_))));
+        assert!(matches!(spawn("/hello.txt", None, never), Err(SpawnError::NotElf(_))));
+        assert_eq!(spawn("hello.txt", None, never), Err(SpawnError::NotFound), "a name without / is looked for in /bin");
+        assert_eq!(spawn("/bin", None, never), Err(SpawnError::NotAFile));
+        assert_eq!(find_program("/bin/hello").map(|i| i.number), find_program("hello").map(|i| i.number));
         assert_eq!(count(), 0, "nothing added");
     }
 

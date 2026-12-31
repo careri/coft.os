@@ -27,12 +27,15 @@ pub const INTERRUPT_MODE: u32 = 8;
 pub const ENOENT: i32 = 2;
 pub const EINTR: i32 = 4;
 pub const EIO: i32 = 5;
+pub const ENXIO: i32 = 6;
 pub const ENOEXEC: i32 = 8;
 pub const EBADF: i32 = 9;
 pub const ECHILD: i32 = 10;
 pub const EAGAIN: i32 = 11;
 pub const ENOMEM: i32 = 12;
 pub const EFAULT: i32 = 14;
+pub const ENOTDIR: i32 = 20;
+pub const EISDIR: i32 = 21;
 pub const EINVAL: i32 = 22;
 pub const EMFILE: i32 = 24;
 pub const ENAMETOOLONG: i32 = 36;
@@ -43,6 +46,11 @@ pub const STDIN: u32 = 0;
 pub const STDOUT: u32 = 1;
 pub const STDERR: u32 = 2;
 
+/// The longest path the kernel takes, in bytes.
+pub const PATH_MAX: usize = 255;
+/// The longest name in a directory, in bytes.
+pub const NAME_MAX: usize = 255;
+
 /// A syscall with up to three arguments.
 ///
 /// # Safety
@@ -52,6 +60,21 @@ pub unsafe fn syscall(number: u32, a: u32, b: u32, c: u32) -> i32 {
     let result: i32;
     unsafe {
         asm!("int 0x80", inlateout("eax") number => result, in("ebx") a, in("ecx") b, in("edx") c,
+             options(nostack));
+    }
+    result
+}
+
+/// A syscall with five arguments (EBX, ECX, EDX, ESI, EDI).
+///
+/// # Safety
+/// As [`syscall`].
+pub unsafe fn syscall5(number: u32, a: u32, b: u32, c: u32, d: u32, e: u32) -> i32 {
+    let result: i32;
+    // ESI cannot be named as an operand on x86 in Rust's asm (LLVM may use it), so it is swapped in.
+    unsafe {
+        asm!("xchg esi, {d}", "int 0x80", "xchg esi, {d}", d = inout(reg) d => _,
+             inlateout("eax") number => result, in("ebx") a, in("ecx") b, in("edx") c, in("edi") e,
              options(nostack));
     }
     result
@@ -101,11 +124,15 @@ pub fn close(fd: u32) -> i32 {
     unsafe { syscall(CLOSE, fd, 0, 0) }
 }
 
-/// The name of the disk's file `index`, into `buffer`. Returns its length, 0 past the last file, or
-/// a negative error.
-pub fn listdir(index: u32, buffer: &mut [u8]) -> i32 {
-    // SAFETY: `buffer` is this program's own memory; the kernel writes at most its length.
-    unsafe { syscall(LISTDIR, index, buffer.as_mut_ptr() as u32, buffer.len() as u32) }
+/// The name of entry `index` of the directory `path` (without `.` and `..`), into `buffer`.
+/// Returns its length, 0 past the last entry, or a negative error (`-ENOTDIR`, `-ENOENT`, …).
+pub fn listdir(path: &str, index: u32, buffer: &mut [u8]) -> i32 {
+    // SAFETY: `path` and `buffer` are this program's own memory; the kernel reads the one and
+    // writes at most the length of the other.
+    unsafe {
+        syscall5(LISTDIR, path.as_ptr() as u32, path.len() as u32, index, buffer.as_mut_ptr() as u32,
+                 buffer.len() as u32)
+    }
 }
 
 /// Start `line` (a program name, then its arguments) as a child process. Returns its pid, or a
