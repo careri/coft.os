@@ -26,17 +26,17 @@ pub unsafe fn inb(port: u16) -> u8 {
     value
 }
 
-/// Read `buffer.len() / 2` 16-bit words from an I/O port into `buffer` (`rep insw`), each in
-/// little-endian order: how an ATA sector's 256 words come in (step 13f). Bytes, not `u16`s, so a
+/// Read `buffer.len() / 2` 16-bit values from an I/O port into `buffer` (`rep insw`), each in
+/// little-endian order: how an ATA sector's 256 16-bit values come in (step 13f). Bytes, not `u16`s, so a
 /// sector lands where it is wanted with no copy: in the debug build a copy loop over 512 bytes
 /// cost far more than the reads themselves.
 ///
 /// # Safety
-/// As [`inb`]: each read pops a word from the device.
+/// As [`inb`]: each read pops a 16-bit value from the device.
 pub unsafe fn insw(port: u16, buffer: &mut [u8]) {
     debug_assert!(buffer.len() % 2 == 0, "insw: an odd number of bytes");
     // SAFETY: the caller guarantees the reads are valid for this device; `rep insw` writes `ECX`
-    // words to ES:EDI, inside the buffer (x86 allows unaligned words). DF is clear (the ABI says
+    // 16-bit values to ES:EDI, inside the buffer (x86 allows unaligned ones). DF is clear (the ABI says
     // so at every call).
     unsafe {
         asm!("rep insw", in("dx") port, inout("edi") buffer.as_mut_ptr() => _, inout("ecx") buffer.len() / 2 => _,

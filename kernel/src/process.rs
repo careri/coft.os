@@ -110,7 +110,7 @@ fn find(table: &mut [Option<Process>; MAX_TASKS], pid: u32) -> Option<&mut Proce
 pub enum SpawnError {
     /// No such file on the disk.
     NotFound,
-    /// A word of the program's path before the last is not a directory.
+    /// A component of the program's path before the last is not a directory.
     NotADirectory,
     /// The program's path is over `ext2::PATH_MAX` bytes.
     NameTooLong,
@@ -133,7 +133,7 @@ impl fmt::Display for SpawnError {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
             SpawnError::NotFound => f.write_str("no such program (run lists them)"),
-            SpawnError::NotADirectory => f.write_str("a word of the path is not a directory"),
+            SpawnError::NotADirectory => f.write_str("a component of the path is not a directory"),
             SpawnError::NameTooLong => write!(f, "path over {} bytes", ext2::PATH_MAX),
             SpawnError::NotAFile => f.write_str("not a regular file"),
             SpawnError::NotElf(error) => write!(f, "bad ELF: {error}"),
@@ -209,7 +209,7 @@ pub fn spawn(line: &str, parent: Option<u32>, entry: extern "C" fn(usize)) -> Re
     }
     let file = find_program(name)?;
     headers(&file)?;
-    // The task is named after the last word of the path: `/bin/hello` and `hello` are `hello`.
+    // The task is named after the last component of the path: `/bin/hello` and `hello` are `hello`.
     let task_name = name.rsplit('/').next().unwrap_or(name);
     // Interrupts off from here to the entry: the child cannot run before its entry is complete.
     without_interrupts(|| {
@@ -415,7 +415,7 @@ pub fn interrupt(pid: u32) -> u32 {
 pub enum FdError {
     /// No such file.
     NotFound,
-    /// A word of the path before the last is not a directory, or `O_DIRECTORY` on a file.
+    /// A component of the path before the last is not a directory, or `O_DIRECTORY` on a file.
     NotADirectory,
     /// The path is over `ext2::PATH_MAX` bytes.
     NameTooLong,

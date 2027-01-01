@@ -107,7 +107,7 @@ def user_programs() -> list[str]:
 
 
 def big_file() -> bytes:
-    """test/big.bin: each 4-byte word holds its own offset / 4 (little-endian), so a reader can tell
+    """test/big.bin: each 4-byte value holds its own offset / 4 (little-endian), so a reader can tell
     where any byte came from."""
     return b"".join(index.to_bytes(4, "little") for index in range(BIG_SIZE // 4))
 

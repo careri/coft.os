@@ -109,7 +109,7 @@ The count grows with each step; `cargo test` prints it.
 | `command_line` | The editor (echo, Backspace, Ctrl-C, a full line, ignored keys); splitting name and arguments; the table sorted and found; the answers of `echo`, `time`, `uptime`, `help` (lines counted as written: it no longer fits a 512-byte `Text`), `mem` and an unknown command |
 | `vga` (step 7b) | `clear_text` keeps the status row; the hardware cursor follows `print!` |
 | `multiboot` | A fake MBI: the map walked by `size`, every reserved part found, the `mem_upper` fallback, `Range` arithmetic |
-| `frames` | A fake map: reserved and partial frames kept out, the words used, lowest first, bad frees refused, `fill`; the real allocator never returns a reserved frame |
+| `frames` | A fake map: reserved and partial frames kept out, the 32-bit values used, lowest first, bad frees refused, `fill`; the real allocator never returns a reserved frame |
 | `heap` | The bump allocator; the free list (alignment, reuse, coalescing, splitting, full, a 200-block pattern); `Box`/`Vec`/`String`; growth by pages, also for an alignment above a page; a request over the limit |
 | `sync` | `without_interrupts` restores IF, nested too |
 | `tasks` | The first frame; spawn, run, exit, reap; yielding tasks take turns; a task that never yields is preempted (stack depth printed); the stack comes back; the guard below a stack; at most 64 tasks; `ps`. Test tasks start with IF = 0 and do not print ([tasks.md](tasks.md)) |

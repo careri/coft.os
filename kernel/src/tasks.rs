@@ -12,7 +12,7 @@
 //! its interrupt frame sits further up its stack, and `iret` runs when it is switched back in.
 //!
 //! **A new task** has a stack built by hand to look like that: four registers (EBX = the entry
-//! function), a return address of `task_entry`, then an EFLAGS word. `task_entry` loads EFLAGS
+//! function), a return address of `task_entry`, then an EFLAGS value. `task_entry` loads EFLAGS
 //! (`popfd`: IF = 1 normally), calls the entry function, then [`exit`].
 //!
 //! **The rules.**

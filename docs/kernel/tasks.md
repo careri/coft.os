@@ -4,7 +4,7 @@
 run "at once" on one CPU. Each task has its own stack and saved registers; all share the kernel's
 memory. The timer switches between them, so a busy task cannot stop the rest.
 
-| Word | Meaning |
+| Term | Meaning |
 |------|---------|
 | task | Kernel code with its own stack; task 0 is `kmain` |
 | context switch | Save the running task's registers and stack pointer, load another task's |
@@ -66,7 +66,7 @@ task uses 572 bytes of its 16 KiB stack (test `a_task_that_never_yields_is_preem
 
 ## A new task's first frame
 
-`spawn` writes 6 words at the top of the new stack, so that `switch_stacks` "returns" into
+`spawn` writes six 32-bit values at the top of the new stack, so that `switch_stacks` "returns" into
 `task_entry`:
 
 ```
@@ -181,7 +181,7 @@ sequenceDiagram
 
 | Test | Checks |
 |------|--------|
-| `a_new_stack_frame_starts_in_task_entry` | The 6 words `spawn` writes, ESP = top − 24 |
+| `a_new_stack_frame_starts_in_task_entry` | The six 32-bit values `spawn` writes, ESP = top − 24 |
 | `a_spawned_task_runs_and_exits` | One `yield_now` runs it to its end; the next reaps it |
 | `yielding_tasks_take_turns` | Two tasks append with `yield_now` between: `ababab` |
 | `a_task_that_never_yields_is_preempted` | With `sti`, task 0 waits with `hlt` until a spinning task has counted: only the timer can have switched; it then waits until only task 0 is left. Prints the stack depth |

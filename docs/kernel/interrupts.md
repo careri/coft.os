@@ -102,7 +102,7 @@ frame has the same layout.
 | Detail | Why |
 |--------|-----|
 | The interrupted ESP is `pusha`'s ESP + 20 (ring 0) | `pusha` saves ESP as it was before itself: below it are the vector and error code (8) and EIP, CS, EFLAGS (12). In ring 0 the CPU pushes no SS:ESP. `Frame::esp()` adds the 20 |
-| From ring 3: the user ESP | `Frame::from_user()` is CS & 3 == 3. Then the CPU switched to `esp0` and pushed the user SS:ESP after EFLAGS; `Frame::esp()` reads that word through a pointer (the field does not exist in a ring 0 frame, where nothing may be mapped above) |
+| From ring 3: the user ESP | `Frame::from_user()` is CS & 3 == 3. Then the CPU switched to `esp0` and pushed the user SS:ESP after EFLAGS; `Frame::esp()` reads that 32-bit value through a pointer (the field does not exist in a ring 0 frame, where nothing may be mapped above) |
 | DS, ES, FS, GS are saved and reloaded | From step 12 an interrupt can come from ring 3 with user selectors in all four: the handler gets the kernel's, the program its own again on `iret` |
 | `cld` | Rust code assumes the direction flag is clear; the interrupted code may have set it. `iret` restores the old EFLAGS |
 | The common stub is in AT&T syntax | LLVM's Intel syntax assembles `push ds` as the 16-bit `pushw ds`, which shifts the whole frame by 4 bytes (seen as the vector in EAX). AT&T can say `pushl` |
@@ -173,7 +173,7 @@ panicking.
 
 The messages themselves are tested on a made-up frame: the exception report (name, error code,
 registers), the page-fault report with its address, and the one-line nested report.
-`a_ring_3_frame_has_the_user_esp` puts a frame with CS = 0x1B before two more words and checks
+`a_ring_3_frame_has_the_user_esp` puts a frame with CS = 0x1B before two more 32-bit values and checks
 `from_user` and `esp`. In the
 double-fault test the task also formats its own message, on its own stack, as a panic would. The
 stack is filled with 0xA5 in `tss::init`, and the test checks how much was overwritten: 3544 bytes

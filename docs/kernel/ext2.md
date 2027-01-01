@@ -130,7 +130,7 @@ Nothing reads a whole block onto the stack. Byte *b* of block *n* is in sector *
 | `Fs::entries(dir, visit)` | Each block of the directory, then each dirent |
 | `Fs::entries_from(dir, offset, visit)` | The same from byte `offset`, which must be the start of a record (the block is walked from its start to check it) or the directory's size, else `BadOffset`; `visit` also gets the offset of the next record (`d_off`) |
 | `Fs::dirents_at(dir, offset, room, emit)` | `getdents` records ([syscalls.md](syscalls.md#getdents-records)) from `offset`, built one at a time in a 268-byte stack buffer (`dirent_record`) and given to `emit` while they fit in `room`; the bytes and the offset to go on from. `TooSmall` if not even the first fits |
-| `Fs::lookup(path)`, `Fs::lookup_from(start, path)` | Word by word from inode 2 (an absolute path) or from the directory inode `start` (a relative one: the cwd): the directory's entries, the next inode |
+| `Fs::lookup(path)`, `Fs::lookup_from(start, path)` | Component by component from inode 2 (an absolute path) or from the directory inode `start` (a relative one: the cwd): the directory's entries, the next inode |
 
 The parsing code takes a *read sector* function: the kernel passes `ata::read`, the tests an
 image in memory.
@@ -192,5 +192,5 @@ Symlinks are not followed: `open` gives −ENXIO, `exec` −ENOEXEC, `stat` the 
 | `the_tree_is_on_the_disk` | The real disk: `/bin/hello` is an ELF, `/hello.txt`'s text, the path rules; `/` lists `lost+found`, `bin`, `hello.txt`, `test` |
 | `bin_holds_every_program_and_dot_entries` | `/bin` lists the programs in order; `.` and `..` of `/` are inode 2; `getdents` records of `/bin`: `.` and `..` first, types, growing `d_off` |
 | `stat_of_the_real_disk` | `/hello.txt`: its inode, `S_IFREG`, size, 2 sectors; `/bin`: `S_IFDIR` |
-| `read_at_crosses_every_kind_of_block` | `/test/big.bin` (300 KiB, test image only): words checked in the direct, single- and double-indirect ranges and across their boundaries |
+| `read_at_crosses_every_kind_of_block` | `/test/big.bin` (300 KiB, test image only): 32-bit values checked in the direct, single- and double-indirect ranges and across their boundaries |
 | `the_summary_names_the_disk_and_its_file_system` | The boot line |

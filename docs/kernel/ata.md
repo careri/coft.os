@@ -4,7 +4,7 @@ Step 13f. [`kernel/src/ata.rs`](../../kernel/src/ata.rs) reads sectors from the 
 where QEMU attaches `run.py`'s `disk.img` ([run-py.md](../toolchain/run-py.md#user-programs)). The
 ext2 file system reads its files through it ([ext2.md](ext2.md), step 15; until then a tar archive).
 
-The driver is the simplest one that works: PIO (the CPU moves every word through an I/O port),
+The driver is the simplest one that works: PIO (the CPU moves every 16-bit value through an I/O port),
 polling (it reads the status register until the drive is ready), one sector per command, LBA28
 addressing, read only. No DMA and no IRQ 14.
 
@@ -17,7 +17,7 @@ A sector is the smallest unit a disk reads or writes: 512 bytes, numbered from 0
 | Size | 512 bytes on classic PC disks and on QEMU's IDE disk (newer physical disks use 4096 internally) |
 | Address | Its number from the start of the disk, the LBA (logical block address): sector 0 is bytes 0–511, sector 1 bytes 512–1023, sector *n* bytes 512·*n* to 512·*n* + 511 |
 | Whole sectors only | The drive cannot hand over 10 bytes from the middle. `read` always reads one full sector; `Inode::read_at` copies out the part asked for ([ext2.md](ext2.md#reading)) |
-| One command | READ SECTORS (0x20) with a count of 1: the drive then gives 256 16-bit words (512 bytes) on the data port |
+| One command | READ SECTORS (0x20) with a count of 1: the drive then gives 256 16-bit values (512 bytes) on the data port |
 | LBA28 | The sector number has 28 bits: at most 2^28 sectors, 128 GiB |
 
 An ext2 block is two sectors (1024 bytes), so byte *b* of block *n* is in sector *n* × 2 + *b* / 512
@@ -57,7 +57,7 @@ Once, at boot, from `ext2::init`, with interrupts off:
 | 5 | Status 0: no disk; wait while BSY | |
 | 6 | LBA mid or high not 0: not an ATA disk | ATAPI (a CD-ROM) and SATA drives put a signature there |
 | 7 | Wait for DRQ (ERR: no disk), read the 256 words | |
-| 8 | Words 60–61: the sector count LBA28 reaches | Kept; a read past it is refused |
+| 8 | 16-bit values 60–61 (the ATA spec's "words"): the sector count LBA28 reaches | Kept; a read past it is refused |
 
 The 400 ns wait is four reads of the alternate status: a drive needs that long after a command or
 a drive select before its status means anything.
@@ -72,10 +72,10 @@ a drive select before its status means anything.
 | 2 | Wait while BSY; drive/head: 0xE0 \| LBA bits 24–27; wait 400 ns; wait while BSY. A drive takes registers only when not busy (QEMU never is between commands; a real drive may be) |
 | 3 | Count 1, LBA bits 0–23, then READ SECTORS (0x20); wait 400 ns |
 | 4 | Poll the status, one loop of at most 1,000,000 reads: BSY → again; ERR → `Device`; DRQ → ready |
-| 5 | `rep insw`: 256 words from the data port straight into the buffer |
+| 5 | `rep insw`: 256 16-bit values from the data port straight into the buffer |
 
 `port::insw` takes a byte buffer, so the sector lands where it is wanted with no copy. A first
-version read into `[u16; 256]` and copied the words into bytes in a loop: in the debug build that
+version read into `[u16; 256]` and copied the values into bytes in a loop: in the debug build that
 loop made loading a program take 0.3–0.7 s instead of 0–20 ms.
 
 Interrupts are off for one sector at a time, so a task switch never happens in the middle of a

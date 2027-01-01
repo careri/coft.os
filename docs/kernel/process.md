@@ -4,7 +4,7 @@ Step 13. [`kernel/src/process.rs`](../../kernel/src/process.rs) turns a user pro
 process: a kernel task with its own page directory ([user-mode.md](user-mode.md)), plus open files,
 a current directory (step 16), a parent, and a status that outlives it until the parent collects it.
 
-| Word | Meaning |
+| Term | Meaning |
 |------|---------|
 | process | A running user program: its task, its page directory, its entry in the process table |
 | pid | Process id: the same number as its task id |
@@ -91,8 +91,8 @@ syscall (the caller is the parent):
 
 | Step | Detail |
 |------|--------|
-| Checks | The line is 1–128 bytes; its first word names a regular file on the disk (`find_program`: a path from the caller's cwd if it holds a `/`, else `/bin/NAME`; a directory or symlink is `NotAFile`, −ENOEXEC; a word before the last that is a file is `NotADirectory`, −ENOTDIR); its first page (read into a frame that is freed again, `headers`) holds valid ELF headers (`elf::parse_headers`). A bad file or a disk error fails here, at once, with no task made |
-| With interrupts off | A free table entry (`TableFull` if none), a new page directory, `tasks::spawn_in` (the task is named after the path's last word, `/bin/hello` → `hello`), then the entry filled in. The child cannot run before its entry is complete |
+| Checks | The line is 1–128 bytes; its first word names a regular file on the disk (`find_program`: a path from the caller's cwd if it holds a `/`, else `/bin/NAME`; a directory or symlink is `NotAFile`, −ENOEXEC; a component before the last that is a file is `NotADirectory`, −ENOTDIR); its first page (read into a frame that is freed again, `headers`) holds valid ELF headers (`elf::parse_headers`). A bad file or a disk error fails here, at once, with no task made |
+| With interrupts off | A free table entry (`TableFull` if none), a new page directory, `tasks::spawn_in` (the task is named after the path's last component, `/bin/hello` → `hello`), then the entry filled in. The child cannot run before its entry is complete |
 | fds | 0 Keyboard, 1 and 2 Screen |
 | cwd | The parent's; `/` without a parent |
 | In the child | `user_entry` gets the file and the line from its entry (`start_info`), loads the ELF from the disk (a disk error: exit status −EIO), copies the line to its stack and enters ring 3 ([user-mode.md](user-mode.md)) |

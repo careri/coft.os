@@ -1,6 +1,6 @@
 //! Path text (step 16): the absolute, normalized form of a path taken from a current directory.
 //!
-//! Lexical: `.` and repeated `/` are dropped, `..` removes the last word, `..` at `/` stays `/`.
+//! Lexical: `.` and repeated `/` are dropped, `..` removes the last component, `..` at `/` stays `/`.
 //! With no symlinks (ext2's are not followed) this is the same directory a lookup reaches, so
 //! `chdir` can keep the text `getcwd` returns. See `docs/kernel/path.md`.
 

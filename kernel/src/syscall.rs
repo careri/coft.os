@@ -227,8 +227,8 @@ fn exec(line: u32, length: u32) -> i32 {
     }
 }
 
-/// Wait for child `pid` to end; its status goes to the word at `status`. Returns 0 if it exited
-/// (the word: its code), 1 if it was killed (the word: the exception number, 0 for Ctrl+C).
+/// Wait for child `pid` to end; its status goes to the 32-bit value at `status`. Returns 0 if it
+/// exited (the value: its code), 1 if it was killed (the value: the exception number, 0 for Ctrl+C).
 fn wait(pid: u32, status: u32) -> i32 {
     if !user::check_range(status, 4, true) {
         return -EFAULT;

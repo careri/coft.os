@@ -43,7 +43,7 @@ pub enum FsError {
     NotMounted,
     /// No such name.
     NotFound,
-    /// A word of the path names something that is not a directory.
+    /// A component of the path names something that is not a directory.
     NotADirectory,
     /// A path over [`PATH_MAX`] bytes.
     NameTooLong,
@@ -417,7 +417,7 @@ impl Fs {
     }
 
     /// The inode `path` names: an absolute path from `/`, a relative one from the directory inode
-    /// `start` (the cwd). Repeated `/` count as one; a trailing `/` needs a directory; a word before
+    /// `start` (the cwd). Repeated `/` count as one; a trailing `/` needs a directory; a component before
     /// the last that is not a directory gives `NotADirectory`, a missing one `NotFound`.
     pub fn lookup_from(&self, read: &mut impl ReadSector, start: u32, path: &str) -> Result<Inode, FsError> {
         if path.len() > PATH_MAX {
@@ -524,7 +524,7 @@ pub fn dirent_record(entry: &Entry, next: u32, out: &mut [u8; DIRENT_MAX]) -> us
     length
 }
 
-/// `struct stat` for `inode`: eleven 32-bit words (`st_ino`, `st_mode`, `st_nlink`, `st_uid`,
+/// `struct stat` for `inode`: eleven 32-bit values (`st_ino`, `st_mode`, `st_nlink`, `st_uid`,
 /// `st_gid`, `st_size`, `st_blocks`, `st_blksize`, `st_atime`, `st_mtime`, `st_ctime`).
 pub fn stat_bytes(inode: &Inode) -> [u8; STAT_SIZE] {
     let words = [inode.number, inode.mode as u32, inode.links as u32, inode.uid as u32, inode.gid as u32,
@@ -1103,7 +1103,7 @@ mod tests {
 
     #[test_case]
     fn read_at_crosses_every_kind_of_block() {
-        // test/big.bin (run.py, test mode): each 4-byte word holds its offset / 4.
+        // test/big.bin (run.py, test mode): each 4-byte value holds its offset / 4.
         let big = lookup("/test/big.bin").unwrap();
         assert_eq!(big.size(), 300 * 1024);
         let word = |offset: usize| {
@@ -1111,7 +1111,7 @@ mod tests {
             assert_eq!(big.read_at(offset, &mut bytes), Ok(4));
             u32::from_le_bytes(bytes)
         };
-        // Direct, single indirect (from 12 KiB), double indirect (from 268 KiB), and the last word.
+        // Direct, single indirect (from 12 KiB), double indirect (from 268 KiB), and the last value.
         for offset in [0, 1020, 1024, 11 * 1024 + 512, 12 * 1024, 100 * 1024 + 4, 268 * 1024 - 4, 268 * 1024, 290 * 1024 + 508, 300 * 1024 - 4] {
             assert_eq!(word(offset), (offset / 4) as u32, "offset {offset}");
         }

@@ -5,8 +5,9 @@ path taken from a current directory (cwd). `chdir` keeps it, so `getcwd` can ret
 ([process.md](process.md#current-directory)); ext2 directories do not hold their own names, so the
 text cannot be read back from the disk.
 
-| Word | Meaning |
+| Term | Meaning |
 |------|---------|
+| component | One name of a path, between `/`: `/bin/hello` has the components `bin` and `hello` |
 | cwd | Current working directory: where a relative path starts |
 | lexical | Worked out from the text alone, without reading the disk |
 
@@ -16,12 +17,12 @@ text cannot be read back from the disk.
 |------|---------|
 | An absolute `path` ignores `cwd` | `/a` + `/bin` → `/bin` |
 | `.` and repeated `/` are dropped | `/a` + `./b//c/` → `/a/b/c` |
-| `..` removes the last word | `/a/b` + `../c` → `/a/c` |
+| `..` removes the last component | `/a/b` + `../c` → `/a/c` |
 | `..` at `/` stays `/` | `/` + `../../x` → `/x` |
 | An empty result is `/` | `/bin` + `..` → `/` |
 | Over 255 bytes (`PATH_MAX`) at any point | `TooLong`: `chdir` gives −ENAMETOOLONG and keeps the old cwd |
 
-It is lexical: `..` drops a word of the text instead of following the `..` entry on the disk. The
+It is lexical: `..` drops a component of the text instead of following the `..` entry on the disk. The
 two agree because there are no symlinks (ext2's are not followed). `chdir` looks the path up on the
 disk first, so `chdir("hello.txt/..")` fails with −ENOTDIR even though the text would join to `/`.
 

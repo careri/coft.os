@@ -4,7 +4,7 @@
 `format!` and the rest of Rust's `alloc` crate. Frames ([frames.md](frames.md)) come in 4 KiB
 pieces; the heap cuts pages into pieces of any size.
 
-| Word | Meaning |
+| Term | Meaning |
 |------|---------|
 | `GlobalAlloc` | The trait the `alloc` crate calls for every allocation; one static marked `#[global_allocator]` |
 | `Layout` | Size and alignment of one request |

@@ -175,7 +175,7 @@ pub fn set_esp0(esp0: u32) {
 
 /// The current `esp0` (`user::enter_user` checks it).
 pub fn esp0() -> u32 {
-    // SAFETY: a plain read of a word only `set_esp0` writes, with interrupts off.
+    // SAFETY: a plain read of a 32-bit value only `set_esp0` writes, with interrupts off.
     unsafe { (*MAIN.get()).esp0 }
 }
 

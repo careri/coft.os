@@ -89,7 +89,7 @@ flowchart TD
 
 | Part | How |
 |------|-----|
-| Task | An ordinary kernel task; its name is the last word of the program's path, at most 16 bytes (`ps` shows it) |
+| Task | An ordinary kernel task; its name is the last component of the program's path, at most 16 bytes (`ps` shows it) |
 | Loading | `user_entry` reads the program's first page from the disk and checks its headers again (`process::headers`, [elf.md](elf.md)), maps fresh zeroed frames and reads each segment's bytes from the disk straight into them through the direct map (CR0.WP: the kernel cannot write a read-only page itself; [ext2.md](ext2.md)). A disk error: `run: NAME: disk error: …`, exit status −EIO. Ctrl+C during the load waits until the program is in ring 3 |
 | `enter_user` | Pushes SS, ESP, EFLAGS (0x202), CS, EIP and runs `iret`. The CS it pops has RPL 3, so the CPU drops to ring 3 and also pops SS:ESP. General registers are zeroed first, so no kernel address leaks |
 | Never returns | An interrupt from ring 3 starts at `esp0`, the top of this kernel stack, and overwrites what `user_entry` and `task_entry` left there |
@@ -104,7 +104,7 @@ flowchart TD
 | 1 | The CPU loads SS:ESP from `ss0:esp0` of the TSS: the task's kernel stack top. `tasks::schedule` sets `esp0` before every switch ([tss.md](tss.md), [tasks.md](tasks.md)) |
 | 2 | It pushes the user SS and ESP, then EFLAGS, CS, EIP (and an error code for some exceptions) |
 | 3 | The stub and `interrupt_common` save the registers and DS, ES, FS, GS, and load the kernel's ([interrupts.md](interrupts.md)) |
-| 4 | `Frame::from_user()` (CS & 3 == 3) tells the handler where it came from; `Frame::esp()` reads the user ESP from the word after EFLAGS |
+| 4 | `Frame::from_user()` (CS & 3 == 3) tells the handler where it came from; `Frame::esp()` reads the user ESP from the 32-bit value after EFLAGS |
 
 An interrupt or trap gate clears TF and NT on entry, so a program that sets NT with `popfd` cannot
 turn the kernel's `iret` into a task switch.

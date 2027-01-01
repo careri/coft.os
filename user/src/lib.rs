@@ -222,7 +222,7 @@ impl<'a> Iterator for Dirents<'a> {
     }
 }
 
-/// A file's `struct stat` (the kernel's layout: eleven 32-bit words).
+/// A file's `struct stat` (the kernel's layout: eleven 32-bit values).
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct Stat {

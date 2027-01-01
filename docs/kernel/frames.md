@@ -12,7 +12,7 @@ paging makes scattered frames look contiguous to whoever uses them.
 
 ## Two bitmaps
 
-One bit per frame, 32 frames a word:
+One bit per frame, 32 frames per 32-bit value:
 
 | Bitmap | 1 means | Written |
 |--------|---------|---------|
@@ -22,8 +22,8 @@ One bit per frame, 32 frames a word:
 `free` needs both bits set, so freeing a reserved frame, a frame with no RAM behind it, or a frame
 twice returns `Err` (`NotUsable`, `AlreadyFree`); the global `frames::free` panics on it.
 
-The arrays are static, sized for 4 GiB (32768 words, 128 KiB each, in `.bss`), but `build` uses
-only the words up to the highest available frame below 4 GiB: 256 words for 32 MiB. Frames past them count as
+The arrays are static, sized for 4 GiB (32768 32-bit values, 128 KiB each, in `.bss`), but `build` uses
+only the values up to the highest available frame below 4 GiB: 256 of them for 32 MiB. Frames past them count as
 used. So building stays short (the boot recording barely grows) and needs no memory before there
 is an allocator.
 
@@ -37,7 +37,7 @@ is an allocator.
 | 4 | Each reserved range: every frame it touches set | See below |
 | 5 | `usable` = not `used` | Written once |
 
-Bits are set and cleared a word at a time where possible (`fill`). Entries above 4 GiB are clipped:
+Bits are set and cleared 32 at a time (one 32-bit value) where possible (`fill`). Entries above 4 GiB are clipped:
 a 32-bit kernel without PAE cannot reach them.
 
 | Reserved range | Why |
@@ -51,7 +51,7 @@ Frame 0 is below 1 MiB, so never handed out.
 
 ## Allocating
 
-`alloc()` scans from `next` (no free frame below that word) for a word that is not all ones and
+`alloc()` scans from `next` (no free frame below that value) for a 32-bit value that is not all ones and
 takes its lowest clear bit: lowest address first. `free()` moves `next` back if needed. Frames are
 not zeroed; the caller does that where it matters (page tables).
 
@@ -78,8 +78,8 @@ the lock.
 
 | Test | Checks |
 |------|--------|
-| `the_bitmap_keeps_reserved_frames_and_partial_frames_out` | A fake map of 128 frames: overlap → reserved; a partial frame not free; 3 words used, not 8 |
+| `the_bitmap_keeps_reserved_frames_and_partial_frames_out` | A fake map of 128 frames: overlap → reserved; a partial frame not free; 3 values used, not 8 |
 | `frames_come_lowest_first_until_none_are_left` | Lowest first, then `None`; a freed frame comes back |
-| `a_bad_free_is_refused` | Double free, a frame in a reserved entry, in a reserved range, past the words |
-| `fill_handles_partial_and_whole_words` | Bit ranges across word edges |
+| `a_bad_free_is_refused` | Double free, a frame in a reserved entry, in a reserved range, past the values in use |
+| `fill_handles_partial_and_whole_words` | Bit ranges across the edges of the 32-bit values |
 | `the_real_allocator_never_returns_a_reserved_frame` | The real allocator: every frame taken, each checked against every reserved range and lying inside an available entry; then all given back. The list of taken frames lives in the frames themselves (each holds the previous one's address, written through the direct map), so it needs no memory and proves every frame is writable RAM |

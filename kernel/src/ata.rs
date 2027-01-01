@@ -2,7 +2,7 @@
 //!
 //! QEMU attaches the disk image `run.py` builds (`-drive …,if=ide`) as the primary master. The
 //! driver talks to it through I/O ports: it writes a sector number and a command, waits until the
-//! drive says a sector is ready (DRQ), then reads its 256 words from the data port (`rep insw`).
+//! drive says a sector is ready (DRQ), then reads its 256 16-bit values from the data port (`rep insw`).
 //! Interrupts from the drive are off (nIEN): the driver polls the status register. See
 //! `docs/kernel/ata.md`.
 
@@ -148,7 +148,7 @@ fn identify() -> Option<u32> {
         wait_data().ok()?;
         let mut identity = [0u8; SECTOR_SIZE];
         insw(DATA, &mut identity);
-        // Words 60-61 (bytes 120-123): the number of sectors LBA28 can reach.
+        // 16-bit values 60-61 (the ATA spec's "words", bytes 120-123): the number of sectors LBA28 can reach.
         Some(u32::from_le_bytes([identity[120], identity[121], identity[122], identity[123]]))
     }
 }
@@ -186,7 +186,7 @@ pub fn read(lba: u32, buffer: &mut [u8; SECTOR_SIZE]) -> Result<(), DiskError> {
             settle();
         }
         wait_data()?;
-        // SAFETY: DRQ: the drive has the sector's 256 words ready on the data port.
+        // SAFETY: DRQ: the drive has the sector's 256 16-bit values ready on the data port.
         unsafe { insw(DATA, buffer) };
         Ok(())
     })

@@ -16,7 +16,7 @@ higher.
 
 ## Only the fields whose flag is set
 
-The MBI has no length field. Its first word, `flags`, says which fields exist; only those are read.
+The MBI has no length field. Its first 32-bit value, `flags`, says which fields exist; only those are read.
 
 | Bit | Field | Read | Reserved (never a free frame) |
 |-----|-------|------|-------------------------------|

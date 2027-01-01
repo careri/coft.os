@@ -216,7 +216,7 @@ impl Frame {
 
     /// The interrupted code's ESP. From ring 0 the CPU pushes no SS:ESP: the ESP before the
     /// interrupt is right above the frame. From ring 3 it pushed the user's ESP and SS after
-    /// EFLAGS; those two words exist only then (above a ring 0 frame at a stack top nothing may
+    /// EFLAGS; those two 32-bit values exist only then (above a ring 0 frame at a stack top nothing may
     /// be mapped), so they are read through a pointer.
     pub fn esp(&self) -> u32 {
         if self.from_user() {

@@ -61,14 +61,14 @@ pub enum FreeError {
 pub struct Bitmap<'a> {
     used: &'a mut [u32],
     usable: &'a mut [u32],
-    /// No free frame below word `next`.
+    /// No free frame below the 32-bit value `next`.
     next: usize,
     free: usize,
     total: usize,
 }
 
 impl<'a> Bitmap<'a> {
-    /// Build from the memory map and the reserved ranges. Only the words up to the highest
+    /// Build from the memory map and the reserved ranges. Only the 32-bit values up to the highest
     /// available frame are used; frames past them count as used.
     pub fn build(used: &'a mut [u32], usable: &'a mut [u32], regions: impl Iterator<Item = Region> + Clone,
                  reserved: impl Iterator<Item = Range>) -> Self {
@@ -142,7 +142,7 @@ impl<'a> Bitmap<'a> {
         self.total
     }
 
-    /// Words in use, one per 32 frames.
+    /// 32-bit values in use, one per 32 frames.
     #[cfg(test)]
     pub fn words(&self) -> usize {
         self.used.len()
@@ -165,7 +165,7 @@ fn touching(range: Range) -> (usize, usize) {
     (from.min(to) as usize, to as usize)
 }
 
-/// Set or clear bits `from..to`, whole words at a time where possible; bits past `words` ignored.
+/// Set or clear bits `from..to`, whole 32-bit values at a time where possible; bits past the end of `words` ignored.
 fn fill(words: &mut [u32], from: usize, to: usize, set: bool) {
     let to = to.min(words.len() * 32);
     let mut index = from;
@@ -312,9 +312,9 @@ mod tests {
         Region { range: Range { start, end }, kind }
     }
 
-    /// 128 frames of address space (8 words given, 3 used): two available entries, the second not
+    /// 128 frames of address space (8 values given, 3 used): two available entries, the second not
     /// aligned; a reserved entry over frame 16; a reserved range touching frame 32; an available
-    /// entry above 4 GiB that must not make all words active.
+    /// entry above 4 GiB that must not make all values active.
     fn small<'a>(used: &'a mut [u32; 8], usable: &'a mut [u32; 8]) -> Bitmap<'a> {
         let regions = [
             region(0, 0x4_0000, 1),
@@ -365,7 +365,7 @@ mod tests {
         assert_eq!(bitmap.free_checked(frame), Err(FreeError::AlreadyFree));
         assert_eq!(bitmap.free_checked(Frame::containing(0x1_0800)), Err(FreeError::NotUsable)); // mmap reserved
         assert_eq!(bitmap.free_checked(Frame::containing(0x2_0000)), Err(FreeError::NotUsable)); // reserved range
-        assert_eq!(bitmap.free_checked(Frame::containing(0x10_0000)), Err(FreeError::NotUsable)); // past the words
+        assert_eq!(bitmap.free_checked(Frame::containing(0x10_0000)), Err(FreeError::NotUsable)); // past the values in use
         assert_eq!(bitmap.free_count(), bitmap.total_count());
     }
 

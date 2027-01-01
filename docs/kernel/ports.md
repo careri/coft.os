@@ -20,7 +20,7 @@ range of *ports*, reached only with `in` and `out`. Devices from the original PC
 |----------|-------------|---------|
 | `outb(port, value)` | `out dx, al` | Write one byte to a port |
 | `inb(port) -> u8` | `in al, dx` | Read one byte from a port |
-| `insw(port, &mut [u8])` | `rep insw` | Read `len / 2` 16-bit words from a port into the buffer: an ATA sector |
+| `insw(port, &mut [u8])` | `rep insw` | Read `len / 2` 16-bit values from a port into the buffer: an ATA sector |
 
 All are `unsafe`: what a port does depends on the device. A write can reprogram hardware, and even
 a read can have side effects (reading a UART's data port removes the byte from its buffer).
