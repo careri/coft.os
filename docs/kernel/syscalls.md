@@ -5,10 +5,11 @@ Steps 12, 13 and 16. A user program asks the kernel for something with `int 0x80
 3 may use it, and interrupts stay on, so a syscall runs as kernel code of the calling task and can
 be preempted or block ([user-mode.md](user-mode.md#entering-the-kernel-from-ring-3)).
 
-| Word | Meaning |
+| Term | Meaning |
 |------|---------|
 | errno | An error number, returned negated in EAX (as Linux): −2 is `ENOENT` |
 | fd | File descriptor: the small number a process names an open file or the screen with ([process.md](process.md#file-descriptors)) |
+| component | One name of a path, between `/`: `/bin/hello` has the components `bin` and `hello` |
 | cwd | Current working directory: where a relative path starts ([process.md](process.md#current-directory)) |
 
 ## The ABI
@@ -32,8 +33,8 @@ the usual ones.
 | 3 | `open` | path, length, flags | fd ≥ 3 for the file or directory at the path (from the cwd if relative; [ext2.md](ext2.md#paths)). The flags are checked first: −EROFS (a write flag), −EINVAL (an unknown flag). Then the [path errors](#path-errors), −ENXIO (a symlink or device), −ENOTDIR (`O_DIRECTORY` on a file), −EMFILE (8 fds in use), −EIO, −EFAULT, −EINVAL (not UTF-8) |
 | 4 | `close` | fd | 0. −EBADF |
 | 5 | — | | −ENOSYS. Was `listdir` (step 15), replaced by `getdents` |
-| 6 | `exec` | command line, length | The pid of a new child running the line's program, with the rest as its arguments ([process.md](process.md#start-spawn)). The child gets the caller's cwd. The program is a path from the cwd if it holds a `/` (`./hello`), else `/bin/NAME`. −ENOENT, −ENOTDIR (a word of the path is a file), −ENOEXEC (not a valid ELF, or not a regular file), −ENAMETOOLONG, −EIO (reading its first page failed), −EAGAIN (no task slot, or the process table full), −ENOMEM, −EINVAL (empty, over 128 bytes, or not UTF-8), −EFAULT |
-| 7 | `wait` | pid, pointer to a status word | Blocks until child `pid` ends: 0 if it exited (the word: its code), 1 if it was killed (the word: the exception number, 0 for Ctrl+C). −ECHILD (not its child, or already collected), −EFAULT, −EINTR (Ctrl+C asked for the caller's own end) |
+| 6 | `exec` | command line, length | The pid of a new child running the line's program, with the rest as its arguments ([process.md](process.md#start-spawn)). The child gets the caller's cwd. The program is a path from the cwd if it holds a `/` (`./hello`), else `/bin/NAME`. −ENOENT, −ENOTDIR (a component of the path is a file), −ENOEXEC (not a valid ELF, or not a regular file), −ENAMETOOLONG, −EIO (reading its first page failed), −EAGAIN (no task slot, or the process table full), −ENOMEM, −EINVAL (empty, over 128 bytes, or not UTF-8), −EFAULT |
+| 7 | `wait` | pid, pointer to a 32-bit status value | Blocks until child `pid` ends: 0 if it exited (the value: its code), 1 if it was killed (the value: the exception number, 0 for Ctrl+C). −ECHILD (not its child, or already collected), −EFAULT, −EINTR (Ctrl+C asked for the caller's own end) |
 | 8 | `interrupt_mode` | mode | 0. What Ctrl+C does to the caller: 0 ends it (the default), 1 gives it the byte 0x03 on fd 0 instead (step 14, the shell; [user-mode.md](user-mode.md#ctrlc)). −EINVAL (another value). Ignored for a task that is not a process |
 | 9 | `chdir` | path, length | 0: the directory at the path becomes the caller's cwd. The [path errors](#path-errors), −ENOTDIR (not a directory), −EIO, −EFAULT. The cwd is unchanged on an error |
 | 10 | `getcwd` | buffer, size | The cwd's absolute path copied to the buffer (no NUL), its length returned. −ERANGE (does not fit; nothing written), −EFAULT |
@@ -87,15 +88,15 @@ The same for every call that takes a path (`open`, `chdir`, `stat`, `exec`), as 
 
 | Case | errno |
 |------|-------|
-| A word of the path is missing | −ENOENT |
-| A word before the last is a file (`/hello.txt/x`) or a symlink (not followed) | −ENOTDIR |
+| A component of the path is missing | −ENOENT |
+| A component before the last is a file (`/hello.txt/x`) or a symlink (not followed) | −ENOTDIR |
 | A trailing `/` on a file (`/hello.txt/`) | −ENOTDIR |
 | An empty path | −ENOENT |
 | Over 255 bytes | −ENAMETOOLONG |
 
 ## `struct stat`
 
-Eleven 32-bit words, 44 bytes, from the inode (`ext2::stat_bytes`):
+Eleven 32-bit values, 44 bytes, from the inode (`ext2::stat_bytes`):
 
 | Offset | Field | From the inode |
 |--------|-------|----------------|
