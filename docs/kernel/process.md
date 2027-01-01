@@ -2,7 +2,7 @@
 
 Step 13. [`kernel/src/process.rs`](../../kernel/src/process.rs) turns a user program into a
 process: a kernel task with its own page directory ([user-mode.md](user-mode.md)), plus open files,
-a parent, and a status that outlives it until the parent collects it.
+a current directory (step 16), a parent, and a status that outlives it until the parent collects it.
 
 | Word | Meaning |
 |------|---------|
@@ -13,6 +13,7 @@ a parent, and a status that outlives it until the parent collects it.
 | zombie | A process that has ended but whose parent has not collected its status with `wait` yet: only its table entry is left |
 | orphan | A running process whose parent has ended: it has no parent any more |
 | command line | The program name and its arguments, as one text: `cat hello.txt` |
+| cwd | Current working directory: where a relative path starts |
 
 ## The table
 
@@ -29,6 +30,7 @@ One entry per process, at most 64 (`MAX_TASKS`), in a spin lock taken with inter
 | `line` | The command line, up to 128 bytes, kept until the child has copied it to its stack |
 | `in_user` | Set by `loaded` right before the program enters ring 3 |
 | `on_interrupt` | `Mode::Kill` (the default) or `Mode::Byte`: what Ctrl+C does when this process is the target. Set by syscall 8 through `set_mode` (step 14) |
+| `cwd` | The current directory: its inode number and its absolute path text (below, step 16) |
 
 ## File descriptors
 
@@ -39,7 +41,7 @@ small number that indexes its own fd table. Each entry is an `Open`:
 |--------|------|----|
 | `Keyboard` | The keys ([terminal.md](terminal.md)): `read` blocks until one comes | 0 (standard input) |
 | `Screen` | The screen and COM1: `write` prints there | 1 (standard output), 2 (standard error) |
-| `File { file, offset }` | A file on the disk (its inode, [ext2.md](ext2.md)) and how far it has been read; read-only | 3–7, from `open` |
+| `File { file, offset }` | A file or directory on the disk (its inode, [ext2.md](ext2.md)) and how far it has been read: a byte offset, for a directory the offset of the next record `getdents` gives; read-only | 3–7, from `open` |
 
 ```mermaid
 flowchart LR
@@ -56,9 +58,31 @@ flowchart LR
 | Every process starts with 0, 1 and 2; nothing else is inherited | The same start for all; no file is shared between processes |
 | `open` gives the lowest free fd; 8 in use: `-EMFILE` | As Unix |
 | `read` on a file copies from its offset and moves it on; 0 at the end | Reads go through the file in order |
+| `lseek` sets the offset (`seek`: `SEEK_SET`, `SEEK_CUR`, `SEEK_END`; below 0 is `Invalid`, over 2 GiB − 1 `Overflow`); `set_offset` stores it | A file can be read anywhere; a directory from a `d_off` |
 | Two `open`s of one file: two fds, two offsets | Each has its own place in the file |
 | The numbers are per process | fd 3 in one process and fd 3 in another are unrelated |
 | `close` frees the fd; the end of the process frees all | Nothing to leak |
+
+`open(path, flags)` checks the flags before it looks the path up: a write flag is `ReadOnly`
+(−EROFS), an unknown one `BadFlags` (−EINVAL) ([syscalls.md](syscalls.md#open-flags)). A directory opens
+read-only, for `getdents`. An fd keeps a copy of the inode: it goes stale once step 17 writes the
+disk, so step 17 must read it again or share it.
+
+## Current directory
+
+Step 16. Each process has a cwd: where a relative path starts.
+
+| Part | What |
+|------|------|
+| `Cwd { inode, path, length }` | The inode number (read again at each use, not a copy, because step 17 changes directories) and the absolute, normalized text (`getcwd` returns it; ext2 directories do not hold their own names) |
+| Start | A child gets its parent's cwd in `spawn`; a program `run` starts (no parent) starts in `/` |
+| `resolve(path)` | An absolute path: `ext2::lookup`. A relative one: the cwd's inode number is copied out of the table, the lock is released, then `ext2::lookup_from(cwd, path)`. No disk access under the table lock. Used by `open`, the `stat` syscall, `chdir` and `find_program` |
+| `chdir(path)` | `resolve`, which must give a directory (else `NotADirectory`). Then, under the table lock and with no disk access, `path::join` ([path.md](path.md)) of the old text and `path` into a stack buffer, and inode and text set together. The real lookup comes first, so `file/..` fails as POSIX says though the text would join. Over 255 bytes: `NameTooLong`, the cwd unchanged |
+| `cwd(text)` | Copies the text out, for `getcwd` |
+| Task 0 | Not a process (the kernel tests, the command line): its cwd is always `/`; `chdir` succeeds but keeps nothing |
+
+A process has one thread, so no other `chdir` of the same process runs between the lookup and the
+locked step.
 
 ## Start: `spawn`
 
@@ -67,9 +91,10 @@ syscall (the caller is the parent):
 
 | Step | Detail |
 |------|--------|
-| Checks | The line is 1–128 bytes; its first word names a regular file on the disk (`find_program`: a path if it holds a `/`, else `/bin/NAME`; a directory or symlink is `NotAFile`, −ENOEXEC); its first page (read into a frame that is freed again, `headers`) holds valid ELF headers (`elf::parse_headers`). A bad file or a disk error fails here, at once, with no task made |
+| Checks | The line is 1–128 bytes; its first word names a regular file on the disk (`find_program`: a path from the caller's cwd if it holds a `/`, else `/bin/NAME`; a directory or symlink is `NotAFile`, −ENOEXEC; a word before the last that is a file is `NotADirectory`, −ENOTDIR); its first page (read into a frame that is freed again, `headers`) holds valid ELF headers (`elf::parse_headers`). A bad file or a disk error fails here, at once, with no task made |
 | With interrupts off | A free table entry (`TableFull` if none), a new page directory, `tasks::spawn_in` (the task is named after the path's last word, `/bin/hello` → `hello`), then the entry filled in. The child cannot run before its entry is complete |
 | fds | 0 Keyboard, 1 and 2 Screen |
+| cwd | The parent's; `/` without a parent |
 | In the child | `user_entry` gets the file and the line from its entry (`start_info`), loads the ELF from the disk (a disk error: exit status −EIO), copies the line to its stack and enters ring 3 ([user-mode.md](user-mode.md)) |
 
 ## End: `exited`
@@ -124,10 +149,14 @@ sequenceDiagram
 | Test | Checks |
 |------|--------|
 | `the_program_name_is_the_first_word` | `cat hello.txt` → `cat`; spaces around it |
-| `spawn_refuses_bad_lines_and_files` | Empty, over 128 bytes, no such file, not an ELF (`/hello.txt`), `hello.txt` (not in `/bin`: not found), `/bin` (not a file): each its error, nothing added; `hello` and `/bin/hello` are one file |
-| `task_0_is_not_a_process` | No fds, `open`, `close`, `wait` refused for task 0 |
+| `spawn_refuses_bad_lines_and_files` | Empty, over 128 bytes, no such file, not an ELF (`/hello.txt`), `hello.txt` (not in `/bin`: not found), `/bin` (not a file), `/hello.txt/x` (NotADirectory), `bin/nosuch` (relative: not found): each its error, nothing added; `hello`, `/bin/hello` and `bin/hello` are one file |
+| `open_checks_flags_before_the_path` | Each write flag → `ReadOnly` for a missing file; access mode 3 and an unknown bit → `BadFlags`; the three ignored flags; `O_DIRECTORY` on a file and a path through a file → `NotADirectory` |
+| `seek_moves_within_the_rules` | `SEEK_SET`, `SEEK_CUR`, `SEEK_END`, past the end, below 0, a bad whence, over `i32::MAX` |
+| `resolve_takes_task_0_from_root` | Relative paths from `/` for task 0; `ext2::lookup_from` the `/bin` inode (a cwd of `/bin`); a path through a file |
+| `task_0_is_not_a_process` | No fds, `open`, `close`, `wait` refused for task 0; its cwd is `/` and stays `/` after `chdir` |
 | `files_open_read_close` (`user.rs`) | `cat hello.txt` exits 0 (the argument reaches `main`); `cat nosuch` exits 1 |
-| `listdir_lists_the_disk` (`user.rs`) | `ls` exits with the entry count of `/`, `ls /bin` with the program count, `ls /hello.txt` with −ENOTDIR |
+| `ls_lists_the_disk_with_getdents` (`user.rs`) | `ls` exits with the entry count of `/` (the cwd of a program `run` starts), `ls /bin` and `ls bin` with the program count, `ls /hello.txt` with −ENOTDIR, `ls /nosuch` with −ENOENT |
+| `stat_and_fstest_check_the_step_16_syscalls` (`user.rs`) | `fstest` exits 0; `stat /hello.txt /bin` 0; `stat /nosuch` −ENOENT; `stat /hello.txt/x` −ENOTDIR |
 | `exec_and_wait` (`user.rs`) | `parent` exits 118, `parent kmem` 214 (killed by #PF), `parent nosuch` −2; the table is empty after and every frame is back |
 | `ctrl_c_kills_a_spinning_or_blocked_program` (`user.rs`) | Once `spin` is in ring 3 (`in_user`, set by `loaded` before `enter_user`), it ends within a few ticks of `interrupt`, status killed 0; a blocked `readkey` too |
 | `ctrl_c_follows_wait` (`user.rs`) | `parent spin`: `interrupt(parent)` asks spin; parent exits 200 |

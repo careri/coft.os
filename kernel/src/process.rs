@@ -11,6 +11,7 @@ use crate::elf::{self, Image, FIRST_PAGE};
 use crate::ext2::{self, FsError, Inode};
 use crate::frames::{self, FRAME_SIZE};
 use crate::paging;
+use crate::path;
 use crate::sync::{without_interrupts, SpinLock};
 use crate::tasks::{self, WaitQueue, MAX_TASKS};
 
@@ -30,8 +31,26 @@ pub enum Open {
     Keyboard,
     /// fd 1 and 2: the screen and COM1.
     Screen,
-    /// A file on the disk (`ext2`, a copy of its inode) and how far it has been read.
+    /// A file or directory on the disk (`ext2`, a copy of its inode) and how far it has been read:
+    /// a byte offset, for a directory the offset of the next record `getdents` gives.
     File { file: Inode, offset: usize },
+}
+
+/// A process's current directory (step 16): the inode number, read again at each use, and the
+/// absolute, normalized text `getcwd` returns.
+#[derive(Clone, Copy)]
+struct Cwd {
+    inode: u32,
+    path: [u8; ext2::PATH_MAX],
+    length: usize,
+}
+
+impl Cwd {
+    const ROOT: Cwd = {
+        let mut path = [0u8; ext2::PATH_MAX];
+        path[0] = b'/';
+        Cwd { inode: ext2::ROOT, path, length: 1 }
+    };
 }
 
 /// How a process ended.
@@ -70,6 +89,8 @@ struct Process {
     in_user: bool,
     /// What Ctrl+C does when this process is the target ([`interrupt`]).
     on_interrupt: Mode,
+    /// Where a relative path starts: the parent's at `spawn`, `/` for a program `run` starts.
+    cwd: Cwd,
 }
 
 static TABLE: SpinLock<[Option<Process>; MAX_TASKS]> = SpinLock::new([const { None }; MAX_TASKS]);
@@ -89,6 +110,8 @@ fn find(table: &mut [Option<Process>; MAX_TASKS], pid: u32) -> Option<&mut Proce
 pub enum SpawnError {
     /// No such file on the disk.
     NotFound,
+    /// A word of the program's path before the last is not a directory.
+    NotADirectory,
     /// The program's path is over `ext2::PATH_MAX` bytes.
     NameTooLong,
     /// A directory, symlink or device, not a regular file.
@@ -110,6 +133,7 @@ impl fmt::Display for SpawnError {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
             SpawnError::NotFound => f.write_str("no such program (run lists them)"),
+            SpawnError::NotADirectory => f.write_str("a word of the path is not a directory"),
             SpawnError::NameTooLong => write!(f, "path over {} bytes", ext2::PATH_MAX),
             SpawnError::NotAFile => f.write_str("not a regular file"),
             SpawnError::NotElf(error) => write!(f, "bad ELF: {error}"),
@@ -146,25 +170,26 @@ pub fn headers(file: &Inode) -> Result<Image, SpawnError> {
     result
 }
 
-/// The file a program name names: a path if it holds a `/`, else `/bin/NAME` (as a shell's PATH
-/// with one entry).
+/// The file a program name names: a path from the cwd if it holds a `/` (`./hello`, `/bin/hello`),
+/// else `/bin/NAME` (as a shell's PATH with one entry).
 pub fn find_program(name: &str) -> Result<Inode, SpawnError> {
     const BIN: &str = "/bin/";
-    let mut buffer = [0u8; ext2::PATH_MAX];
-    let path = if name.contains('/') {
-        name
+    let found = if name.contains('/') {
+        resolve(name)
     } else {
         if BIN.len() + name.len() > ext2::PATH_MAX {
             return Err(SpawnError::NameTooLong);
         }
+        let mut buffer = [0u8; ext2::PATH_MAX];
         buffer[..BIN.len()].copy_from_slice(BIN.as_bytes());
         buffer[BIN.len()..BIN.len() + name.len()].copy_from_slice(name.as_bytes());
-        core::str::from_utf8(&buffer[..BIN.len() + name.len()]).unwrap()
+        ext2::lookup(core::str::from_utf8(&buffer[..BIN.len() + name.len()]).unwrap())
     };
-    match ext2::lookup(path) {
+    match found {
         Ok(inode) if inode.is_file() => Ok(inode),
         Ok(_) => Err(SpawnError::NotAFile),
-        Err(FsError::NotFound | FsError::NotADirectory | FsError::NotMounted) => Err(SpawnError::NotFound),
+        Err(FsError::NotFound | FsError::NotMounted) => Err(SpawnError::NotFound),
+        Err(FsError::NotADirectory) => Err(SpawnError::NotADirectory),
         Err(FsError::NameTooLong) => Err(SpawnError::NameTooLong),
         Err(error) => Err(SpawnError::Fs(error)),
     }
@@ -204,8 +229,9 @@ pub fn spawn(line: &str, parent: Option<u32>, entry: extern "C" fn(usize)) -> Re
         fds[2] = Some(Open::Screen);
         let mut saved = [0u8; LINE_MAX];
         saved[..line.len()].copy_from_slice(line.as_bytes());
+        let cwd = parent.and_then(|parent| find(&mut *table, parent)).map_or(Cwd::ROOT, |parent| parent.cwd);
         table[slot] = Some(Process { pid, parent, zombie: None, file, fds, waits_for: None, line: saved,
-                                     line_length: line.len(), in_user: false, on_interrupt: Mode::Kill });
+                                     line_length: line.len(), in_user: false, on_interrupt: Mode::Kill, cwd });
         Ok(pid)
     })
 }
@@ -389,12 +415,16 @@ pub fn interrupt(pid: u32) -> u32 {
 pub enum FdError {
     /// No such file.
     NotFound,
+    /// A word of the path before the last is not a directory, or `O_DIRECTORY` on a file.
+    NotADirectory,
     /// The path is over `ext2::PATH_MAX` bytes.
     NameTooLong,
-    /// A directory (`open` reads files only).
-    IsADirectory,
     /// A symlink or device: not followed or not supported yet.
     NotAFile,
+    /// A flag asks for writing: the disk is read-only (until step 17).
+    ReadOnly,
+    /// An unknown flag, or access mode 3.
+    BadFlags,
     /// The disk failed or the file system is damaged.
     Io,
     /// All [`MAX_FDS`] in use.
@@ -403,14 +433,34 @@ pub enum FdError {
     BadFd,
 }
 
-/// Open the file at `path` on the disk for reading (a relative path is taken from `/` for now);
-/// returns the fd.
-pub fn open(path: &str) -> Result<u32, FdError> {
-    let file = match ext2::lookup(path) {
-        Ok(inode) if inode.is_file() => inode,
-        Ok(inode) if inode.is_dir() => return Err(FdError::IsADirectory),
+/// `open` flags: Linux's (i386) values.
+pub const O_ACCMODE: u32 = 0x3;
+pub const O_WRONLY: u32 = 0x1;
+pub const O_RDWR: u32 = 0x2;
+pub const O_CREAT: u32 = 0x40;
+pub const O_TRUNC: u32 = 0x200;
+pub const O_APPEND: u32 = 0x400;
+pub const O_DIRECTORY: u32 = 0x1_0000;
+/// `O_NOCTTY`, `O_LARGEFILE`, `O_CLOEXEC`: accepted and ignored (a libc passes them).
+const O_IGNORED: u32 = 0x100 | 0x8000 | 0x8_0000;
+/// The flags that ask for writing.
+const O_WRITING: u32 = O_WRONLY | O_RDWR | O_CREAT | O_TRUNC | O_APPEND;
+
+/// Open the file or directory at `path` (from the cwd if relative) for reading; returns the fd.
+/// The flags are checked before the path is looked up.
+pub fn open(path: &str, flags: u32) -> Result<u32, FdError> {
+    if flags & !(O_ACCMODE | O_WRITING | O_DIRECTORY | O_IGNORED) != 0 || flags & O_ACCMODE == O_ACCMODE {
+        return Err(FdError::BadFlags);
+    }
+    if flags & O_WRITING != 0 {
+        return Err(FdError::ReadOnly);
+    }
+    let file = match resolve(path) {
+        Ok(inode) if flags & O_DIRECTORY != 0 && !inode.is_dir() => return Err(FdError::NotADirectory),
+        Ok(inode) if inode.is_file() || inode.is_dir() => inode,
         Ok(_) => return Err(FdError::NotAFile),
-        Err(FsError::NotFound | FsError::NotADirectory | FsError::NotMounted) => return Err(FdError::NotFound),
+        Err(FsError::NotFound | FsError::NotMounted) => return Err(FdError::NotFound),
+        Err(FsError::NotADirectory) => return Err(FdError::NotADirectory),
         Err(FsError::NameTooLong) => return Err(FdError::NameTooLong),
         Err(_) => return Err(FdError::Io),
     };
@@ -448,6 +498,88 @@ pub fn advance(fd: u32, count: usize) {
     })
 }
 
+/// Set a file fd's offset (`lseek`, `getdents`).
+pub fn set_offset(fd: u32, to: usize) {
+    let pid = tasks::current_id();
+    with(|table| {
+        if let Some(Some(Open::File { offset, .. })) = find(table, pid).and_then(|process| process.fds.get_mut(fd as usize)) {
+            *offset = to;
+        }
+    })
+}
+
+/// `lseek`'s whence.
+pub const SEEK_SET: u32 = 0;
+pub const SEEK_CUR: u32 = 1;
+pub const SEEK_END: u32 = 2;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SeekError {
+    /// An unknown whence, or a result below 0.
+    Invalid,
+    /// A result over `i32::MAX`: it must fit EAX as a count.
+    Overflow,
+}
+
+/// The offset `lseek(fd, delta, whence)` moves to from `offset`, in a file of `size` bytes. Past the
+/// end is allowed (a read there gives 0).
+pub fn seek(offset: usize, size: usize, whence: u32, delta: i32) -> Result<usize, SeekError> {
+    let base = match whence {
+        SEEK_SET => 0,
+        SEEK_CUR => offset as i64,
+        SEEK_END => size as i64,
+        _ => return Err(SeekError::Invalid),
+    };
+    match base + delta as i64 {
+        new if new < 0 => Err(SeekError::Invalid),
+        new if new > i32::MAX as i64 => Err(SeekError::Overflow),
+        new => Ok(new as usize),
+    }
+}
+
+/// The inode `path` names: an absolute path from `/`, a relative one from the running process's
+/// cwd (`/` for a task that is not a process). The cwd's inode number is copied out of the table
+/// first: no disk access under its lock.
+pub fn resolve(path: &str) -> Result<Inode, FsError> {
+    if path.starts_with('/') {
+        return ext2::lookup(path);
+    }
+    let pid = tasks::current_id();
+    let start = with(|table| find(table, pid).map_or(ext2::ROOT, |process| process.cwd.inode));
+    ext2::lookup_from(start, path)
+}
+
+/// Make `path` the running process's cwd: it must name a directory. The lookup comes first (so
+/// `file/..` is `NotADirectory`, as POSIX says), then the new text is joined from the old one under
+/// the table lock, with no disk access, and inode and text are set together. A task that is not a
+/// process keeps `/`.
+pub fn chdir(path: &str) -> Result<(), FsError> {
+    let dir = resolve(path)?;
+    if !dir.is_dir() {
+        return Err(FsError::NotADirectory);
+    }
+    let pid = tasks::current_id();
+    with(|table| {
+        let Some(process) = find(table, pid) else { return Ok(()) };
+        let mut joined = [0u8; ext2::PATH_MAX];
+        let cwd = core::str::from_utf8(&process.cwd.path[..process.cwd.length]).unwrap_or("/");
+        let length = path::join(cwd, path, &mut joined).map_err(|_| FsError::NameTooLong)?;
+        process.cwd = Cwd { inode: dir.number, path: joined, length };
+        Ok(())
+    })
+}
+
+/// The running process's cwd text, copied into `text`; returns its length. `/` for a task that is
+/// not a process.
+pub fn cwd(text: &mut [u8; ext2::PATH_MAX]) -> usize {
+    let pid = tasks::current_id();
+    with(|table| {
+        let cwd = find(table, pid).map_or(Cwd::ROOT, |process| process.cwd);
+        text.copy_from_slice(&cwd.path);
+        cwd.length
+    })
+}
+
 /// How many entries are in use (running processes and zombies), for the tests.
 #[cfg_attr(not(test), allow(dead_code))]
 pub fn count() -> usize {
@@ -475,14 +607,60 @@ mod tests {
         assert!(matches!(spawn("/hello.txt", None, never), Err(SpawnError::NotElf(_))));
         assert_eq!(spawn("hello.txt", None, never), Err(SpawnError::NotFound), "a name without / is looked for in /bin");
         assert_eq!(spawn("/bin", None, never), Err(SpawnError::NotAFile));
+        assert_eq!(spawn("/hello.txt/x", None, never), Err(SpawnError::NotADirectory));
+        assert_eq!(spawn("bin/nosuch", None, never), Err(SpawnError::NotFound), "a relative path: from the cwd");
+        assert_eq!(find_program("bin/hello").map(|i| i.number), find_program("hello").map(|i| i.number), "task 0's cwd is /");
         assert_eq!(find_program("/bin/hello").map(|i| i.number), find_program("hello").map(|i| i.number));
         assert_eq!(count(), 0, "nothing added");
     }
 
     #[test_case]
+    fn open_checks_flags_before_the_path() {
+        for flags in [O_WRONLY, O_RDWR, O_CREAT, O_TRUNC, O_APPEND] {
+            assert_eq!(open("/nosuch", flags), Err(FdError::ReadOnly), "flags {flags:#x}");
+        }
+        assert_eq!(open("/nosuch", 3), Err(FdError::BadFlags), "access mode 3");
+        assert_eq!(open("/nosuch", 0x4), Err(FdError::BadFlags), "an unknown bit");
+        assert_eq!(open("/nosuch", 0x100 | 0x8000 | 0x8_0000), Err(FdError::NotFound), "ignored flags");
+        assert_eq!(open("/hello.txt", O_DIRECTORY), Err(FdError::NotADirectory));
+        assert_eq!(open("/hello.txt/x", 0), Err(FdError::NotADirectory));
+        assert_eq!(open("/bin", O_DIRECTORY), Err(FdError::BadFd), "found: task 0 has no fd table");
+    }
+
+    #[test_case]
+    fn seek_moves_within_the_rules() {
+        assert_eq!(seek(10, 100, SEEK_SET, 5), Ok(5));
+        assert_eq!(seek(10, 100, SEEK_CUR, 5), Ok(15));
+        assert_eq!(seek(10, 100, SEEK_CUR, -10), Ok(0));
+        assert_eq!(seek(10, 100, SEEK_END, -1), Ok(99));
+        assert_eq!(seek(10, 100, SEEK_END, 50), Ok(150), "past the end");
+        assert_eq!(seek(10, 100, SEEK_CUR, -11), Err(SeekError::Invalid));
+        assert_eq!(seek(10, 100, 3, 0), Err(SeekError::Invalid), "whence");
+        assert_eq!(seek(i32::MAX as usize, 0, SEEK_CUR, 1), Err(SeekError::Overflow));
+        assert_eq!(seek(0, 0, SEEK_SET, i32::MAX), Ok(i32::MAX as usize));
+    }
+
+    #[test_case]
+    fn resolve_takes_task_0_from_root() {
+        let bin = resolve("/bin").unwrap();
+        assert_eq!(resolve("bin").map(|i| i.number), Ok(bin.number));
+        assert_eq!(resolve("./bin/../bin/hello").map(|i| i.number), resolve("/bin/hello").map(|i| i.number));
+        assert_eq!(ext2::lookup_from(bin.number, "hello").map(|i| i.number), resolve("/bin/hello").map(|i| i.number),
+                   "from a cwd of /bin");
+        assert_eq!(ext2::lookup_from(bin.number, "../hello.txt").map(|i| i.number), resolve("hello.txt").map(|i| i.number));
+        assert_eq!(resolve("hello.txt/x").err(), Some(FsError::NotADirectory));
+    }
+
+    #[test_case]
     fn task_0_is_not_a_process() {
         assert_eq!(fd(1).map(|_| ()), None);
-        assert_eq!(open("hello.txt"), Err(FdError::BadFd));
+        assert_eq!(open("hello.txt", 0), Err(FdError::BadFd));
+        let mut text = [0u8; ext2::PATH_MAX];
+        let length = cwd(&mut text);
+        assert_eq!(&text[..length], b"/");
+        assert_eq!(chdir("/bin"), Ok(()), "accepted, but nothing to keep it in");
+        let length = cwd(&mut text);
+        assert_eq!(&text[..length], b"/");
         assert_eq!(close(0), Err(FdError::BadFd));
         assert_eq!(wait(1), Err(WaitError::NotAChild));
     }

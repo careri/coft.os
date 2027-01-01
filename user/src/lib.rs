@@ -1,4 +1,4 @@
-//! The user-program library (steps 12, 13): syscalls and the program entry.
+//! The user-program library (steps 12, 13, 16): syscalls and the program entry.
 //!
 //! A user program runs in ring 3. It cannot touch kernel memory or run privileged instructions; it
 //! asks the kernel with `int 0x80`: the syscall number in EAX, arguments in EBX, ECX, EDX, the
@@ -18,10 +18,16 @@ pub const WRITE: u32 = 1;
 pub const READ: u32 = 2;
 pub const OPEN: u32 = 3;
 pub const CLOSE: u32 = 4;
-pub const LISTDIR: u32 = 5;
+// 5 was `listdir`, replaced by `getdents` (step 16).
 pub const EXEC: u32 = 6;
 pub const WAIT: u32 = 7;
 pub const INTERRUPT_MODE: u32 = 8;
+pub const CHDIR: u32 = 9;
+pub const GETCWD: u32 = 10;
+pub const GETDENTS: u32 = 11;
+pub const STAT: u32 = 12;
+pub const FSTAT: u32 = 13;
+pub const LSEEK: u32 = 14;
 
 /// Error numbers, returned negated.
 pub const ENOENT: i32 = 2;
@@ -38,8 +44,43 @@ pub const ENOTDIR: i32 = 20;
 pub const EISDIR: i32 = 21;
 pub const EINVAL: i32 = 22;
 pub const EMFILE: i32 = 24;
+pub const ESPIPE: i32 = 29;
+pub const EROFS: i32 = 30;
+pub const ERANGE: i32 = 34;
 pub const ENAMETOOLONG: i32 = 36;
 pub const ENOSYS: i32 = 38;
+pub const EOVERFLOW: i32 = 75;
+
+/// `open` flags (Linux's values). Writing gives `-EROFS` until the disk can be written.
+pub const O_RDONLY: u32 = 0;
+pub const O_WRONLY: u32 = 0x1;
+pub const O_RDWR: u32 = 0x2;
+pub const O_CREAT: u32 = 0x40;
+pub const O_TRUNC: u32 = 0x200;
+pub const O_APPEND: u32 = 0x400;
+pub const O_DIRECTORY: u32 = 0x1_0000;
+
+/// `lseek` whence.
+pub const SEEK_SET: u32 = 0;
+pub const SEEK_CUR: u32 = 1;
+pub const SEEK_END: u32 = 2;
+
+/// `st_mode` type bits.
+pub const S_IFMT: u32 = 0xF000;
+pub const S_IFREG: u32 = 0x8000;
+pub const S_IFDIR: u32 = 0x4000;
+pub const S_IFCHR: u32 = 0x2000;
+pub const S_IFLNK: u32 = 0xA000;
+
+/// `getdents` record types (`d_type`).
+pub const DT_UNKNOWN: u8 = 0;
+pub const DT_FIFO: u8 = 1;
+pub const DT_CHR: u8 = 2;
+pub const DT_DIR: u8 = 4;
+pub const DT_BLK: u8 = 6;
+pub const DT_REG: u8 = 8;
+pub const DT_LNK: u8 = 10;
+pub const DT_SOCK: u8 = 12;
 
 /// The fds every program starts with.
 pub const STDIN: u32 = 0;
@@ -50,6 +91,8 @@ pub const STDERR: u32 = 2;
 pub const PATH_MAX: usize = 255;
 /// The longest name in a directory, in bytes.
 pub const NAME_MAX: usize = 255;
+/// The longest `getdents` record: 11 header bytes, the name and its NUL, padded to 4.
+pub const DIRENT_MAX: usize = 268;
 
 /// A syscall with up to three arguments.
 ///
@@ -60,21 +103,6 @@ pub unsafe fn syscall(number: u32, a: u32, b: u32, c: u32) -> i32 {
     let result: i32;
     unsafe {
         asm!("int 0x80", inlateout("eax") number => result, in("ebx") a, in("ecx") b, in("edx") c,
-             options(nostack));
-    }
-    result
-}
-
-/// A syscall with five arguments (EBX, ECX, EDX, ESI, EDI).
-///
-/// # Safety
-/// As [`syscall`].
-pub unsafe fn syscall5(number: u32, a: u32, b: u32, c: u32, d: u32, e: u32) -> i32 {
-    let result: i32;
-    // ESI cannot be named as an operand on x86 in Rust's asm (LLVM may use it), so it is swapped in.
-    unsafe {
-        asm!("xchg esi, {d}", "int 0x80", "xchg esi, {d}", d = inout(reg) d => _,
-             inlateout("eax") number => result, in("ebx") a, in("ecx") b, in("edx") c, in("edi") e,
              options(nostack));
     }
     result
@@ -112,10 +140,11 @@ pub fn read(fd: u32, buffer: &mut [u8]) -> i32 {
     unsafe { syscall(READ, fd, buffer.as_mut_ptr() as u32, buffer.len() as u32) }
 }
 
-/// Open the file `name` on the disk for reading. Returns the fd, or a negative error.
-pub fn open(name: &str) -> i32 {
-    // SAFETY: `name` is this program's own memory; the kernel only reads it.
-    unsafe { syscall(OPEN, name.as_ptr() as u32, name.len() as u32, 0) }
+/// Open the file or directory `path` (from the cwd if relative) with `flags` (`O_RDONLY`,
+/// `O_DIRECTORY`, …). Returns the fd, or a negative error.
+pub fn open(path: &str, flags: u32) -> i32 {
+    // SAFETY: `path` is this program's own memory; the kernel only reads it.
+    unsafe { syscall(OPEN, path.as_ptr() as u32, path.len() as u32, flags) }
 }
 
 /// Close `fd`. Returns 0, or a negative error.
@@ -124,15 +153,119 @@ pub fn close(fd: u32) -> i32 {
     unsafe { syscall(CLOSE, fd, 0, 0) }
 }
 
-/// The name of entry `index` of the directory `path` (without `.` and `..`), into `buffer`.
-/// Returns its length, 0 past the last entry, or a negative error (`-ENOTDIR`, `-ENOENT`, …).
-pub fn listdir(path: &str, index: u32, buffer: &mut [u8]) -> i32 {
-    // SAFETY: `path` and `buffer` are this program's own memory; the kernel reads the one and
-    // writes at most the length of the other.
-    unsafe {
-        syscall5(LISTDIR, path.as_ptr() as u32, path.len() as u32, index, buffer.as_mut_ptr() as u32,
-                 buffer.len() as u32)
+/// Make the directory `path` the current one. Returns 0, or a negative error.
+pub fn chdir(path: &str) -> i32 {
+    // SAFETY: `path` is this program's own memory; the kernel only reads it.
+    unsafe { syscall(CHDIR, path.as_ptr() as u32, path.len() as u32, 0) }
+}
+
+/// The current directory's path (no NUL) into `buffer`. Returns its length, or a negative error
+/// (`-ERANGE`: it does not fit).
+pub fn getcwd(buffer: &mut [u8]) -> i32 {
+    // SAFETY: `buffer` is this program's own memory; the kernel writes at most its length.
+    unsafe { syscall(GETCWD, buffer.as_mut_ptr() as u32, buffer.len() as u32, 0) }
+}
+
+/// Records of the directory open as `fd` into `buffer`, from where the last call stopped. Returns
+/// the bytes written, 0 at the end, or a negative error (`-EINVAL`: not even one record fits).
+/// Read them with [`Dirents`].
+pub fn getdents(fd: u32, buffer: &mut [u8]) -> i32 {
+    // SAFETY: `buffer` is this program's own memory; the kernel writes at most its length.
+    unsafe { syscall(GETDENTS, fd, buffer.as_mut_ptr() as u32, buffer.len() as u32) }
+}
+
+/// One record of a [`getdents`] buffer.
+pub struct Dirent<'a> {
+    pub inode: u32,
+    /// The directory offset of the next record (for `lseek`).
+    pub next: u32,
+    /// `DT_REG`, `DT_DIR`, …
+    pub kind: u8,
+    pub name: &'a [u8],
+}
+
+impl Dirent<'_> {
+    /// `.` or `..`.
+    pub fn is_dot(&self) -> bool {
+        self.name == b"." || self.name == b".."
     }
+}
+
+/// The records in the first bytes of a [`getdents`] buffer.
+pub struct Dirents<'a> {
+    bytes: &'a [u8],
+}
+
+impl<'a> Dirents<'a> {
+    pub fn new(bytes: &'a [u8]) -> Self {
+        Dirents { bytes }
+    }
+}
+
+impl<'a> Iterator for Dirents<'a> {
+    type Item = Dirent<'a>;
+
+    fn next(&mut self) -> Option<Dirent<'a>> {
+        if self.bytes.len() < 12 {
+            return None;
+        }
+        let word = |at: usize| u32::from_le_bytes([self.bytes[at], self.bytes[at + 1], self.bytes[at + 2], self.bytes[at + 3]]);
+        let length = u16::from_le_bytes([self.bytes[8], self.bytes[9]]) as usize;
+        if length < 12 || length > self.bytes.len() {
+            return None;
+        }
+        let name = &self.bytes[11..length];
+        let name = &name[..name.iter().position(|&byte| byte == 0).unwrap_or(name.len())];
+        let dirent = Dirent { inode: word(0), next: word(4), kind: self.bytes[10], name };
+        self.bytes = &self.bytes[length..];
+        Some(dirent)
+    }
+}
+
+/// A file's `struct stat` (the kernel's layout: eleven 32-bit words).
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct Stat {
+    pub ino: u32,
+    /// Type bits (`S_IFMT`) and permissions.
+    pub mode: u32,
+    pub nlink: u32,
+    pub uid: u32,
+    pub gid: u32,
+    pub size: u32,
+    /// Space taken, in 512-byte units.
+    pub blocks: u32,
+    pub blksize: u32,
+    pub atime: u32,
+    pub mtime: u32,
+    pub ctime: u32,
+}
+
+/// The `Stat` of `path` (from the cwd if relative). `Err` holds the negative error.
+pub fn stat(path: &str) -> Result<Stat, i32> {
+    let mut stat = Stat::default();
+    // SAFETY: `path` and `stat` are this program's own memory; the kernel writes 44 bytes to `stat`.
+    match unsafe { syscall(STAT, path.as_ptr() as u32, path.len() as u32, &raw mut stat as u32) } {
+        0 => Ok(stat),
+        error => Err(error),
+    }
+}
+
+/// The `Stat` of what `fd` refers to (fd 0–2: a character device). `Err` holds the negative error.
+pub fn fstat(fd: u32) -> Result<Stat, i32> {
+    let mut stat = Stat::default();
+    // SAFETY: `stat` is this program's own memory; the kernel writes 44 bytes there.
+    match unsafe { syscall(FSTAT, fd, &raw mut stat as u32, 0) } {
+        0 => Ok(stat),
+        error => Err(error),
+    }
+}
+
+/// Move `fd`'s offset: to `offset` from the start (`SEEK_SET`), the current offset (`SEEK_CUR`) or
+/// the end (`SEEK_END`). Returns the new offset, or a negative error.
+pub fn lseek(fd: u32, offset: i32, whence: u32) -> i32 {
+    // SAFETY: no pointer.
+    unsafe { syscall(LSEEK, fd, offset as u32, whence) }
 }
 
 /// Start `line` (a program name, then its arguments) as a child process. Returns its pid, or a

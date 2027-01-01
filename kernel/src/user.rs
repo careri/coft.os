@@ -517,12 +517,22 @@ mod tests {
     }
 
     #[test_case]
-    fn listdir_lists_the_disk() {
+    fn ls_lists_the_disk_with_getdents() {
         let root = ext2::list(&ext2::lookup("/").unwrap()).unwrap().len() as i32;
-        assert_eq!(run_to_end("ls"), Exit::Code(root), "ls lists /");
+        assert_eq!(run_to_end("ls"), Exit::Code(root), "ls lists the cwd: / for a program run starts");
         let bin = ext2::list(&ext2::lookup("/bin").unwrap()).unwrap().len() as i32;
         assert_eq!(run_to_end("ls /bin"), Exit::Code(bin));
+        assert_eq!(run_to_end("ls bin"), Exit::Code(bin), "relative: from /");
         assert_eq!(run_to_end("ls /hello.txt"), Exit::Code(-crate::syscall::ENOTDIR));
+        assert_eq!(run_to_end("ls /nosuch"), Exit::Code(-crate::syscall::ENOENT));
+    }
+
+    #[test_case]
+    fn stat_and_fstest_check_the_step_16_syscalls() {
+        assert_eq!(run_to_end("fstest"), Exit::Code(0), "every check passed (the failed ones are bits)");
+        assert_eq!(run_to_end("stat /hello.txt /bin"), Exit::Code(0));
+        assert_eq!(run_to_end("stat /nosuch"), Exit::Code(-crate::syscall::ENOENT));
+        assert_eq!(run_to_end("stat /hello.txt/x"), Exit::Code(-crate::syscall::ENOTDIR));
     }
 
     #[test_case]

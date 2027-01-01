@@ -119,7 +119,7 @@ class TestMode(unittest.TestCase):
             run.qemu_args("k", gdb=False, trace=False, headless=True, disk="/a,b/disk.tar")
 
     def test_user_program_names_come_from_the_manifest(self):
-        self.assertEqual(run.user_program_names(), ["hello", "badptr", "cli", "port", "kmem", "ownmem", "readkey", "cat", "ls", "parent", "spin", "sh"])
+        self.assertEqual(run.user_program_names(), ["hello", "badptr", "cli", "port", "kmem", "ownmem", "readkey", "cat", "ls", "parent", "spin", "sh", "stat", "fstest"])
 
     def make_input(self, folder: Path) -> tuple[list[str], Path]:
         (folder / "bin").mkdir()

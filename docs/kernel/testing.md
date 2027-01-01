@@ -8,12 +8,12 @@ no OS underneath to run a normal test binary on, and Rust's normal test harness 
 ```
 
 ```text
-running 157 tests
+running 168 tests
 kernel::interrupts::tests::breakpoint_is_logged_and_goes_on ... breakpoint at 0x001076f3
 ok
 ...
 kernel::vga::tests::writes_character_and_colour ... ok
-test result: ok. 157 passed
+test result: ok. 168 passed
 run.py: all kernel tests passed
 ```
 
@@ -116,8 +116,10 @@ The count grows with each step; `cargo test` prints it.
 | `elf` | A hand-made ELF file read; each bad field refused with its own error ([elf.md](elf.md)) |
 | `user` | The disk's programs run; `check_range`; each program run to its end: hello exits 18 and every page and frame comes back, FS and GS are the kernel's after, badptr −14, cli and port #GP, kmem #PF; `run` refuses a second program. Program output appears between the test lines ([user-mode.md](user-mode.md)) |
 | `ata` | The disk found, sector 0 a tar header, a read past the end refused ([ata.md](ata.md)) |
-| `ext2` | Superblock checks; inodes, block pointers, holes, dirents and lookup on images in memory; the real disk's tree and `test/big.bin` across every kind of block pointer ([ext2.md](ext2.md#tests)) |
-| `syscall` | An unknown number and `exit` from ring 0 give −ENOSYS; `write` gives −EINVAL and −EFAULT |
+| `ext2` | Superblock checks; inodes, block pointers, holes, dirents, lookup and `lookup_from`, `entries_from`, `getdents` records and `struct stat` on images in memory; the real disk's tree, `/bin`'s records and `test/big.bin` across every kind of block pointer ([ext2.md](ext2.md#tests)) |
+| `path` | `join`: normalizing and the 255-byte limit ([path.md](path.md)) |
+| `process` | `spawn`'s refusals, `open`'s flags, `seek`, `resolve` from `/` ([process.md](process.md#tests)) |
+| `syscall` | An unknown number, number 5 and `exit` from ring 0 give −ENOSYS; `write` gives −EINVAL and −EFAULT; each call's argument checks ([syscalls.md](syscalls.md#tests)) |
 | `paging` | Paging and WP on; the kernel high; the low mapping gone (#PF, CR2); code and constants read-only (#PF error 3); data and the GDT writable; the direct map; the guard page; `map`/`unmap` with `invlpg`; both TSSs' CR3 |
 
 Checked: a deliberately failing `assert_eq!` makes `cargo test` fail with the panic message and

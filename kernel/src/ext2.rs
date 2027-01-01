@@ -51,6 +51,10 @@ pub enum FsError {
     TooBig,
     /// The file system contradicts itself (a pointer past the end, a broken dirent).
     Damaged,
+    /// A directory offset that is not the start of a record, or past the directory's end.
+    BadOffset,
+    /// The buffer cannot hold even the first `getdents` record.
+    TooSmall,
     Disk(DiskError),
 }
 
@@ -63,6 +67,8 @@ impl fmt::Display for FsError {
             FsError::NameTooLong => write!(f, "path over {PATH_MAX} bytes"),
             FsError::TooBig => f.write_str("file too big for this kernel"),
             FsError::Damaged => f.write_str("the file system is damaged"),
+            FsError::BadOffset => f.write_str("not the start of a directory entry"),
+            FsError::TooSmall => f.write_str("buffer too small for the next directory entry"),
             FsError::Disk(error) => write!(f, "disk error: {error}"),
         }
     }
@@ -249,6 +255,7 @@ impl Fs {
             mtime: u32_at(raw, 16),
             gid: u16_at(raw, 24),
             links: u16_at(raw, 26),
+            sectors: u32_at(raw, 28),
             blocks,
         };
         if inode.is_file() && u32_at(raw, 108) != 0 {
@@ -324,15 +331,29 @@ impl Fs {
     }
 
     /// Call `visit` for each entry of directory `dir` (inode 0 entries skipped), until it returns
-    /// false. A block at a time into a heap buffer: a dirent may span the block's two sectors.
+    /// false.
     pub fn entries(&self, read: &mut impl ReadSector, dir: &Inode, mut visit: impl FnMut(&Entry) -> bool) -> Result<(), FsError> {
+        self.entries_from(read, dir, 0, |entry, _| visit(entry))
+    }
+
+    /// As [`Fs::entries`], from byte `offset` of the directory, and `visit` also gets the offset of
+    /// the record after the entry (`getdents`' `d_off`). `offset` must be the start of a record
+    /// (the block is walked from its start to check it) or the directory's size (nothing to visit),
+    /// else `BadOffset`. A block at a time into a heap buffer: a dirent may span the block's two
+    /// sectors.
+    pub fn entries_from(&self, read: &mut impl ReadSector, dir: &Inode, offset: u32, mut visit: impl FnMut(&Entry, u32) -> bool) -> Result<(), FsError> {
         if !dir.is_dir() {
             return Err(FsError::NotADirectory);
         }
+        if offset > dir.size {
+            return Err(FsError::BadOffset);
+        }
         let mut block: Box<[u8; BLOCK_SIZE]> = Box::new([0; BLOCK_SIZE]);
-        let mut offset = 0;
-        while offset < dir.size as usize {
-            if self.read_at(read, dir, offset, &mut block[..])? != BLOCK_SIZE {
+        let mut base = offset as usize / BLOCK_SIZE * BLOCK_SIZE;
+        // Records before this byte of the first block are walked over, not visited.
+        let mut skip = offset as usize % BLOCK_SIZE;
+        while base < dir.size as usize {
+            if self.read_at(read, dir, base, &mut block[..])? != BLOCK_SIZE {
                 return Err(FsError::Damaged); // a directory is whole blocks
             }
             let mut at = 0;
@@ -345,30 +366,67 @@ impl Fs {
                 if length < 8 || length % 4 != 0 || at + length > BLOCK_SIZE || name_length + 8 > length {
                     return Err(FsError::Damaged);
                 }
+                if at < skip {
+                    at += length;
+                    if at > skip {
+                        return Err(FsError::BadOffset); // inside a record
+                    }
+                    continue;
+                }
                 let inode = u32_at(&block[..], at);
                 if inode != 0 {
                     let entry = Entry { inode, kind: block[at + 7], name: &block[at + 8..at + 8 + name_length] };
-                    if !visit(&entry) {
+                    if !visit(&entry, (base + at + length) as u32) {
                         return Ok(());
                     }
                 }
                 at += length;
             }
-            offset += BLOCK_SIZE;
+            skip = 0;
+            base += BLOCK_SIZE;
         }
         Ok(())
     }
 
-    /// The inode `path` names: an absolute path (a relative one is taken from `/` for now). Repeated
-    /// `/` count as one; a trailing `/` needs a directory.
+    /// `getdents` records ([`dirent_record`]) of directory `dir` from byte `offset`, each given to
+    /// `emit`, while they fit in `room` bytes. Returns the bytes emitted and the offset to go on
+    /// from (`offset` if nothing was left). `TooSmall` if not even the first record fits.
+    pub fn dirents_at(&self, read: &mut impl ReadSector, dir: &Inode, offset: u32, room: usize, mut emit: impl FnMut(&[u8])) -> Result<(usize, u32), FsError> {
+        let (mut used, mut end, mut too_small) = (0, offset, false);
+        let mut record = [0u8; DIRENT_MAX];
+        self.entries_from(read, dir, offset, |entry, next| {
+            let length = dirent_record(entry, next, &mut record);
+            if used + length > room {
+                too_small = used == 0;
+                return false;
+            }
+            emit(&record[..length]);
+            used += length;
+            end = next;
+            true
+        })?;
+        if too_small {
+            return Err(FsError::TooSmall);
+        }
+        Ok((used, end))
+    }
+
+    /// The inode `path` names, a relative path taken from `/` ([`Fs::lookup_from`] from inode 2).
     pub fn lookup(&self, read: &mut impl ReadSector, path: &str) -> Result<Inode, FsError> {
+        self.lookup_from(read, ROOT, path)
+    }
+
+    /// The inode `path` names: an absolute path from `/`, a relative one from the directory inode
+    /// `start` (the cwd). Repeated `/` count as one; a trailing `/` needs a directory; a word before
+    /// the last that is not a directory gives `NotADirectory`, a missing one `NotFound`.
+    pub fn lookup_from(&self, read: &mut impl ReadSector, start: u32, path: &str) -> Result<Inode, FsError> {
         if path.len() > PATH_MAX {
             return Err(FsError::NameTooLong);
         }
         if path.is_empty() {
             return Err(FsError::NotFound);
         }
-        let mut inode = self.read_inode(read, ROOT)?;
+        let mut inode = self.read_inode(read, if path.starts_with('/') { ROOT } else { start })?;
         for word in path.split('/').filter(|word| !word.is_empty()) {
             let mut found = None;
             self.entries(read, &inode, |entry| {
@@ -398,9 +456,7 @@ impl Pointers {
 /// A directory entry, borrowed from the block being walked.
 pub struct Entry<'a> {
     pub inode: u32,
-    /// The `filetype` byte: 1 file, 2 directory, 7 symlink, … Not needed yet: every caller reads
-    /// the inode anyway.
-    #[allow(dead_code)]
+    /// The `filetype` byte: 1 file, 2 directory, 7 symlink, … (`getdents`' `d_type`).
     pub kind: u8,
     pub name: &'a [u8],
 }
@@ -421,6 +477,8 @@ pub struct Inode {
     pub gid: u16,
     pub size: u32,
     pub links: u16,
+    /// `i_blocks`: the space the file takes, in 512-byte units (data and indirect blocks).
+    pub sectors: u32,
     pub atime: u32,
     pub mtime: u32,
     pub ctime: u32,
@@ -431,6 +489,52 @@ pub struct Inode {
 const TYPE_MASK: u16 = 0xF000;
 const TYPE_FILE: u16 = 0x8000;
 const TYPE_DIR: u16 = 0x4000;
+/// A character device's type bits (`S_IFCHR`): `fstat` of fd 0–2.
+pub const TYPE_CHAR: u16 = 0x2000;
+
+/// The longest `getdents` record: 11 header bytes, a 255-byte name and its NUL, padded to 4.
+pub const DIRENT_MAX: usize = (11 + NAME_MAX + 1).next_multiple_of(4);
+/// The size of `struct stat` ([`stat_bytes`]).
+pub const STAT_SIZE: usize = 44;
+
+/// `getdents`' `d_type` for ext2's file type byte: POSIX's `DT_*` values.
+fn dirent_type(kind: u8) -> u8 {
+    match kind {
+        1 => 8,  // DT_REG
+        2 => 4,  // DT_DIR
+        3 => 2,  // DT_CHR
+        4 => 6,  // DT_BLK
+        5 => 1,  // DT_FIFO
+        6 => 12, // DT_SOCK
+        7 => 10, // DT_LNK
+        _ => 0,  // DT_UNKNOWN
+    }
+}
+
+/// One `getdents` record for `entry` into `out`: `d_ino` (4), `d_off` (4, `next`), `d_reclen` (2),
+/// `d_type` (1), the name and a NUL, zeros to a multiple of 4. Returns its length.
+pub fn dirent_record(entry: &Entry, next: u32, out: &mut [u8; DIRENT_MAX]) -> usize {
+    let length = (11 + entry.name.len() + 1).next_multiple_of(4);
+    out[..length].fill(0);
+    out[0..4].copy_from_slice(&entry.inode.to_le_bytes());
+    out[4..8].copy_from_slice(&next.to_le_bytes());
+    out[8..10].copy_from_slice(&(length as u16).to_le_bytes());
+    out[10] = dirent_type(entry.kind);
+    out[11..11 + entry.name.len()].copy_from_slice(entry.name);
+    length
+}
+
+/// `struct stat` for `inode`: eleven 32-bit words (`st_ino`, `st_mode`, `st_nlink`, `st_uid`,
+/// `st_gid`, `st_size`, `st_blocks`, `st_blksize`, `st_atime`, `st_mtime`, `st_ctime`).
+pub fn stat_bytes(inode: &Inode) -> [u8; STAT_SIZE] {
+    let words = [inode.number, inode.mode as u32, inode.links as u32, inode.uid as u32, inode.gid as u32,
+                 inode.size, inode.sectors, BLOCK_SIZE as u32, inode.atime, inode.mtime, inode.ctime];
+    let mut bytes = [0u8; STAT_SIZE];
+    for (chunk, word) in bytes.chunks_exact_mut(4).zip(words) {
+        chunk.copy_from_slice(&word.to_le_bytes());
+    }
+    bytes
+}
 
 impl Inode {
     pub fn is_file(&self) -> bool {
@@ -508,24 +612,14 @@ pub fn lookup(path: &str) -> Result<Inode, FsError> {
     mounted()?.lookup(&mut ata::read, path)
 }
 
-/// Entry `index` of directory `dir`, without `.` and `..`: its name copied to `name`; `None` past
-/// the last. Returns the name's length and the entry's inode.
-pub fn entry_at(dir: &Inode, index: usize, name: &mut [u8; NAME_MAX]) -> Result<Option<(usize, u32)>, FsError> {
-    let mut seen = 0;
-    let mut found = None;
-    mounted()?.entries(&mut ata::read, dir, |entry| {
-        if entry.is_dot() {
-            return true;
-        }
-        if seen == index {
-            name[..entry.name.len()].copy_from_slice(entry.name);
-            found = Some((entry.name.len(), entry.inode));
-            return false;
-        }
-        seen += 1;
-        true
-    })?;
-    Ok(found)
+/// The inode `path` names from the directory inode `start` ([`Fs::lookup_from`] on the disk).
+pub fn lookup_from(start: u32, path: &str) -> Result<Inode, FsError> {
+    mounted()?.lookup_from(&mut ata::read, start, path)
+}
+
+/// `getdents` records of `dir` from `offset` ([`Fs::dirents_at`] on the disk).
+pub fn dirents_at(dir: &Inode, offset: u32, room: usize, emit: impl FnMut(&[u8])) -> Result<(usize, u32), FsError> {
+    mounted()?.dirents_at(&mut ata::read, dir, offset, room, emit)
 }
 
 /// The entries of `dir` without `.` and `..`, as (name, inode), for listings.
@@ -816,6 +910,84 @@ mod tests {
         assert_eq!(fs.lookup(&mut read, "").err(), Some(FsError::NotFound));
         let long = [b'a'; PATH_MAX + 1];
         assert_eq!(fs.lookup(&mut read, core::str::from_utf8(&long).unwrap()).err(), Some(FsError::NameTooLong));
+        // From a start directory (the cwd).
+        assert_eq!(fs.lookup_from(&mut read, 12, "f").map(|i| i.number), Ok(13));
+        assert_eq!(fs.lookup_from(&mut read, 12, "./f").map(|i| i.number), Ok(13));
+        assert_eq!(fs.lookup_from(&mut read, 12, "..").map(|i| i.number), Ok(2));
+        assert_eq!(fs.lookup_from(&mut read, 12, "../dir/f").map(|i| i.number), Ok(13));
+        assert_eq!(fs.lookup_from(&mut read, 12, "/dir").map(|i| i.number), Ok(12), "absolute: from /");
+        assert_eq!(fs.lookup_from(&mut read, 12, "dir").err(), Some(FsError::NotFound), "not in /dir");
+        assert_eq!(fs.lookup_from(&mut read, 12, "f/x").err(), Some(FsError::NotADirectory));
+        assert_eq!(fs.lookup_from(&mut read, 13, "x").err(), Some(FsError::NotADirectory), "start is a file");
+    }
+
+    /// `/` of [`lookup_walks_the_tree`]: `.` 0-11, `..` 12-23, inode 0 at 24-35, `dir` 36-1023.
+    fn small_root() -> Vec<u8> {
+        let mut image = image();
+        put_inode(&mut image, 2, TYPE_DIR | 0o755, 1024, &[20]);
+        put_inode(&mut image, 12, TYPE_DIR | 0o755, 1024, &[21]);
+        put_entry(&mut image, 20, 0, 2, 12, b".");
+        put_entry(&mut image, 20, 12, 2, 12, b"..");
+        put_entry(&mut image, 20, 24, 0, 12, b"gone");
+        put_entry(&mut image, 20, 36, 12, 1024 - 36, b"dir");
+        image[20 * BLOCK_SIZE + 36 + 7] = 2; // dir's file type
+        image
+    }
+
+    #[test_case]
+    fn entries_from_starts_at_a_record() {
+        let image = small_root();
+        let fs = fs();
+        let root = fs.read_inode(&mut reader(&image), 2).unwrap();
+        let visited = |offset| {
+            let mut seen = Vec::new();
+            fs.entries_from(&mut reader(&image), &root, offset, |entry, next| {
+                seen.push((String::from_utf8_lossy(entry.name).into_owned(), next));
+                true
+            }).map(|()| seen)
+        };
+        let names = |list: Vec<(String, u32)>| list.into_iter().map(|(name, next)| alloc::format!("{name}:{next}")).collect::<Vec<_>>();
+        assert_eq!(visited(0).map(names), Ok(alloc::vec![".:12".into(), "..:24".into(), "dir:1024".into()]));
+        assert_eq!(visited(12).map(names), Ok(alloc::vec!["..:24".into(), "dir:1024".into()]));
+        assert_eq!(visited(24).map(names), Ok(alloc::vec!["dir:1024".into()]), "from the inode 0 record");
+        assert_eq!(visited(1024).map(names), Ok(Vec::new()), "at the size: the end");
+        assert_eq!(visited(6).err(), Some(FsError::BadOffset), "inside a record");
+        assert_eq!(visited(1025).err(), Some(FsError::BadOffset), "past the size");
+    }
+
+    #[test_case]
+    fn dirents_are_records_that_fit() {
+        let image = small_root();
+        let fs = fs();
+        let mut read = reader(&image);
+        let root = fs.read_inode(&mut read, 2).unwrap();
+        let mut bytes = Vec::new();
+        assert_eq!(fs.dirents_at(&mut read, &root, 0, 4096, |record| bytes.extend_from_slice(record)), Ok((48, 1024)));
+        // `.`: inode 2, d_off 12, 16 bytes, DT_REG from this test image's file type 1, ".\0" and zeros.
+        assert_eq!(&bytes[..16], &[2, 0, 0, 0, 12, 0, 0, 0, 16, 0, 8, b'.', 0, 0, 0, 0]);
+        assert_eq!(&bytes[32..36], &12u32.to_le_bytes(), "dir's inode");
+        assert_eq!(bytes[32 + 10], 4, "dir: DT_DIR");
+        assert_eq!(&bytes[32 + 11..32 + 15], b"dir\0");
+        // Room for one record: one, and the offset to go on from.
+        let mut count = 0;
+        assert_eq!(fs.dirents_at(&mut read, &root, 0, 20, |_| count += 1), Ok((16, 12)));
+        assert_eq!(count, 1);
+        assert_eq!(fs.dirents_at(&mut read, &root, 0, 15, |_| ()), Err(FsError::TooSmall), "not even one");
+        assert_eq!(fs.dirents_at(&mut read, &root, 1024, 15, |_| ()), Ok((0, 1024)), "at the end: 0");
+    }
+
+    #[test_case]
+    fn stat_bytes_are_eleven_words() {
+        let mut image = image();
+        let fs = fs();
+        put_inode(&mut image, 12, TYPE_FILE | 0o644, 3000, &[40, 41, 42]);
+        let at = INODE_TABLE as usize * BLOCK_SIZE + 11 * 128;
+        image[at + 28..at + 32].copy_from_slice(&6u32.to_le_bytes()); // i_blocks
+        image[at + 26] = 1; // links
+        let inode = fs.read_inode(&mut reader(&image), 12).unwrap();
+        let bytes = stat_bytes(&inode);
+        let word = |index: usize| u32::from_le_bytes(bytes[4 * index..4 * index + 4].try_into().unwrap());
+        assert_eq!((word(0), word(1), word(2), word(5), word(6), word(7)), (12, 0x81A4, 1, 3000, 6, 1024));
     }
 
     // ---------------------------------------------------------------- the superblock
@@ -885,7 +1057,7 @@ mod tests {
     #[test_case]
     fn bin_holds_every_program_and_dot_entries() {
         let names: Vec<String> = list(&lookup("/bin").unwrap()).unwrap().into_iter().map(|(name, _)| name).collect();
-        assert_eq!(names, ["hello", "badptr", "cli", "port", "kmem", "ownmem", "readkey", "cat", "ls", "parent", "spin", "sh"]);
+        assert_eq!(names, ["hello", "badptr", "cli", "port", "kmem", "ownmem", "readkey", "cat", "ls", "parent", "spin", "sh", "stat", "fstest"]);
         let fs = mounted().unwrap();
         let mut dots = Vec::new();
         fs.entries(&mut ata::read, &lookup("/").unwrap(), |entry| {
@@ -895,10 +1067,38 @@ mod tests {
             true
         }).unwrap();
         assert_eq!(dots, [ROOT, ROOT], "`..` of / is / itself");
-        let mut name = [0u8; NAME_MAX];
+        // getdents records of /bin: `.` and `..` first, then the programs, with chained offsets.
         let bin = lookup("/bin").unwrap();
-        assert_eq!(entry_at(&bin, 0, &mut name).unwrap().map(|(length, _)| &name[..length]), Some(&b"hello"[..]));
-        assert_eq!(entry_at(&bin, 12, &mut name), Ok(None), "past the last");
+        let mut bytes = Vec::new();
+        let (used, end) = dirents_at(&bin, 0, 4096, |record| bytes.extend_from_slice(record)).unwrap();
+        assert_eq!((used, end), (bytes.len(), bin.size));
+        let mut at = 0;
+        let mut seen = Vec::new();
+        let mut last_off = 0;
+        while at < bytes.len() {
+            let length = u16::from_le_bytes([bytes[at + 8], bytes[at + 9]]) as usize;
+            let off = u32::from_le_bytes(bytes[at + 4..at + 8].try_into().unwrap());
+            assert!(off > last_off, "d_off grows");
+            last_off = off;
+            let name = &bytes[at + 11..at + length];
+            let name = &name[..name.iter().position(|&b| b == 0).unwrap()];
+            seen.push((String::from_utf8_lossy(name).into_owned(), bytes[at + 10]));
+            at += length;
+        }
+        assert_eq!(&seen[..3], &[(".".into(), 4), ("..".into(), 4), ("hello".into(), 8)]);
+        assert_eq!(seen.len(), names.len() + 2);
+    }
+
+    #[test_case]
+    fn stat_of_the_real_disk() {
+        let text = lookup("/hello.txt").unwrap();
+        let bytes = stat_bytes(&text);
+        let word = |bytes: &[u8; STAT_SIZE], index: usize| u32::from_le_bytes(bytes[4 * index..4 * index + 4].try_into().unwrap());
+        assert_eq!(word(&bytes, 0), text.number);
+        assert_eq!(word(&bytes, 1) & 0xF000, 0x8000, "S_IFREG");
+        assert_eq!(word(&bytes, 5), text.size);
+        assert_eq!(word(&bytes, 6), 2, "one 1 KiB block: 2 sectors");
+        assert_eq!(word(&stat_bytes(&lookup("/bin").unwrap()), 1) & 0xF000, 0x4000, "S_IFDIR");
     }
 
     #[test_case]

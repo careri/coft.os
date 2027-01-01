@@ -24,12 +24,15 @@ One boot with COM1 on a socket (run.py builds the programs and packs them into t
 | 8 | `run readkey`, then `x` | Nothing until the key (it blocks in `read`), then `readkey exited (120)` and the prompt |
 | 9 | `run cat hello.txt`, `uptime` | The file's text, `cat exited (0)` |
 | 10 | `run ls`, `uptime` | The entries of `/`: `lost+found`, `bin`, `hello.txt`, `ls exited (3)` |
-| 10b | `run ls /bin`, `uptime` | The programs, `ls exited (12)` |
+| 10b | `run ls /bin`, `uptime` | The programs, `ls exited (14)` |
 | 11 | `run parent`, `uptime` | `hello from ring 3` (the child), `parent exited (118)`; no `hello exited` line (it has a parent) |
 | 12 | `run spin`, then Ctrl+C (0x03) once it prints `spin: spinning until Ctrl+C` | `spin killed: Ctrl+C` |
 | 13 | `run parent spin`, then Ctrl+C once spin prints its line (parent is then in `wait`) | `spin killed: Ctrl+C`, `parent exited (200)`: the child it waits for ends, not the parent |
 | 14 | `run hello.txt`, `uptime` | `run: hello.txt: no such program` (a name without `/` is looked for in `/bin`) |
 | 14b | `run /hello.txt`, `uptime` | `run: /hello.txt: bad ELF: no ELF magic` (a text file) |
+| 14c | `run stat /hello.txt`, `uptime` | `/hello.txt: inode N, file, SIZE bytes, links 1, mode 0644, uid 0, gid 0`, `stat exited (0)` |
+| 14d | `run fstest`, `uptime` | `fstest exited (0)`, no `failed` line: every step 16 check passed |
+| 14e | `run ls /hello.txt`, `uptime` | `ls exited (-20)` (−ENOTDIR) |
 | 15 | `ps` | Only kmain |
 
 A program started by `run` is in the foreground: the next prompt comes once it has ended. Its lines
@@ -39,7 +42,7 @@ are found by pattern anywhere in the COM1 text, not by position.
 
 | Check | Passes when |
 |-------|-------------|
-| `run` lists | The programs in `/bin`: hello, badptr, cli, port, kmem, ownmem, readkey, cat, ls, parent, spin, sh, in that order |
+| `run` lists | The programs in `/bin`: hello, badptr, cli, port, kmem, ownmem, readkey, cat, ls, parent, spin, sh, stat, fstest, in that order |
 | hello printed its line | `hello from ring 3` on a line of its own (perhaps after the prompt) |
 | badptr printed nothing | Its exit line came, its text did not |
 | Each program ended | Its last line (table above) came, and `uptime` answered after it: the kernel goes on |

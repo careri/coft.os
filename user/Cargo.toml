@@ -69,3 +69,13 @@ bench = false
 name = "sh"
 test = false
 bench = false
+
+[[bin]]
+name = "stat"
+test = false
+bench = false
+
+[[bin]]
+name = "fstest"
+test = false
+bench = false

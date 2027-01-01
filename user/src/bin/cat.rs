@@ -1,4 +1,4 @@
-//! `cat NAME`: prints a file on the disk (open, read in 64-byte pieces, write to fd 1). Exits 0, or 1
+//! `cat PATH`: prints a file on the disk, the path taken from the cwd if relative (open, read in 64-byte pieces, write to fd 1). Exits 0, or 1
 //! with a message if the file cannot be opened.
 
 #![no_std]
@@ -8,7 +8,7 @@ user::entry!(main);
 
 fn main(args: &str) -> i32 {
     let name = args.trim();
-    let fd = user::open(name);
+    let fd = user::open(name, user::O_RDONLY);
     if fd < 0 {
         user::print("cat: ");
         user::print(name);

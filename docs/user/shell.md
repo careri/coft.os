@@ -2,7 +2,8 @@
 
 Step 14. [`user/src/bin/sh.rs`](../../user/src/bin/sh.rs) is a user program in ring 3 that reads
 a line from the keyboard, runs it, and comes back to its prompt. It uses only syscalls: `read`,
-`write`, `listdir`, `exec`, `wait`, and `interrupt_mode` ([syscalls.md](../kernel/syscalls.md)).
+`write`, `open`, `getdents`, `close`, `chdir`, `getcwd`, `exec`, `wait`, and `interrupt_mode`
+([syscalls.md](../kernel/syscalls.md)).
 
 ```text
 > run sh
@@ -43,8 +44,10 @@ Spaces around the line are dropped; an empty line gives a new prompt. The kernel
 | Line | Effect |
 |------|--------|
 | `exit [CODE]` | Ends the shell with CODE (default 0). Not a number: `sh: exit: not a number` |
-| `help` | `built-ins: exit [CODE], help`, then `programs:` and the programs in `/bin` (`listdir("/bin", …)`) |
-| Anything else | `exec(line)`: the first word names the program (a path, or a name looked for in `/bin`), the rest are its arguments. Then `wait(pid)` |
+| `help` | `built-ins: cd [DIR], exit [CODE], help, pwd`, then `programs:` and the programs in `/bin` (`open("/bin", O_DIRECTORY)`, `getdents`) |
+| `cd [DIR]` | `chdir(DIR)`; no argument: `/` (there is no `HOME` yet). Errors: `sh: cd: DIR: not found` (−ENOENT), `sh: cd: DIR: not a directory` (−ENOTDIR), else `sh: cd: DIR: error -N` |
+| `pwd` | `getcwd`: the current directory's path |
+| Anything else | `exec(line)`: the first word names the program (a path from the current directory if it holds a `/`, such as `./hello`; else a name looked for in `/bin`), the rest are its arguments. The program gets the shell's current directory. Then `wait(pid)` |
 
 | After the program | Printed |
 |-------------------|---------|
@@ -55,9 +58,11 @@ Spaces around the line are dropped; an empty line gives a new prompt. The kernel
 
 | `exec` fails | Printed |
 |--------------|---------|
-| −ENOENT | `sh: NAME: not found` |
+| −ENOENT, −ENOTDIR | `sh: NAME: not found` |
 | −ENOEXEC | `sh: NAME: not a program` (a text file such as `/hello.txt`, or a directory) |
 | Another error | `sh: NAME: error -N` |
+
+The prompt stays `$ `: `pwd` shows where the shell is.
 
 While the program runs the shell is blocked in `wait` and reads nothing, so the program gets the
 keys (`readkey` works under the shell). A key typed while a program ends stays in the ring for the

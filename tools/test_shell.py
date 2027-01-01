@@ -1,15 +1,19 @@
 #!/usr/bin/env python3
-"""Shell test (step 14): `sh` in ring 3 reads lines, runs programs and comes back to its prompt.
+"""Shell test (steps 14, 16): `sh` in ring 3 reads lines, runs programs and comes back to its prompt.
 
     tools/test_shell.py [path/to/kernel]     (default: target/i486-os/debug/kernel)
 
 Boots the kernel (run.py builds the user programs and puts them on the ext2 image disk.img) with COM1 on a
 socket, types `run sh` at the kernel prompt `> `, then talks to the shell's prompt `$ `:
-  * `ls`: the entries of /, then `[3]` (ls exits with the entry count); `ls /bin`: the programs, `[12]`
+  * `ls`: the entries of /, then `[3]` (ls exits with the entry count); `ls /bin`: the programs, `[14]`
   * `hello`: its line, then `[18]`; `cat hello.txt`: the file, nothing after (code 0)
   * `parent`: hello's line, then `[118]` (the shell's child runs a child of its own)
   * `nosuch`: `sh: nosuch: not found`; `hello.txt` (not in /bin): not found; `/hello.txt`:
-    `sh: /hello.txt: not a program`
+    `sh: /hello.txt: not a program`; `/hello.txt/x` (−ENOTDIR): not found
+  * `pwd`: `/`; `cd /bin`, `pwd`: `/bin`; `ls`: the programs (ls gets the shell's cwd); `./hello`
+    runs; `cat ../hello.txt` (cat's cwd is /bin too); `cd ..`, `pwd`: `/`; `cd nosuch`: not found;
+    `cd hello.txt`: not a directory; `cd bin`, `cd` (no argument), `pwd`: `/`
+  * `stat /bin/hello`: one line, a file with mode 0755, owner 0
   * `spin`, then Ctrl+C once it prints its line: `spin killed: Ctrl+C`, the shell's prompt again
   * Ctrl+C at the prompt: `^C` and a new prompt; `ab` then Ctrl+C: the line is dropped, and Enter
     then runs nothing
@@ -21,6 +25,7 @@ socket, types `run sh` at the kernel prompt `> `, then talks to the shell's prom
 Exits 0 if all checks pass, 1 if a check fails, 2 if the kernel or a tool is missing.
 """
 
+import re
 import sys
 
 from qemu_session import QemuSession, kernel_path, main_wrapper
@@ -83,6 +88,21 @@ def test() -> int:
             "nosuch": shell(session, "nosuch\r"),
             "hello.txt": shell(session, "hello.txt\r"),
             "/hello.txt": shell(session, "/hello.txt\r"),
+            "/hello.txt/x": shell(session, "/hello.txt/x\r"),
+            "pwd at start": shell(session, "pwd\r"),
+            "cd /bin": shell(session, "cd /bin\r"),
+            "pwd in /bin": shell(session, "pwd\r"),
+            "ls in /bin": shell(session, "ls\r"),
+            "./hello": shell(session, "./hello\r"),
+            "cat ../hello.txt": shell(session, "cat ../hello.txt\r"),
+            "cd ..": shell(session, "cd ..\r"),
+            "pwd after cd ..": shell(session, "pwd\r"),
+            "cd nosuch": shell(session, "cd nosuch\r"),
+            "cd hello.txt": shell(session, "cd hello.txt\r"),
+            "cd bin": shell(session, "cd bin\r"),
+            "cd": shell(session, "cd\r"),
+            "pwd after cd": shell(session, "pwd\r"),
+            "stat": shell(session, "stat /bin/hello\r"),
             "spin": shell(session, "spin\r\x03", wait_for=SPINNING),
             "ctrl-c": shell(session, "\x03"),
             "ab ctrl-c": shell(session, "ab\x03\r", prompts=2),
@@ -102,7 +122,7 @@ def test() -> int:
     help_programs = next((line for line in lines(out["help"]) if line.startswith("programs:")), "").split()[1:]
     checks = {
         "ls: the entries of /, then [3]": lines(out["ls"]) == ROOT + [f"[{len(ROOT)}]"],
-        "ls /bin: the programs, then [12]": lines(out["ls /bin"]) == PROGRAMS + [f"[{len(PROGRAMS)}]"],
+        "ls /bin: the programs, then [14]": lines(out["ls /bin"]) == PROGRAMS + [f"[{len(PROGRAMS)}]"],
         "hello: its line, then [18]": lines(out["hello"]) == ["hello from ring 3", "[18]"],
         "cat hello.txt: the file, no code": lines(out["cat"])[:1] == ["Hello from the disk."]
                                             and not any(line.startswith("[") for line in lines(out["cat"])),
@@ -110,13 +130,27 @@ def test() -> int:
         "nosuch: not found": lines(out["nosuch"]) == ["sh: nosuch: not found"],
         "hello.txt: not in /bin, not found": lines(out["hello.txt"]) == ["sh: hello.txt: not found"],
         "/hello.txt: not a program": lines(out["/hello.txt"]) == ["sh: /hello.txt: not a program"],
+        "/hello.txt/x: not found (ENOTDIR)": lines(out["/hello.txt/x"]) == ["sh: /hello.txt/x: not found"],
+        "pwd: / at start": lines(out["pwd at start"]) == ["/"],
+        "cd /bin: no output": lines(out["cd /bin"]) == [],
+        "pwd: /bin": lines(out["pwd in /bin"]) == ["/bin"],
+        "ls in /bin: the programs (ls gets the shell's cwd)": lines(out["ls in /bin"]) == PROGRAMS + [f"[{len(PROGRAMS)}]"],
+        "./hello: a path from the cwd": lines(out["./hello"]) == ["hello from ring 3", "[18]"],
+        "cat ../hello.txt: from /bin": lines(out["cat ../hello.txt"])[:1] == ["Hello from the disk."],
+        "cd .., pwd: /": lines(out["cd .."]) == [] and lines(out["pwd after cd .."]) == ["/"],
+        "cd nosuch: not found": lines(out["cd nosuch"]) == ["sh: cd: nosuch: not found"],
+        "cd hello.txt: not a directory": lines(out["cd hello.txt"]) == ["sh: cd: hello.txt: not a directory"],
+        "cd (no argument): back to /": lines(out["cd bin"]) == [] and lines(out["pwd after cd"]) == ["/"],
+        "stat /bin/hello: a program file": re.fullmatch(
+            r"/bin/hello: inode \d+, file, \d+ bytes, links 1, mode 0755, uid 0, gid 0",
+            (lines(out["stat"]) or [""])[0]) is not None and len(lines(out["stat"])) == 1,
         "spin + Ctrl+C: killed, no code": "spin killed: Ctrl+C" in out["spin"]
                                           and not any(line.startswith("[") for line in lines(out["spin"])),
         "Ctrl+C at the prompt: ^C, new prompt": out["ctrl-c"] == "^C\n" + SH_PROMPT,
         "ab + Ctrl+C: dropped, Enter runs nothing": out["ab ctrl-c"] == "ab^C\n" + SH_PROMPT + "\n" + SH_PROMPT,
         "ab, Backspace, c: runs ac": lines(out["backspace"]) == ["sh: ac: not found"],
         "130 bytes: kept to 127, not found": lines(out["long"]) == [f"sh: {LONG[:127]}: not found"],
-        "help: built-ins and the programs": "built-ins: exit [CODE], help" in out["help"] and help_programs == PROGRAMS,
+        "help: built-ins and the programs": "built-ins: cd [DIR], exit [CODE], help, pwd" in out["help"] and help_programs == PROGRAMS,
         "exit abc: not a number": lines(out["exit abc"]) == ["sh: exit: not a number"],
         "exit 3: sh exited (3), kernel prompt": "sh exited (3)" in out["exit 3"],
         "the shell was never killed": "sh killed" not in serial,

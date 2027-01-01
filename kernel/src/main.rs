@@ -26,6 +26,7 @@ mod irq;
 mod keyboard;
 mod multiboot;
 mod paging;
+mod path;
 mod pic;
 mod pit;
 mod gdt;

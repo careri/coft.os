@@ -1,5 +1,6 @@
-//! `sh`: the shell (step 14). Prints the prompt `$ `, reads a line from the keyboard, and runs it:
-//! the built-ins `exit [CODE]` and `help`, or else a program from the disk (`exec`, then `wait`).
+//! `sh`: the shell (steps 14, 16). Prints the prompt `$ `, reads a line from the keyboard, and runs
+//! it: the built-ins `cd [DIR]`, `exit [CODE]`, `help` and `pwd`, or else a program from the disk
+//! (`exec`, then `wait`). A program started from the shell gets its current directory.
 //! After a program it prints `[CODE]` when the code is not 0, and nothing after a kill (the kernel
 //! prints that). Ctrl+C at the prompt gives `^C` and a new prompt: the shell asks for Ctrl+C as a
 //! byte (`interrupt_mode`), so only the program it waits for is ended. See `docs/user/shell.md`.
@@ -7,7 +8,7 @@
 #![no_std]
 #![no_main]
 
-use user::{print, Status, EINTR, ENOENT, ENOEXEC, STDIN, STDOUT};
+use user::{print, Status, EINTR, ENOENT, ENOEXEC, ENOTDIR, STDIN, STDOUT};
 
 user::entry!(main);
 
@@ -98,6 +99,14 @@ fn run(line: &str) -> Option<i32> {
             help();
             return None;
         }
+        "cd" => {
+            cd(if args.is_empty() { "/" } else { args });
+            return None;
+        }
+        "pwd" => {
+            pwd();
+            return None;
+        }
         _ => {}
     }
     let pid = user::exec(line);
@@ -105,7 +114,7 @@ fn run(line: &str) -> Option<i32> {
         print("sh: ");
         print(name);
         match -pid {
-            ENOENT => print(": not found\n"),
+            ENOENT | ENOTDIR => print(": not found\n"),
             ENOEXEC => print(": not a program\n"),
             _ => {
                 print(": error ");
@@ -133,19 +142,60 @@ fn run(line: &str) -> Option<i32> {
     None
 }
 
-/// A directory entry's name for `help`: in `.bss`, not on the one-page user stack.
-static mut NAME: [u8; user::NAME_MAX] = [0; user::NAME_MAX];
+/// `getdents` records for `help`, and the `pwd` text: in `.bss`, not on the one-page user stack.
+static mut BUFFER: [u8; 1024] = [0; 1024];
 
-/// The built-ins, then the programs in `/bin` (`listdir`).
+fn buffer() -> &'static mut [u8; 1024] {
+    // SAFETY: one user at a time (`help` or `pwd`, each done before the next line); one thread.
+    unsafe { &mut *(&raw mut BUFFER) }
+}
+
+/// The built-ins, then the programs in `/bin` (`getdents`).
 fn help() {
-    print("built-ins: exit [CODE], help\nprograms:");
-    // SAFETY: the only reference to NAME; a program has one thread.
-    let name = unsafe { &mut *(&raw mut NAME) };
-    let mut index = 0;
-    while let length @ 1.. = user::listdir("/bin", index, name) {
-        print(" ");
-        user::write(STDOUT, &name[..length as usize]);
-        index += 1;
+    print("built-ins: cd [DIR], exit [CODE], help, pwd\nprograms:");
+    let fd = user::open("/bin", user::O_DIRECTORY);
+    if fd >= 0 {
+        let buffer = buffer();
+        while let length @ 1.. = user::getdents(fd as u32, buffer) {
+            for entry in user::Dirents::new(&buffer[..length as usize]).filter(|entry| !entry.is_dot()) {
+                print(" ");
+                user::write(STDOUT, entry.name);
+            }
+        }
+        user::close(fd as u32);
     }
+    print("\n");
+}
+
+/// `cd DIR`: `chdir`, with a line if it fails.
+fn cd(dir: &str) {
+    let error = user::chdir(dir);
+    if error == 0 {
+        return;
+    }
+    print("sh: cd: ");
+    print(dir);
+    match -error {
+        ENOENT => print(": not found\n"),
+        ENOTDIR => print(": not a directory\n"),
+        _ => {
+            print(": error ");
+            user::print_number(error);
+            print("\n")
+        }
+    };
+}
+
+/// `pwd`: the current directory (`getcwd`).
+fn pwd() {
+    let buffer = buffer();
+    let length = user::getcwd(&mut buffer[..user::PATH_MAX]);
+    if length < 0 {
+        print("sh: pwd: error ");
+        user::print_number(length);
+        print("\n");
+        return;
+    }
+    user::write(STDOUT, &buffer[..length as usize]);
     print("\n");
 }

@@ -1,6 +1,6 @@
 # Shell test: `test_shell.py`
 
-[`tools/test_shell.py`](../../tools/test_shell.py) checks step 14 from outside: the shell `sh`
+[`tools/test_shell.py`](../../tools/test_shell.py) checks steps 14 and 16 from outside: the shell `sh`
 runs in ring 3, runs programs and comes back to its prompt ([shell.md](../user/shell.md)).
 
 ```sh
@@ -18,19 +18,28 @@ The kernel's key ring holds 64 bytes, so text is typed in parts of 32 bytes, eac
 | # | Typed | Expected |
 |---|-------|----------|
 | 1 | `ls` | `lost+found`, `bin`, `hello.txt`, then `[3]` (ls exits with the entry count) |
-| 1b | `ls /bin` | The programs, then `[12]` |
+| 1b | `ls /bin` | The programs, then `[14]` |
 | 2 | `hello` | `hello from ring 3`, `[18]` |
 | 3 | `cat hello.txt` | The file, no code (it exits 0) |
 | 4 | `parent` | `hello from ring 3`, `[118]` |
 | 5 | `nosuch` | `sh: nosuch: not found` |
 | 6 | `hello.txt` | `sh: hello.txt: not found` (not in `/bin`) |
 | 6b | `/hello.txt` | `sh: /hello.txt: not a program` |
+| 6c | `/hello.txt/x` | `sh: /hello.txt/x: not found` (−ENOTDIR) |
+| 6d | `pwd`; `cd /bin`; `pwd` | `/`; nothing; `/bin` |
+| 6e | `ls` (in `/bin`) | The programs, then `[14]`: ls gets the shell's cwd |
+| 6f | `./hello` | `hello from ring 3`, `[18]`: a path from the cwd |
+| 6g | `cat ../hello.txt` | The file: cat's cwd is `/bin` too |
+| 6h | `cd ..`; `pwd` | Nothing; `/` |
+| 6i | `cd nosuch`; `cd hello.txt` | `sh: cd: nosuch: not found`; `sh: cd: hello.txt: not a directory` |
+| 6j | `cd bin`; `cd`; `pwd` | Nothing; nothing; `/` (no argument goes to `/`) |
+| 6k | `stat /bin/hello` | One line: `/bin/hello: inode N, file, SIZE bytes, links 1, mode 0755, uid 0, gid 0` |
 | 7 | `spin`, then Ctrl+C once it prints its line | `spin killed: Ctrl+C`, no code, a new prompt |
 | 8 | Ctrl+C at the prompt | Exactly `^C`, a new prompt |
 | 9 | `ab`, Ctrl+C, Enter | `ab^C`, a prompt, and Enter runs nothing: a second prompt |
 | 10 | `ab`, Backspace, `c`, Enter | `sh: ac: not found` |
 | 11 | 130 × `x` | `sh: ` + 127 × `x` + `: not found` |
-| 12 | `help` | `built-ins: exit [CODE], help` and `programs:` with the programs in `/bin` |
+| 12 | `help` | `built-ins: cd [DIR], exit [CODE], help, pwd` and `programs:` with the programs in `/bin` |
 | 13 | `exit abc` | `sh: exit: not a number` |
 | 14 | `exit 3` | `sh exited (3)` and the kernel prompt |
 | 15 | `ps` (kernel) | Only kmain |

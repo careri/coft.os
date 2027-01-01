@@ -115,7 +115,7 @@ turn the kernel's `iret` into a task switch.
 on, so a syscall runs as kernel code of the calling task and can be preempted.
 
 EAX holds the number, EBX, ECX, EDX the arguments, and EAX the result (≥ 0, or −errno). The eight
-syscalls (`exit`, `write`, `read`, `open`, `close`, `listdir`, `exec`, `wait`), their errors and
+syscalls (`exit`, `write`, `read`, `open`, `close`, `exec`, `wait`, `chdir`, `getcwd`, `getdents`, `stat`, `fstat`, `lseek`, …), their errors and
 the pointer check are in [syscalls.md](syscalls.md).
 
 ## Killing a faulting program
@@ -170,11 +170,13 @@ below), as the shell does.
 | `port` | `in al, 0x60` | `killed: … #GP general protection (13)` |
 | `kmem` | Reads a byte at 0xC0100000 | `killed: … #PF page fault (14), error code 0x5, address 0xc0100000 (read, protection, user)` |
 | `readkey` | `read(0, buf, 1)`, exits with the byte | Blocks until a key; `readkey exited (120)` after `x` |
-| `cat NAME` | Opens NAME, reads it in 64-byte pieces, writes it to fd 1 | `cat exited (0)`; 1 with a message if NAME cannot be opened |
-| `ls [DIR]` | `listdir(DIR, default /)` until 0, one name per line; the name buffer is a `static` | `ls exited (3)` for `/`, 12 for `/bin`: the entry count; −20 (ENOTDIR) for a file |
+| `cat PATH` | Opens PATH (from the cwd if relative), reads it in 64-byte pieces, writes it to fd 1 | `cat exited (0)`; 1 with a message if PATH cannot be opened |
+| `ls [DIR]` | `open(DIR, O_DIRECTORY)` (default `.`, the cwd), `getdents` into a static 1 KiB buffer until 0, one name per line without `.` and `..` | `ls exited (3)` for `/`, 14 for `/bin`: the entry count; −20 (ENOTDIR) for a file |
+| `stat PATH…` | `stat` for each path: `PATH: inode N, TYPE, SIZE bytes, links N, mode 0755, uid 0, gid 0` | `stat exited (0)`; the last negative error if a path fails |
+| `fstest` | The step 16 calls no other program makes: `lseek` (all three whence, errors, −ESPIPE), write flags (−EROFS), a directory fd (`read` −EISDIR), path errors, `fstat` against `stat`, `getdents` (too small, `d_off`, inside a record), `getcwd` (−ERANGE), `chdir` and relative paths. A failed check prints `fstest: check N failed` and sets bit N | `fstest exited (0)`: all passed |
 | `spin` | Prints `spin: spinning until Ctrl+C`, then `loop {}` without a syscall | Only Ctrl+C ends it: `spin killed: Ctrl+C` |
 | `parent [NAME …]` | `exec(NAME, default hello)`, `wait`; first checks `wait(0)` gives −ECHILD. `parent nowait NAME` exits at once | `parent exited (118)`: 100 + hello's 18; 200 + the exception if the child was killed |
-| `sh` | The shell (step 14) | `exit [CODE]` ([shell.md](../user/shell.md)) |
+| `sh` | The shell (steps 14, 16): `cd`, `pwd`, programs | `exit [CODE]` ([shell.md](../user/shell.md)) |
 | `ownmem` | Counts its starts in a static, spins about 0.3 s, exits with the count | `ownmem exited (1)`; two at once: both 1 (each in its own PD) |
 
 Kernel tests in `user.rs` run each and check the exit (`user::exit_of(id)`, the last 8 kept), that

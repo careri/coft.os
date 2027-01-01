@@ -128,7 +128,9 @@ Nothing reads a whole block onto the stack. Byte *b* of block *n* is in sector *
 | `Fs::read_inode(n)` | One sector of the inode table |
 | `Fs::read_at(inode, offset, buffer)`, `Inode::read_at` | Sector by sector: for each, the block pointer (direct, or from an indirect block), then the data sector. The last pointer sector read is kept for the call, one per level (the top of the double-indirect block; the single-indirect block or a block below the top), so a run of blocks reads each pointer sector once. Returns the count, 0 at the end |
 | `Fs::entries(dir, visit)` | Each block of the directory, then each dirent |
-| `Fs::lookup(path)` | Word by word from inode 2: the directory's entries, the next inode |
+| `Fs::entries_from(dir, offset, visit)` | The same from byte `offset`, which must be the start of a record (the block is walked from its start to check it) or the directory's size, else `BadOffset`; `visit` also gets the offset of the next record (`d_off`) |
+| `Fs::dirents_at(dir, offset, room, emit)` | `getdents` records ([syscalls.md](syscalls.md#getdents-records)) from `offset`, built one at a time in a 268-byte stack buffer (`dirent_record`) and given to `emit` while they fit in `room`; the bytes and the offset to go on from. `TooSmall` if not even the first fits |
+| `Fs::lookup(path)`, `Fs::lookup_from(start, path)` | Word by word from inode 2 (an absolute path) or from the directory inode `start` (a relative one: the cwd): the directory's entries, the next inode |
 
 The parsing code takes a *read sector* function: the kernel passes `ata::read`, the tests an
 image in memory.
@@ -138,15 +140,15 @@ image in memory.
 | Path | Gives |
 |------|-------|
 | `/bin/hello` | The file |
-| `bin/hello` | The same: a relative path is taken from `/` until processes have a current directory |
+| `bin/hello` | From the start directory (`lookup_from`; the process's cwd, [process.md](process.md#current-directory)); `lookup` starts at `/` |
 | `//bin///hello` | The same: repeated `/` count as one |
 | `/bin/../hello.txt`, `/bin/./hello` | `.` and `..` are ordinary dirents |
 | `/bin/` | `/bin`; a trailing `/` needs a directory |
-| `/hello.txt/`, `/hello.txt/x` | `NotADirectory` |
+| `/hello.txt/`, `/hello.txt/x` | `NotADirectory` (−ENOTDIR from every syscall) |
 | `""` | `NotFound` |
 | Over 255 bytes | `NameTooLong` |
 
-Symlinks are not followed: `open` gives −ENXIO, `exec` −ENOEXEC.
+Symlinks are not followed: `open` gives −ENXIO, `exec` −ENOEXEC, `stat` the link's own inode.
 
 ## Use
 
@@ -154,9 +156,10 @@ Symlinks are not followed: `open` gives −ENXIO, `exec` −ENOEXEC.
 |----------|-------|---------|
 | `init()` | Mounts the disk: superblock, group table | `kmain`, after `tasks::init` |
 | `mounted()` | The file system, or `NotMounted` | `run` (no programs without it) |
-| `lookup(path)` | An `Inode` (a copy: the disk is read-only, so it never goes stale) | `process::find_program` (`exec`, `run`: a name without `/` is `/bin/NAME`), `process::open` |
+| `lookup(path)`, `lookup_from(start, path)` | An `Inode` (a copy: the disk is read-only, so it never goes stale) | `process::resolve` (`open`, `stat`, `chdir`, and `find_program` for a path), `find_program` for `/bin/NAME` |
 | `Inode::read_at` | File bytes | `process::headers`, `user::map_segments`, the `read` syscall |
-| `entry_at(dir, index, name)` | Entry `index` without `.` and `..` | The `listdir` syscall |
+| `dirents_at(dir, offset, room, emit)` | `getdents` records | The `getdents` syscall |
+| `stat_bytes(inode)` | `struct stat`, 44 bytes ([syscalls.md](syscalls.md#struct-stat)); `i_blocks` (inode offset 28) is read as `Inode::sectors` | The `stat` and `fstat` syscalls |
 | `list(dir)` | The entries as names and inode numbers | `run` (the list of `/bin`), `disk` |
 | `summary(out)` | The boot line: `disk: ATA primary master, 5632 sectors (2816 KiB); ext2: 1024-byte blocks, 352 inodes (327 free), 2816 blocks (781 free)` | `kmain` |
 | `report(out)` | The `disk` command: the boot line, `mounted at /: ext2, read-only`, then every directory and file with its inode number and size | `command_line` ([command-line.md](command-line.md)) |
@@ -166,7 +169,6 @@ Symlinks are not followed: `open` gives −ENXIO, `exec` −ENOEXEC.
 | Missing | Comes with |
 |---------|------------|
 | Writing, creating, deleting | A later step: block and inode allocation, then `e2fsck` checks what the kernel wrote |
-| A current directory per process, `chdir`, `getcwd`, `stat`, `getdents` | The next step (POSIX syscalls) |
 | Symlinks, devices | Later |
 | Block sizes other than 1024, revision 0, triple-indirect blocks | Not planned |
 | Permissions | Modes and owners are read, not enforced |
@@ -183,8 +185,12 @@ Symlinks are not followed: `open` gives −ENXIO, `exec` −ENOEXEC.
 | `broken_dirents_are_damaged` | Record length 0, 6, past the block; a name longer than its record; records that end at byte 1020 |
 | `two_groups_have_two_inode_tables` | `read_groups` with 2 groups of 32 blocks; an inode in each group |
 | `double_indirect_reads_each_pointer_sector_once` | 2 blocks under the double-indirect block: 4 data sectors and 2 pointer sectors read |
-| `lookup_walks_the_tree` | Every row of the path table above, on an image in memory |
+| `lookup_walks_the_tree` | Every row of the path table above, on an image in memory; `lookup_from` a directory and from a file |
+| `entries_from_starts_at_a_record` | From 0, 12, an inode 0 record, the size (nothing), inside a record and past the size (`BadOffset`); the next offsets |
+| `dirents_are_records_that_fit` | The bytes of the records, `d_type`, a buffer for one record, `TooSmall`, the end |
+| `stat_bytes_are_eleven_words` | The fields of `struct stat`, `i_blocks` read |
 | `the_tree_is_on_the_disk` | The real disk: `/bin/hello` is an ELF, `/hello.txt`'s text, the path rules; `/` lists `lost+found`, `bin`, `hello.txt`, `test` |
-| `bin_holds_every_program_and_dot_entries` | `/bin` lists the programs in order; `.` and `..` of `/` are inode 2; `entry_at` |
+| `bin_holds_every_program_and_dot_entries` | `/bin` lists the programs in order; `.` and `..` of `/` are inode 2; `getdents` records of `/bin`: `.` and `..` first, types, growing `d_off` |
+| `stat_of_the_real_disk` | `/hello.txt`: its inode, `S_IFREG`, size, 2 sectors; `/bin`: `S_IFDIR` |
 | `read_at_crosses_every_kind_of_block` | `/test/big.bin` (300 KiB, test image only): words checked in the direct, single- and double-indirect ranges and across their boundaries |
 | `the_summary_names_the_disk_and_its_file_system` | The boot line |
