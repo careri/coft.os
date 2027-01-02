@@ -41,6 +41,12 @@ impl Editor {
         Self { bytes: [0; LINE_MAX], length: 0 }
     }
 
+    /// The line typed so far.
+    pub fn text(&self) -> &str {
+        // Only printable ASCII gets in (`Key::Char`).
+        core::str::from_utf8(&self.bytes[..self.length]).unwrap_or("")
+    }
+
     pub fn feed(&mut self, key: Key) -> Action<'_> {
         match key {
             Key::Char(byte) if self.length < LINE_MAX => {
@@ -112,6 +118,13 @@ impl CommandLine {
             Action::Nothing => {}
         }
     }
+
+    /// Ctrl+T: the process view, then the prompt and the half-typed line again.
+    pub fn show_tasks(&mut self) {
+        crate::println!("^T");
+        let _ = crate::view::report(&mut Console);
+        crate::print!("{PROMPT}{}", self.editor.text());
+    }
 }
 
 pub struct Command {
@@ -132,7 +145,7 @@ pub static COMMANDS: &[Command] = &[
     Command { name: "map", help: "map ADDR: where a virtual address goes", run: map },
     Command { name: "mem", help: "free frames, the memory map and the heap", run: mem },
     Command { name: "peek", help: "peek ADDR: read 4 bytes (unmapped: page fault)", run: peek },
-    Command { name: "ps", help: "list the tasks", run: ps },
+    Command { name: "ps", help: "list the tasks and processes (also Ctrl+T)", run: ps },
     Command { name: "reboot", help: "restart the machine", run: reboot },
     Command { name: "run", help: "run [NAME ARGS]: start a user program; list them", run: run },
     Command { name: "time", help: "the date and time from the RTC, UTC", run: time },
@@ -198,7 +211,7 @@ fn parse_address(text: &str) -> Option<u32> {
 }
 
 fn ps(_: &str, out: &mut dyn Write) -> fmt::Result {
-    tasks::report(out)
+    crate::view::report(out)
 }
 
 /// Lines each `count` task prints.
@@ -379,7 +392,7 @@ mod tests {
         assert_eq!(help.0, COMMANDS.len());
         assert!(help.1, "help lists reboot");
         let ps = run("ps");
-        assert!(ps.as_str().lines().any(|line| line.ends_with("  kmain")), "{}", ps.as_str());
+        assert!(ps.as_str().lines().any(|line| line.starts_with("   0    - running ") && line.contains(" kmain ")), "{}", ps.as_str());
         assert_eq!(run("count x").as_str(), "usage: count [N], N from 1 to 1000\n");
         let mem = run("mem");
         assert!(mem.as_str().starts_with("frames: "));

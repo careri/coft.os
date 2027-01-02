@@ -38,6 +38,10 @@ While a program started by `run` is in the foreground (step 13), the idle loop h
 (`prompt_owed`) and prints it once the program has ended (`prompt_due`). See
 [terminal.md](terminal.md).
 
+Ctrl+T never reaches the editor: the idle loop takes it first and calls
+`CommandLine::show_tasks`, which prints `^T`, the process view ([view.md](view.md)), then the prompt
+and the line typed so far (`Editor::text`), so typing goes on where it was.
+
 ## Keys from COM1
 
 A terminal sends bytes, not key codes. `input::SerialDecoder::feed(byte, tick)` turns them into the
@@ -49,7 +53,7 @@ because they lie inside the Ctrl + letter range:
 | CR (0x0D), LF (0x0A) | `Enter`; an LF right after a CR is dropped, so CR LF is one Enter |
 | DEL (0x7F), BS (0x08) | `Backspace` (terminals send either) |
 | TAB (0x09) | `Tab` |
-| 0x01–0x1A | `Control(letter)`: 0x03 is Ctrl-C |
+| 0x01–0x1A | `Control(letter)`: 0x03 is Ctrl-C, 0x14 Ctrl+T |
 | 0x20–0x7E | `Char` |
 | ESC `[` A, B, C, D | `Up`, `Down`, `Right`, `Left` |
 | ESC `[` digits `~` and other sequences | skipped |
@@ -76,6 +80,7 @@ screen row (Backspace on screen never goes up a row).
 | `Enter` | `Submit(line)`; the editor is empty again | new line, the command's answer, a new prompt |
 | Ctrl-C | `Cancel` | `^C`, a new prompt |
 | `Tab`, `Escape`, arrows, other Ctrl keys | `Nothing` | |
+| Ctrl+T (taken before the editor) | | `^T`, the process view, the prompt and the line again |
 
 No cursor movement inside the line, no history: those belong to the shell of step 14.
 
@@ -100,7 +105,7 @@ buffer in the tests.
 | `disk` | `disk: ATA primary master, 5632 sectors (2816 KiB); ext2: 1024-byte blocks, 352 inodes (327 free), 2816 blocks (781 free)`, `mounted at /: ext2, read-only`, then a header and one line per directory and file: `     12       dir  /bin/`, `     13    166988  /bin/hello` (inode, size, path) | `ext2::report` ([ext2.md](ext2.md#use)). Without a disk only the `disk: none …` line |
 | `mem` | `frames: 7739 free of 7769 (30 MiB usable)`, then one line per memory map entry: `0x00100000-0x01fdffff available`, then `heap: 64 KiB mapped, 0 bytes used, 1 free blocks, largest 65536 bytes` | `frames::report` ([frames.md](frames.md)), `heap::report` ([heap.md](heap.md)) |
 | `peek ADDR` | `0xc00b8000: 0x0720073e` (the cells "> " after `clear`) | Reads 4 bytes at any address, also one that is not a multiple of 4. An unmapped address panics with the page-fault message, on purpose |
-| `ps` | ` id  state     ticks  name`, then one line per task: `  0  running      29  kmain` | `tasks::report` ([tasks.md](tasks.md)) |
+| `ps` | ` pid ppid state      ticks  name  cwd  files waits`, then one line per task: `   0    - running     1086  kmain  -  -  -` (wider columns) | `view::report` ([view.md](view.md)); Ctrl+T prints the same at any time |
 | `reboot` | `rebooting` | `power::reboot()`, below. Under `run.py` QEMU exits (`-no-reboot`) |
 | `run [NAME ARGS]` | without NAME: one line per program, `hello           9408 bytes`; with NAME: nothing, then the program's output and `hello exited (18)` or `NAME killed: …` | Starts a user program in ring 3 in its own task ([user-mode.md](user-mode.md)) as the foreground program: it gets the keys, and the prompt comes back when it ends ([terminal.md](terminal.md)). `run: NAME: no such program`, `no user programs (boot with run.py)`, `out of memory for a page directory`. Several programs can run at once (step 13) |
 | `time` | `Time (RTC, UTC): 2026-12-28 12:00:00` | The boot line's format ([rtc.md](rtc.md)); `Time: RTC not ready` if the clock does not answer |

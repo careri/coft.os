@@ -580,6 +580,38 @@ pub fn cwd(text: &mut [u8; ext2::PATH_MAX]) -> usize {
     })
 }
 
+/// What [`crate::view`] shows of a process.
+pub struct Info<'a> {
+    pub pid: u32,
+    pub parent: Option<u32>,
+    /// Open files and directories (fd 3 and up).
+    pub files: u32,
+    /// The child it is blocked in `wait` for.
+    pub waits_for: Option<u32>,
+    /// The cwd text.
+    pub cwd: &'a [u8],
+    /// Ended, not yet collected by its parent.
+    pub zombie: bool,
+}
+
+/// Call `visit` for every process. With interrupts off: takes the table with `try_lock`; `false` if
+/// it is taken (never, on one CPU: every holder has interrupts off).
+pub fn try_visit(mut visit: impl FnMut(&Info)) -> bool {
+    let Some(table) = TABLE.try_lock() else { return false };
+    for process in table.iter().flatten() {
+        let files = process.fds.iter().filter(|fd| matches!(fd, Some(Open::File { .. }))).count() as u32;
+        visit(&Info {
+            pid: process.pid,
+            parent: process.parent,
+            files,
+            waits_for: process.waits_for,
+            cwd: &process.cwd.path[..process.cwd.length],
+            zombie: process.zombie.is_some(),
+        });
+    }
+    true
+}
+
 /// How many entries are in use (running processes and zombies), for the tests.
 #[cfg_attr(not(test), allow(dead_code))]
 pub fn count() -> usize {

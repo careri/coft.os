@@ -8,12 +8,12 @@ no OS underneath to run a normal test binary on, and Rust's normal test harness 
 ```
 
 ```text
-running 168 tests
+running 172 tests
 kernel::interrupts::tests::breakpoint_is_logged_and_goes_on ... breakpoint at 0x001076f3
 ok
 ...
 kernel::vga::tests::writes_character_and_colour ... ok
-test result: ok. 168 passed
+test result: ok. 172 passed
 run.py: all kernel tests passed
 ```
 
@@ -112,14 +112,15 @@ The count grows with each step; `cargo test` prints it.
 | `frames` | A fake map: reserved and partial frames kept out, the 32-bit values used, lowest first, bad frees refused, `fill`; the real allocator never returns a reserved frame |
 | `heap` | The bump allocator; the free list (alignment, reuse, coalescing, splitting, full, a 200-block pattern); `Box`/`Vec`/`String`; growth by pages, also for an alignment above a page; a request over the limit |
 | `sync` | `without_interrupts` restores IF, nested too |
-| `tasks` | The first frame; spawn, run, exit, reap; yielding tasks take turns; a task that never yields is preempted (stack depth printed); the stack comes back; the guard below a stack; at most 64 tasks; `ps`. Test tasks start with IF = 0 and do not print ([tasks.md](tasks.md)) |
+| `tasks` | The first frame; spawn, run, exit, reap; yielding tasks take turns; a task that never yields is preempted (stack depth printed); the stack comes back; the guard below a stack; at most 64 tasks; `try_visit`. Test tasks start with IF = 0 and do not print ([tasks.md](tasks.md)) |
 | `elf` | A hand-made ELF file read; each bad field refused with its own error ([elf.md](elf.md)) |
-| `user` | The disk's programs run; `check_range`; each program run to its end: hello exits 18 and every page and frame comes back, FS and GS are the kernel's after, badptr −14, cli and port #GP, kmem #PF; `run` refuses a second program. Program output appears between the test lines ([user-mode.md](user-mode.md)) |
+| `user` | The disk's programs run; `check_range`; the process view while `parent spin` runs; each program run to its end: hello exits 18 and every page and frame comes back, FS and GS are the kernel's after, badptr −14, cli and port #GP, kmem #PF; `run` refuses a second program. Program output appears between the test lines ([user-mode.md](user-mode.md)) |
 | `ata` | The disk found, sector 0 a tar header, a read past the end refused ([ata.md](ata.md)) |
 | `ext2` | Superblock checks; inodes, block pointers, holes, dirents, lookup and `lookup_from`, `entries_from`, `getdents` records and `struct stat` on images in memory; the real disk's tree, `/bin`'s records and `test/big.bin` across every kind of block pointer ([ext2.md](ext2.md#tests)) |
 | `path` | `join`: normalizing and the 255-byte limit ([path.md](path.md)) |
 | `process` | `spawn`'s refusals, `open`'s flags, `seek`, `resolve` from `/` ([process.md](process.md#tests)) |
 | `syscall` | An unknown number, number 5 and `exit` from ring 0 give −ENOSYS; `write` gives −EINVAL and −EFAULT; each call's argument checks ([syscalls.md](syscalls.md#tests)) |
+| `view` | The `TASK_VIEW` layout; a refresh fills the header and kmain's row; the `ps` table; a long cwd cut to its end ([view.md](view.md)) |
 | `paging` | Paging and WP on; the kernel high; the low mapping gone (#PF, CR2); code and constants read-only (#PF error 3); data and the GDT writable; the direct map; the guard page; `map`/`unmap` with `invlpg`; both TSSs' CR3 |
 
 Checked: a deliberately failing `assert_eq!` makes `cargo test` fail with the panic message and

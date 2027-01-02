@@ -15,6 +15,7 @@ Tools that show how the OS boots: which code runs, in which order, at which addr
 | Step over, Step out, Run to, Animate, halt detection, with their buttons | done | [server.md](server.md), [stackdelta.md](stackdelta.md) |
 | Facts from the ext2 disk image (`ext2info.py`) | done | [ext2info.md](ext2info.md) |
 | File system page: disk map, inodes, lookup walk (`fs_page.py`, `static/fs.*`, `GET /fs`) | done | [fs-page.md](fs-page.md) |
+| Tasks panel on the live page: the kernel's process view (`tasks.py`, `static/tasks.js`) | done | [tasks.md](tasks.md) |
 
 ## What runs before the kernel
 

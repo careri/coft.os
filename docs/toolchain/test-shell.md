@@ -35,6 +35,7 @@ The kernel's key ring holds 64 bytes, so text is typed in parts of 32 bytes, eac
 | 6j | `cd bin`; `cd`; `pwd` | Nothing; nothing; `/` (no argument goes to `/`) |
 | 6k | `stat /bin/hello` | One line: `/bin/hello: inode N, file, SIZE bytes, links 1, mode 0755, uid 0, gid 0` |
 | 7 | `spin`, then Ctrl+C once it prints its line | `spin killed: Ctrl+C`, no code, a new prompt |
+| 7b | `spin`, then Ctrl+T (0x14) once it spins, then Ctrl+C | `^T` and the process view: `sh` blocked, waiting for spin's pid; spin's ppid is sh's pid, its cwd `/`, running or ready. Ctrl+T does not reach spin; Ctrl+C then kills it ([view.md](../kernel/view.md)) |
 | 8 | Ctrl+C at the prompt | Exactly `^C`, a new prompt |
 | 9 | `ab`, Ctrl+C, Enter | `ab^C`, a prompt, and Enter runs nothing: a second prompt |
 | 10 | `ab`, Backspace, `c`, Enter | `sh: ac: not found` |

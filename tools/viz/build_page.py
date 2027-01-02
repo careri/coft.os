@@ -37,7 +37,7 @@ DATA_SLOT = "/*ELFINFO*/null"
 TRACE_SLOT = "/*TRACE*/null"
 LIVE_SLOT = "/*LIVE*/false"
 ISA_SLOT = "/*ISA*/null"
-JS_FILES = ("isa.js", "boot.js", "replay.js", "live.js")
+JS_FILES = ("isa.js", "boot.js", "replay.js", "tasks.js", "live.js")
 
 
 def script_safe_json(facts: dict) -> str:

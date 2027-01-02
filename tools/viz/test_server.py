@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Unit tests for server.py: monitor parsing, the Live state machine with a fake QEMU and gdb
-stub (temporary breakpoints for Step over, Step out and Run to; Animate; halt detection), the page cache, and the HTTP checks (token, Host, Content-Type, Origin, SSE). No QEMU needed."""
+stub (temporary breakpoints for Step over, Step out and Run to; Animate; halt detection), the process view (TASK_VIEW), the page cache, and the HTTP checks (token, Host, Content-Type, Origin, SSE). No QEMU needed."""
 
 import hashlib
 import http.client
 import json
+import re
+import struct
 import sys
 import tempfile
 import threading
@@ -15,6 +17,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import rsp  # noqa: E402
 import server  # noqa: E402
+import test_tasks  # noqa: E402
 
 INFO_REGISTERS = """CPU#0
 EAX=00000000 EBX=00000000 ECX=00000000 EDX=00000480
@@ -50,7 +53,8 @@ class Parsing(unittest.TestCase):
 
 class FakeGdb:
     def __init__(self, step_hangs=False, repeats=0, halt_at=None, step_signal=5, eflags=0x2,
-                 wait_signal=2):
+                 wait_signal=2, view=None):
+        self.view = view  # (physical address, bytes): what `xp /Nwx` reads there (TASK_VIEW)
         self.step_hangs = step_hangs
         self.halt_at = halt_at  # from this EIP on, `info registers` says HLT=1
         self.step_signal = step_signal
@@ -78,6 +82,13 @@ class FakeGdb:
             if self.halt_at is not None and self.eip >= self.halt_at:
                 return INFO_REGISTERS.replace("HLT=0", "HLT=1")
             return INFO_REGISTERS
+        words = re.fullmatch(r"xp /(\d+)wx (0x[0-9a-f]+)", command)
+        if words and self.view:
+            count, address = int(words.group(1)), int(words.group(2), 16)
+            base, data = self.view
+            values = [struct.unpack_from("<I", data, address - base + 4 * i)[0] for i in range(count)]
+            return "".join(f"{address + 16 * line:016x}: " + " ".join(f"0x{v:08x}" for v in values[4 * line:4 * line + 4]) + "\r\n"
+                           for line in range((count + 3) // 4))
         return XP
 
     def step(self, timeout=None):
@@ -165,7 +176,7 @@ FACTS = {"functions": [{"name": "f", "address": 0xFFFFFFF0, "instructions": [
 ]}], "kernel_ranges": [{"start": 0xFFFFFFF0, "end": 0xFFFFFFF8}]}
 
 
-def fake_live(**gdb_options):
+def fake_live(facts=FACTS, **gdb_options):
     sessions, gdbs = [], []
 
     def session():
@@ -176,7 +187,7 @@ def fake_live(**gdb_options):
         gdbs.append(FakeGdb(**gdb_options))
         return gdbs[-1]
 
-    live = server.Live(Path("/kernel"), session_factory=session, connect=connect, facts=lambda: FACTS)
+    live = server.Live(Path("/kernel"), session_factory=session, connect=connect, facts=lambda: facts)
     return live, sessions, gdbs
 
 
@@ -186,6 +197,29 @@ def wait_for(live, status, timeout=3):
         if time.monotonic() > deadline:
             raise AssertionError(f"state stayed {live.state['status']}, wanted {status}")
         time.sleep(0.01)
+
+
+class Tasks(unittest.TestCase):
+    def test_a_kernel_without_the_view(self):
+        live, _, _ = fake_live()
+        state = live.control("start")
+        self.assertIsNone(state["tasks"])
+        self.assertEqual(state["tasks_note"], "no TASK_VIEW in this kernel")
+
+    def test_the_view_is_read_at_each_stop(self):
+        facts = FACTS | {"symbols": [{"name": "TASK_VIEW", "address": 0xC0100000}]}
+        live, _, _ = fake_live(facts=facts, view=(0x100000, test_tasks.SAMPLE))
+        state = live.control("start")
+        self.assertIsNone(state["tasks_note"])
+        self.assertEqual([row["name"] for row in state["tasks"]["rows"]], ["kmain", "sh", "spin"])
+        self.assertEqual(state["tasks"]["sequence"], 7)
+
+    def test_a_bad_view_gives_a_note(self):
+        facts = FACTS | {"symbols": [{"name": "TASK_VIEW", "address": 0xC0100000}]}
+        live, _, _ = fake_live(facts=facts, view=(0x100000, test_tasks.table([], magic=0)))
+        state = live.control("start")
+        self.assertIsNone(state["tasks"])
+        self.assertIn("bad magic", state["tasks_note"])
 
 
 class LiveStates(unittest.TestCase):

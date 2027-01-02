@@ -174,7 +174,7 @@ sequenceDiagram
 
 | Command | Does |
 |---------|------|
-| `ps` | One line per task: ` id  state     ticks  name`, e.g. `  0  running      29  kmain` |
+| `ps` | The process view: one line per task, with the process's fields where there is one ([view.md](view.md)). It reads the tasks with `try_visit` |
 | `count [N]` | Two tasks, `count-a` and `count-b`, print `a 1` … `a N` and `b 1` … `b N` (N = 5 by default), 0.3 s apart. They busy-wait without yielding, so only the timer interleaves them |
 
 ## Tests
@@ -191,7 +191,7 @@ sequenceDiagram
 | `schedule_sets_esp0_and_passes_the_argument` | A task sees `esp0` = its own stack top and gets its argument (0x1234); back on task 0, `esp0` is the boot stack top |
 | `schedule_loads_the_tasks_cr3` | A task spawned in a new PD sees CR3 and `MAIN.cr3` = its PD; back on task 0 both are the kernel PD; the reap frees the PD and the stack |
 | `a_wait_queue_wakes_its_tasks` | Two tasks block on one queue: Blocked, never chosen; a wake with the condition still false puts them back to sleep; with it true both run to their end |
-| `the_report_lists_kmain` | `ps` has a `  0  running … kmain` line (not the tick column: its width changes) |
+| `try_visit_lists_kmain_first` | `try_visit` (the process view's way in) sees task 0, running, named kmain, first |
 | [`test_tasks.py`](../toolchain/test-tasks.md) | In QEMU: `count 20` interleaves, `ps` during and after, the uptime keeps growing for 10 s |
 
 ## Later

@@ -105,16 +105,18 @@ def script(lines: list[str]) -> str:
             f"const isaResult = isaRunChecks({json.dumps(sample)}, {json.dumps(cases)});\n")
 
 
-def run_node(node: str, source: str) -> dict:
-    out = subprocess.run([node, "-e", source + f"console.log({MARK!r} + JSON.stringify(isaResult));"],
+def run_node(node: str, source: str, result: str = "isaResult") -> dict:
+    """Run `source` in node; the JSON of its variable `result`."""
+    out = subprocess.run([node, "-e", source + f"console.log({MARK!r} + JSON.stringify({result}));"],
                          capture_output=True, text=True, timeout=60, check=True).stdout
     return json.loads(out.split(MARK, 1)[1])
 
 
-def run_chrome(chrome: str, source: str) -> dict:
+def run_chrome(chrome: str, source: str, result: str = "isaResult") -> dict:
+    """Run `source` in headless Chrome; the JSON of its variable `result`."""
     page = ("<!DOCTYPE html><meta charset='utf-8'><pre id='out'></pre><script>\n"
             + source.replace("</script", "<\\/script")
-            + f"document.getElementById('out').textContent = {MARK!r} + JSON.stringify(isaResult);\n"
+            + f"document.getElementById('out').textContent = {MARK!r} + JSON.stringify({result});\n"
             "</script>")
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "isa.html"
@@ -123,7 +125,7 @@ def run_chrome(chrome: str, source: str) -> dict:
                               f"--user-data-dir={tmp}/profile", "--dump-dom", path.as_uri()],
                              capture_output=True, text=True, timeout=120, check=True).stdout
     if MARK not in out:
-        raise AssertionError("isa.js did not finish in Chrome (a script error?)")
+        raise AssertionError("the script did not finish in Chrome (a script error?)")
     text = out.split(MARK, 1)[1].split("</pre>", 1)[0]
     return json.loads(text.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&"))
 

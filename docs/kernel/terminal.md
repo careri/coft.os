@@ -10,7 +10,9 @@ kmain's idle loop decodes every key, from the PS/2 keyboard and from COM1
 
 ```mermaid
 flowchart TD
-    key["decoded Key"] --> fg{"a foreground program?"}
+    key["decoded Key"] --> ctrlt{"Ctrl+T?"}
+    ctrlt -->|yes| view["view::report: ^T and the process view<br/>(at the kernel prompt: the prompt and line again)"]
+    ctrlt -->|no| fg{"a foreground program?"}
     fg -->|no| cl["CommandLine::key"]
     fg -->|yes| ctrlc{"Ctrl+C?"}
     ctrlc -->|yes| kill["process::interrupt: the end of the program<br/>(or the child it waits for) is asked"]
@@ -34,8 +36,9 @@ flowchart TD
 | Backspace | 0x08 |
 | Tab | `\t` |
 | Escape | 0x1B |
-| Ctrl+letter | 1–26, except Ctrl+C |
+| Ctrl+letter | 1–26, except Ctrl+C and Ctrl+T |
 | Ctrl+C | No byte: it ends the foreground program, or the child it waits for; a target in mode Byte (the shell at its prompt) gets 0x03 instead, through `push_byte` ([user-mode.md](user-mode.md#ctrlc)) |
+| Ctrl+T | No byte, whoever has the keys: kmain prints `^T` and the process view ([view.md](view.md)) |
 | Arrows | Nothing |
 
 The ring holds 64 bytes; a key that finds it full is dropped. `push(key)` adds the key's byte with

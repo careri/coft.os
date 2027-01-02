@@ -32,7 +32,7 @@
 //! to run.
 
 use core::arch::global_asm;
-use core::fmt::{self, Write};
+use core::fmt;
 
 use crate::frames::{self, Frame};
 use crate::paging::{self, PAGE_SIZE, WRITABLE};
@@ -64,13 +64,9 @@ pub enum State {
 }
 
 impl State {
-    fn name(self) -> &'static str {
-        match self {
-            State::Ready => "ready",
-            State::Running => "running",
-            State::Blocked => "blocked",
-            State::Exited => "exited",
-        }
+    /// The state's number in [`crate::view`]'s rows: 0 ready, 1 running, 2 blocked, 3 exited.
+    pub fn code(self) -> u32 {
+        self as u32
     }
 }
 
@@ -86,8 +82,6 @@ pub struct Name {
 }
 
 impl Name {
-    const EMPTY: Name = Name { bytes: [0; NAME_LENGTH], length: 0 };
-
     pub fn new(text: &str) -> Name {
         let mut length = text.len().min(NAME_LENGTH);
         while !text.is_char_boundary(length) {
@@ -492,23 +486,16 @@ pub fn others_ready() -> bool {
 }
 
 /// The `ps` command: one line per task.
-pub fn report(out: &mut dyn Write) -> fmt::Result {
-    // Copy first, print after: no lock held while writing (printing can take a while).
-    let mut rows = [(0u32, State::Ready, 0u32, Name::EMPTY); MAX_TASKS];
-    let count = without_interrupts(|| {
-        let guard = SCHEDULER.lock();
-        let mut count = 0;
-        for task in guard.as_ref().expect("tasks::init not called").tasks.iter().flatten() {
-            rows[count] = (task.id, task.state, task.ticks, task.name);
-            count += 1;
-        }
-        count
-    });
-    writeln!(out, " id  state     ticks  name")?;
-    for (id, state, ticks, name) in &rows[..count] {
-        writeln!(out, "{id:>3}  {:<8} {ticks:>6}  {name}", state.name())?;
+/// Call `visit(id, state, ticks, name)` for every task, in slot order. With interrupts off: it
+/// takes the scheduler lock with `try_lock` and returns `false` if it is taken (never, on one CPU,
+/// since every holder has interrupts off) or before [`init`].
+pub fn try_visit(mut visit: impl FnMut(u32, State, u32, &Name)) -> bool {
+    let Some(guard) = SCHEDULER.try_lock() else { return false };
+    let Some(scheduler) = guard.as_ref() else { return false };
+    for task in scheduler.tasks.iter().flatten() {
+        visit(task.id, task.state, task.ticks, &task.name);
     }
-    Ok(())
+    true
 }
 
 #[cfg(test)]
@@ -754,11 +741,12 @@ mod tests {
     }
 
     #[test_case]
-    fn the_report_lists_kmain() {
-        let mut text = crate::testing::Text::new();
-        report(&mut text).unwrap();
-        // Not the tick column: its width depends on how many ticks task 0 has had.
-        assert!(text.as_str().lines().any(|line| line.starts_with("  0  running ") && line.ends_with("  kmain")),
-                "{}", text.as_str());
+    fn try_visit_lists_kmain_first() {
+        let mut first = None;
+        assert!(without_interrupts(|| try_visit(|id, state, _, name| {
+            first.get_or_insert((id, state, Name::new(name.as_str())));
+        })));
+        let (id, state, name) = first.unwrap();
+        assert_eq!((id, state, name.as_str()), (0, State::Running, "kmain"));
     }
 }

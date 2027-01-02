@@ -217,7 +217,7 @@ Ports: master 0x20 (command) and 0x21 (data, the mask), slave 0xA0 and 0xA1.
 | 1 | A spurious IRQ7 or IRQ15? Count it in `SPURIOUS` and return | [Below](#spurious-irqs) |
 | 2 | EOI | First, not last: from step 11 the timer handler may switch to another task and come back much later. IF stays 0 until `iret`, so no new interrupt comes in between |
 | 3 | `COUNTS[irq]` + 1 | Per-line counts, for tests and debugging |
-| 4 | IRQ0: `pit::tick()`, then `tasks::preempt()`; IRQ1: `keyboard::interrupt()`; IRQ4: `serial::interrupt()` | The device's own work. `preempt` may switch to another task: the handler, with its frame on this task's stack, goes on when this task runs again ([tasks.md](tasks.md)) |
+| 4 | IRQ0: `view::tick(pit::tick())` (every 10 ticks a refresh of the process view, [view.md](view.md)), then `tasks::preempt()`; IRQ1: `keyboard::interrupt()`; IRQ4: `serial::interrupt()` | The device's own work. `preempt` may switch to another task: the handler, with its frame on this task's stack, goes on when this task runs again ([tasks.md](tasks.md)) |
 
 **Interrupt handlers take no lock that code with interrupts on may hold.** On one CPU, a handler
 waiting for a lock that the interrupted code holds waits forever. So the handlers only touch

@@ -31,9 +31,9 @@ Everything needed to compile the kernel and boot it in an emulator (step 0 in
 | [`tools/test_output.py`](../../tools/test_output.py) | Boots in QEMU, checks `kmain`'s lines on COM1 and in VGA memory | [test-output.md](test-output.md) |
 | [`tools/test_keyboard.py`](../../tools/test_keyboard.py) | Boots in QEMU, types keys through the monitor, checks the answer and the uptime | [test-keyboard.md](test-keyboard.md) |
 | [`tools/test_command_line.py`](../../tools/test_command_line.py) | Boots in QEMU, types commands over COM1 and the keyboard, checks the answers, `reboot` and `halt` | [test-command-line.md](test-command-line.md) |
-| [`tools/test_tasks.py`](../../tools/test_tasks.py) | Boots in QEMU: `count 20` prints from two tasks interleaved by the timer, `ps` during and after, the uptime keeps growing | [test-tasks.md](test-tasks.md) |
+| [`tools/test_tasks.py`](../../tools/test_tasks.py) | Boots in QEMU: `count 20` prints from two tasks interleaved by the timer, `ps` during and after, Ctrl+T at the prompt, the uptime keeps growing | [test-tasks.md](test-tasks.md) |
 | [`tools/test_user.py`](../../tools/test_user.py) | Boots in QEMU: `run` each user program; hello prints, badptr gets −EFAULT, cli/port/kmem are killed, the kernel goes on | [test-user.md](test-user.md) |
-| [`tools/test_shell.py`](../../tools/test_shell.py) | Boots in QEMU: `run sh`, then lines at the shell's prompt: programs, exit codes, errors, Ctrl+C, Backspace, `help`, `exit` | [test-shell.md](test-shell.md) |
+| [`tools/test_shell.py`](../../tools/test_shell.py) | Boots in QEMU: `run sh`, then lines at the shell's prompt: programs, exit codes, errors, Ctrl+C, Ctrl+T while `spin` runs, Backspace, `help`, `exit` | [test-shell.md](test-shell.md) |
 | [`tools/test_paging.py`](../../tools/test_paging.py) | Boots in QEMU: the kernel runs high, a stack overflow into the guard page gives a logged #DF, `peek` of an unmapped page a logged #PF | [test-paging.md](test-paging.md) |
 | [`tools/viz/`](../../tools/viz) | The boot visualiser: start page, recorded replay, live control of QEMU | [visualiser.md](visualiser.md) |
 | [`.gitignore`](../../.gitignore) | Keeps `target/` (build output), `tmp/` (local notes) and `__pycache__/` out of git | — |

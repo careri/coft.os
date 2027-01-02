@@ -80,8 +80,13 @@
               <input id="live-type-text" class="mono" maxlength="255" placeholder="type into COM1, Enter sends the line">
               <button id="live-type-send" type="submit">Send</button>
               <button id="live-type-ctrl-c" type="button" title="byte 0x03">Ctrl+C</button>
+              <button id="live-type-ctrl-t" type="button" title="byte 0x14: the kernel prints the process view">Ctrl+T</button>
             </form>
           </div>
+        </div>
+        <div class="live-tasks">
+          <h3>Tasks <span id="live-tasks-note" class="muted"></span></h3>
+          <table id="live-tasks" class="tasks mono"></table>
         </div>
       </div>
     </section>

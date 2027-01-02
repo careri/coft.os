@@ -53,6 +53,7 @@ connection, so an unread body is never read as the next request.
 | `rate` | Animate's steps per second (also kept while paused, for the slider) |
 | `kernel_sha256` | SHA-256 of the kernel file at Start. The page compares it with its own kernel and shows "kernel changed since Start: Reset to load it" after a rebuild |
 | `vga`, `com1` | The 2000 VGA cells (monitor `xp` at 0xB8000, physical, so it keeps working once paging maps the kernel high) and COM1 so far |
+| `tasks`, `tasks_note` | The kernel's process view, read from `TASK_VIEW` with `xp` (tasks.py), or `null` and why not ([tasks.md](tasks.md)) |
 
 ## Actions
 
@@ -129,6 +130,7 @@ that do not fit the state are disabled and drawn faded (the server checks again)
 | "Run to this function" (disassembly panel header, live page only) | `run_to` with the shown function's entry | paused |
 | COM1 field under the COM1 output: Enter or Send | `type` with the line and `\r` (Enter, as a terminal sends it); the field keeps its focus, so one line follows another | paused, running, animating |
 | Ctrl+C (next to the field) | `type` with the byte 0x03: ends the foreground program, or `^C` in the shell | paused, running, animating |
+| Ctrl+T (next to Ctrl+C) | `type` with the byte 0x14: the kernel prints the process view on the screen and COM1 ([view.md](../kernel/view.md)) | paused, running, animating |
 
 Under the buttons, a status row of fields: `QEMU` (the state with the stop reason, or "animating at
 20/s"), `CPU` ("halted (hlt)" or "executing") and, while running, `Refreshed` (the time of the last
@@ -137,12 +139,16 @@ instruction-map warning, "kernel changed since Start", and, while paused outside
 hint to Run to `_start` first (from the reset vector the firmware is millions of instructions,
 hours at 50 steps a second). QEMU runs with COM1 on a socket as well (`serial_socket=True`), which `type` writes to. Text typed while paused waits in QEMU until the kernel runs; the note says so. The field takes 255 characters, but a user program reads keys through the kernel's 64-byte key ring ([terminal.md](../kernel/terminal.md)): a longer line sent at once to a running program loses the bytes that do not fit, without a message. The kernel command line reads each key at once and is not affected.
 
+Under the outputs, the Tasks panel: the kernel's process view from the state's `tasks`, one row per
+task, the running one in the accent colour and rows that changed since the last state shaded
+([tasks.md](tasks.md)).
+
 A refused action (409) shows its reason on the last line, for example
 why Step out cannot work here.
 
 ## Tests
 
-`tools/viz/test_server.py` (68 tests, no QEMU): `info registers` and `xp` parsing; the `Live`
+`tools/viz/test_server.py` (74 tests, no QEMU): `info registers` and `xp` parsing; the process view (no symbol, rows read, a bad magic); the `Live`
 state machine with a fake session and gdb stub (start at the reset vector, refused actions, step,
 run + pause, a step that does not end, reset and stop, a lost connection, any failure in Start,
 the kernel hash, listeners); temporary breakpoints (Step over a call and anything else, no

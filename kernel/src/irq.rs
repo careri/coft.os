@@ -3,9 +3,10 @@
 //! **Interrupt handlers take no lock that code with interrupts on may hold.** On one CPU, a handler
 //! that waits for a lock the interrupted code holds would wait forever. So the handlers here touch
 //! atomics (the tick count) and the lock-free ring buffers of the keyboard and COM1; all printing
-//! happens in `kmain`'s idle loop. The one lock, from step 11: the timer calls `tasks::preempt`,
-//! which takes the scheduler lock. Every other holder has interrupts off, so the handler can never
-//! find it taken.
+//! happens in `kmain`'s idle loop. The locks: the timer calls `tasks::preempt` (step 11), which
+//! takes the scheduler lock, and every 10 ticks `view::tick`, which takes the scheduler and the
+//! process table with `try_lock`. Every other holder has interrupts off, so the handler can never
+//! find them taken.
 
 use core::sync::atomic::{AtomicU32, Ordering};
 
@@ -32,7 +33,7 @@ pub fn handle(irq: u32) {
     COUNTS[irq as usize].fetch_add(1, Ordering::Relaxed);
     match irq {
         pic::TIMER => {
-            pit::tick();
+            crate::view::tick(pit::tick());
             crate::tasks::preempt(); // may switch tasks: this handler resumes when this task runs again
         }
         pic::KEYBOARD => keyboard::interrupt(),

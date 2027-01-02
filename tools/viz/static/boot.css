@@ -167,3 +167,10 @@ button:not(:disabled):hover { border-color: var(--muted); }
 .live-status dd { margin: 0; }
 .live-notes { font-size: 13px; margin-bottom: 8px; }
 .live-notes > div { margin: 2px 0; }
+.live-tasks { margin-top: 12px; }
+.tasks { border-collapse: collapse; font-size: 12px; }
+.tasks th { text-align: left; color: var(--muted); font-weight: normal; padding: 1px 10px 1px 0; }
+.tasks td { padding: 1px 10px 1px 0; }
+.tasks td:nth-child(1), .tasks td:nth-child(2), .tasks td:nth-child(4), .tasks td:nth-child(7), .tasks td:nth-child(8) { text-align: right; }
+.tasks tr.running td { color: var(--accent); }
+.tasks tr.changed td, .tasks tr.new td { background: var(--panel); }

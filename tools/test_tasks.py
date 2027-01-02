@@ -11,12 +11,14 @@ types over COM1:
   * `ps` while they run: kmain, count-a and count-b
   * after both reached 20: `ps` again (only kmain: the others exited and were reaped), and,
     10 s after the first, `uptime` (it grew by about the time that passed: the timer kept running)
+  * `ab`, then Ctrl+T (0x14): `^T`, the process view (kmain), then the prompt and `ab` again;
+    Ctrl+C drops the line
 
 The task lines arrive between prompts and echoed keys, so they are matched by pattern anywhere in
 the COM1 text, never by position.
 
 Checks: all 40 lines arrive, in order per task; they interleave (the first `b` line comes before
-the last `a` line); `ps` lists the three tasks, then only kmain; the uptime grew by at least the
+the last `a` line); `ps` lists the three tasks, then only kmain; Ctrl+T shows the view and the typed line again; the uptime grew by at least the
 wall-clock time minus 2 s over at least 10 s.
 
 Exits 0 if all checks pass, 1 if a check fails, 2 if the kernel or a tool is missing.
@@ -33,7 +35,10 @@ LINES = 20
 # A task line can follow the prompt on its row ("> a 1"): the prompt has no line end.
 COUNT_LINE = re.compile(r"^(?:> )?([ab]) (\d+)$", re.MULTILINE)
 RUN_FOR = 10  # seconds from the first `uptime` to the last: "ticks keep coming for many seconds"
-PS_ROW = re.compile(r"^\s*(\d+)\s+(running|ready|exited)\s+(\d+)\s+(\S+)$", re.MULTILINE)
+# A row of the process view (`ps`, Ctrl+T): pid, ppid, state, ticks, name, cwd, files, waits.
+PS_ROW = re.compile(r"^\s*(?P<pid>\d+)\s+(?P<ppid>\d+|-)\s+(?P<state>ready|running|blocked|exited)\s+(?P<ticks>\d+)"
+                    r"\s+(?P<name>\S+)\s+(?P<cwd>\S+)\s+(?P<files>\d+|-)\s+(?P<waits>\d+|-)\s*$", re.MULTILINE)
+PS_HEADER = " pid ppid state      ticks  name"
 UPTIME = re.compile(r"uptime (\d+) s \(\d+ ticks\)")
 
 
@@ -42,11 +47,28 @@ def uptime(session: QemuSession) -> int | None:
     return int(found[0].group(1)) if found else None
 
 
+def ps_rows(text: str) -> list[dict[str, str]]:
+    """The rows of the process view found anywhere in `text`, as dicts of the columns."""
+    return [m.groupdict() for m in PS_ROW.finditer(text)]
+
+
 def ps_names(session: QemuSession) -> list[str]:
     """The task names in the answer to `ps`, found anywhere between the command and the next prompt."""
     before = len(session.serial_output())
     answer(session, typed(session, "ps\r"))
-    return [m.group(4) for m in PS_ROW.finditer(session.serial_output()[before:])]
+    return [row["name"] for row in ps_rows(session.serial_output()[before:])]
+
+
+def ctrl_t_at_the_prompt(session: QemuSession) -> str:
+    """Type `ab`, then Ctrl+T: the COM1 text until the prompt and `ab` are shown again."""
+    before = session.serial_output()
+    session.serial_write("ab")
+    session.wait_for_serial(lambda text: "ab" in text[len(before):], "the echo of ab")
+    session.serial_write("\x14")
+    after = session.wait_for_serial(lambda text: "> ab" in text[len(before) + 2:], "the prompt and ab again")
+    session.serial_write("\x03")  # drop the line
+    session.wait_for_serial(lambda text: "^C" in text[len(after):], "^C")
+    return after[len(before):]
 
 
 def test() -> int:
@@ -64,6 +86,7 @@ def test() -> int:
             f"a {LINES} and b {LINES}", timeout=30)
         time.sleep(0.5)  # the exited tasks are reaped at the next tick
         after = ps_names(session)
+        ctrl_t = ctrl_t_at_the_prompt(session)  # after the count lines: nothing prints in between
         time.sleep(max(0.0, RUN_FOR - (time.monotonic() - start_wall)))
         end_up, end_wall = uptime(session), time.monotonic()
         serial = session.serial_output()
@@ -81,6 +104,9 @@ def test() -> int:
         "count: the two tasks interleave (switched by the timer)": interleaved,
         "ps while counting: kmain, count-a, count-b": sorted(running) == ["count-a", "count-b", "kmain"],
         "ps after: only kmain": after == ["kmain"],
+        "Ctrl+T at the prompt: ^T, the view (kmain), then the prompt and the typed text":
+            ctrl_t.startswith("ab^T\n" + PS_HEADER) and ctrl_t.endswith("\n> ab")
+            and [row["name"] for row in ps_rows(ctrl_t)] == ["kmain"],
         f"uptime grew by the time passed ({elapsed:.1f} s), ticks kept coming":
             grew is not None and elapsed >= RUN_FOR and grew >= elapsed - 2,
     })

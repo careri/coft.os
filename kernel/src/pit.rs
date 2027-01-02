@@ -34,9 +34,9 @@ pub fn init() {
     }
 }
 
-/// IRQ0. Only an atomic: interrupt handlers take no locks.
-pub fn tick() {
-    TICKS.fetch_add(1, Ordering::Relaxed);
+/// IRQ0. Only an atomic: interrupt handlers take no locks. Returns the new tick count.
+pub fn tick() -> u32 {
+    TICKS.fetch_add(1, Ordering::Relaxed).wrapping_add(1)
 }
 
 /// The channel's status byte (read-back command 0xE2: status only, channel 0): its mode and

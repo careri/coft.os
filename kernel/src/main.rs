@@ -46,6 +46,7 @@ mod terminal;
 mod testing;
 mod tss;
 mod user;
+mod view;
 mod vga;
 
 use core::arch::asm;
@@ -157,7 +158,15 @@ fn idle() -> ! {
         for key in keys.into_iter().flatten() {
             // Asked again per key: `run` in the command line may just have made a program the
             // foreground one.
-            if let Some(pid) = terminal::foreground() {
+            if key == input::Key::Control(b't') {
+                // The process view, whoever has the keys: never a byte for a program.
+                if terminal::foreground().is_some() {
+                    println!("^T");
+                    let _ = view::report(&mut console::Console);
+                } else {
+                    command_line.show_tasks();
+                }
+            } else if let Some(pid) = terminal::foreground() {
                 if key == input::Key::Control(b'c') {
                     process::interrupt(pid); // the program, or the child it waits for, ends
                 } else {

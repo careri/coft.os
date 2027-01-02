@@ -594,6 +594,16 @@ mod tests {
         wait_for_state(parent, tasks::State::Blocked); // in `wait` for spin
         let target = process::interrupt(parent);
         assert_ne!(target, parent, "the child it waits for");
+        // The process view (Ctrl+T) shows both, the parent waiting for spin.
+        use alloc::string::ToString;
+        let mut view = alloc::string::String::new();
+        crate::view::report(&mut view).unwrap();
+        let row = |pid: u32| view.lines().find(|line| line.split_whitespace().next() == Some(pid.to_string().as_str()));
+        let parent_row: alloc::vec::Vec<&str> = row(parent).expect("parent listed").split_whitespace().collect();
+        assert_eq!((parent_row[1], parent_row[2], parent_row[4], parent_row[5]), ("-", "blocked", "parent", "/"), "{view}");
+        assert_eq!(parent_row[7], target.to_string(), "waits for spin: {view}");
+        let spin_row: alloc::vec::Vec<&str> = row(target).expect("spin listed").split_whitespace().collect();
+        assert_eq!((spin_row[1], spin_row[4], spin_row[7]), (parent.to_string().as_str(), "spin", "-"), "{view}");
         wait(parent);
         assert_eq!(exit_of(parent), Some(Exit::Code(200)), "wait gave killed, Ctrl+C (0)");
         assert_eq!(exit_of(target), Some(Exit::Killed(0)));

@@ -32,6 +32,10 @@ One entry per process, at most 64 (`MAX_TASKS`), in a spin lock taken with inter
 | `on_interrupt` | `Mode::Kill` (the default) or `Mode::Byte`: what Ctrl+C does when this process is the target. Set by syscall 8 through `set_mode` (step 14) |
 | `cwd` | The current directory: its inode number and its absolute path text (below, step 16) |
 
+`try_visit(visit)` hands each entry to the process view as an `Info` (pid, parent, open files,
+`waits_for`, cwd text, zombie or not), with `try_lock` and interrupts off, for Ctrl+T, `ps` and the
+visualiser ([view.md](view.md)).
+
 ## File descriptors
 
 A process never names a file or the screen directly in `read` and `write`: it names an fd, a

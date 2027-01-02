@@ -8,7 +8,8 @@ qemu_session.py); Run, Pause, Step, Step over, Step out, Run to, Reset and Stop 
 the gdb Remote Serial Protocol (rsp.py). Step over, Step out and Run to continue to a temporary
 breakpoint, which is removed at the next stop. Step out finds the return address with a static pass
 over the function's code (stackdelta.py). On each stop the server reads the registers, the CS base and HLT flag
-(`info registers`), the VGA screen (`xp`, physical) and COM1, and pushes them to every open page
+(`info registers`), the VGA screen (`xp`, physical), COM1 and the kernel's process view
+(`TASK_VIEW`, tasks.py), and pushes them to every open page
 over Server-Sent Events. While running, the same is read and pushed at each halt check (every
 HALT_POLL seconds), with `sampled_at`, so the page follows a kernel that never stops.
 
@@ -59,6 +60,7 @@ import ext2info  # noqa: E402
 import fs_page  # noqa: E402
 import rsp  # noqa: E402
 import stackdelta  # noqa: E402
+import tasks  # noqa: E402
 from qemu_session import QemuSession, SessionError, SetupError  # noqa: E402
 
 DEFAULT_PORT = 8486
@@ -125,6 +127,9 @@ class CodeMap:
                 self.function_of[instruction["address"]] = function
         # Addresses right after a call: the only values a return address can have.
         self.after_call = {i["address"] + i["length"] for i in self.instructions.values() if i["kind"] == "call"}
+        # The process view's table (kernel/src/view.rs), read at each stop for the Tasks panel.
+        symbols = facts.get("symbols", []) if facts else []
+        self.task_view = next((s["address"] for s in symbols if s["name"] == tasks.SYMBOL), None)
         ranges = facts.get("kernel_ranges") if facts else None
         self.kernel_ranges = [(r["start"], r["end"]) for r in ranges] if ranges else []
 
@@ -620,6 +625,7 @@ class Live:
         top = (info["segments"]["ss"]["base"] + registers["esp"]) & 0xFFFFFFFF
         words = parse_xp(gdb.monitor(f"x /{STACK_WORDS}wx {top:#x}"), 4)
         stack = [{"address": top + 4 * i, "value": words.get(top + 4 * i)} for i in range(STACK_WORDS)]
+        task_view, tasks_note = self._read_tasks(gdb)
         return {
             "status": status, "stop": stop, "note": None,
             "registers": registers, "segments": info["segments"], "halted": info["halted"],
@@ -629,7 +635,21 @@ class Live:
             "kernel_sha256": self.kernel_sha256,
             "warning": self.code_problem,
             "rate": self.rate,
+            "tasks": task_view, "tasks_note": tasks_note,
         }
+
+    def _read_tasks(self, gdb: rsp.RspClient) -> tuple[dict | None, str | None]:
+        """The process view (tasks.py), or None and why not."""
+        if self.code.task_view is None:
+            return None, f"no {tasks.SYMBOL} in this kernel"
+
+        def read_words(address: int, count: int) -> dict[int, int]:
+            return parse_xp(gdb.monitor(f"xp /{count}wx {address:#x}"), 4)
+
+        try:
+            return tasks.read(read_words, self.code.task_view), None
+        except tasks.ViewError as error:
+            return None, str(error)
 
 
 class PageCache:

@@ -77,10 +77,12 @@ function initLive() {
     return r ? r.name : "";
   }
 
-  // COM1 input: a line and Enter ("\r", as a terminal sends it), or Ctrl+C (byte 0x03).
+  // COM1 input: a line and Enter ("\r", as a terminal sends it), Ctrl+C (byte 0x03) or Ctrl+T
+  // (0x14: the kernel prints its process view).
   const typeForm = document.getElementById("live-type");
   const typeText = document.getElementById("live-type-text");
-  const typeControls = [typeText, document.getElementById("live-type-send"), document.getElementById("live-type-ctrl-c")];
+  const typeControls = [typeText, document.getElementById("live-type-send"), document.getElementById("live-type-ctrl-c"),
+                        document.getElementById("live-type-ctrl-t")];
   typeForm.addEventListener("submit", async (event) => {
     event.preventDefault();
     const line = typeText.value;
@@ -89,6 +91,20 @@ function initLive() {
     typeText.focus();
   });
   document.getElementById("live-type-ctrl-c").addEventListener("click", () => control({action: "type", text: "\x03"}));
+  document.getElementById("live-type-ctrl-t").addEventListener("click", () => control({action: "type", text: "\x14"}));
+
+  // The Tasks panel (tasks.js): rows marked against the last view shown.
+  let shownTasks = null;
+  function renderTasks(state) {
+    document.getElementById("live-tasks-note").textContent = state.tasks_note ? "· " + state.tasks_note : "";
+    const table = document.getElementById("live-tasks");
+    if (!state.tasks) { table.replaceChildren(); shownTasks = null; return; }
+    const header = el("tr", {}, ...TASK_COLUMNS.map((column) => el("th", {}, column)));
+    const rows = taskRows(state.tasks, shownTasks).map((row) =>
+      el("tr", {class: row.classes.join(" ")}, ...row.cells.map((cell) => el("td", {}, cell))));
+    table.replaceChildren(header, ...rows);
+    shownTasks = state.tasks;
+  }
 
   liveRunTo = (address) => control({action: "run_to", address});
   liveCanRunTo = () => !busy && last.status === "paused";
@@ -169,6 +185,7 @@ function initLive() {
         : null)));
 
     renderVga(document.getElementById("live-vga"), state.vga);
+    renderTasks(state);
     document.getElementById("live-com1").textContent = state.com1;
     const onBar = state.pc >= kStart && state.pc < kEnd;
     marker.hidden = !onBar;

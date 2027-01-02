@@ -27,7 +27,8 @@ The kernel binary itself, step by step (see [steps.md](../steps.md)).
 | [`kernel/src/frames.rs`](../../kernel/src/frames.rs) | The frame allocator: 4 KiB frames from a bitmap, `alloc`/`free`, the `mem` report | [frames.md](frames.md) |
 | [`kernel/src/paging.rs`](../../kernel/src/paging.rs) | Paging: the kernel page directory, the direct map, read-only code, the guard page, `map`/`unmap`/`translate` | [paging.md](paging.md) |
 | [`kernel/src/heap.rs`](../../kernel/src/heap.rs), [`heap/free_list.rs`](../../kernel/src/heap/free_list.rs), [`heap/bump.rs`](../../kernel/src/heap/bump.rs) | The kernel heap: the window at 0xF0000000, the global allocator, growth; the free list; the bump allocator (tests only) | [heap.md](heap.md) |
-| [`kernel/src/tasks.rs`](../../kernel/src/tasks.rs) | Kernel tasks: the table, `switch_stacks`, `task_entry`, spawn/yield/exit, the round-robin scheduler, `ps` | [tasks.md](tasks.md) |
+| [`kernel/src/tasks.rs`](../../kernel/src/tasks.rs) | Kernel tasks: the table, `switch_stacks`, `task_entry`, spawn/yield/exit, the round-robin scheduler, `try_visit` | [tasks.md](tasks.md) |
+| [`kernel/src/view.rs`](../../kernel/src/view.rs) | The process view: Ctrl+T, `ps`, the `TASK_VIEW` table the visualiser reads | [view.md](view.md) |
 | [`kernel/src/ata.rs`](../../kernel/src/ata.rs) | The ATA disk driver: the primary master, PIO, polling; `init` (IDENTIFY), `read` a sector | [ata.md](ata.md) |
 | [`kernel/src/ext2.rs`](../../kernel/src/ext2.rs) | The ext2 file system, read-only: superblock, inodes, block pointers, directories, `lookup`, `lookup_from`, `getdents` records, `struct stat`, `Inode::read_at` | [ext2.md](ext2.md) |
 | [`kernel/src/terminal.rs`](../../kernel/src/terminal.rs) | Keys for user programs (fd 0): the input ring, the foreground program, the blocking `read` | [terminal.md](terminal.md) |

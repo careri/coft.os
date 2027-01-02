@@ -15,6 +15,8 @@ socket, types `run sh` at the kernel prompt `> `, then talks to the shell's prom
     `cd hello.txt`: not a directory; `cd bin`, `cd` (no argument), `pwd`: `/`
   * `stat /bin/hello`: one line, a file with mode 0755, owner 0
   * `spin`, then Ctrl+C once it prints its line: `spin killed: Ctrl+C`, the shell's prompt again
+  * `spin`, then Ctrl+T (0x14): `^T` and the process view: `sh` blocked, waiting for spin; spin's
+    parent is sh, its cwd `/`. Ctrl+C then kills spin as before
   * Ctrl+C at the prompt: `^C` and a new prompt; `ab` then Ctrl+C: the line is dropped, and Enter
     then runs nothing
   * `ab`, Backspace, `c`, Enter: runs `ac` (`sh: ac: not found`)
@@ -30,7 +32,7 @@ import sys
 
 from qemu_session import QemuSession, kernel_path, main_wrapper
 from test_command_line import PROMPT, boot, check
-from test_tasks import ps_names
+from test_tasks import ps_names, ps_rows
 from test_user import PROGRAMS, ROOT, SPINNING
 
 SH_PROMPT = "$ "
@@ -64,6 +66,21 @@ def shell(session: QemuSession, text: str, prompts: int = 1, wait_for: str | Non
     else:
         type_text(session, text)
     after = session.wait_for_serial(lambda out: out.count(SH_PROMPT) >= count + prompts, f"shell prompt after {text!r}")
+    return after[len(before):]
+
+
+def ctrl_t_while_spinning(session: QemuSession) -> str:
+    """`spin`, then Ctrl+T once it spins, then Ctrl+C once the view is there: the COM1 text until
+    the shell's next prompt."""
+    before = session.serial_output()
+    count = before.count(SH_PROMPT)
+    type_text(session, "spin\r")
+    session.wait_for_serial(lambda out: SPINNING in out[len(before):], SPINNING)
+    session.serial_write("\x14")
+    session.wait_for_serial(lambda out: {"sh", "spin"} <= {row["name"] for row in ps_rows(out[len(before):])},
+                            "the process view with sh and spin")
+    session.serial_write("\x03")
+    after = session.wait_for_serial(lambda out: out.count(SH_PROMPT) >= count + 1, "shell prompt after spin")
     return after[len(before):]
 
 
@@ -104,6 +121,7 @@ def test() -> int:
             "pwd after cd": shell(session, "pwd\r"),
             "stat": shell(session, "stat /bin/hello\r"),
             "spin": shell(session, "spin\r\x03", wait_for=SPINNING),
+            "ctrl-t": ctrl_t_while_spinning(session),
             "ctrl-c": shell(session, "\x03"),
             "ab ctrl-c": shell(session, "ab\x03\r", prompts=2),
             "backspace": shell(session, "ab\x08c\r"),
@@ -119,6 +137,8 @@ def test() -> int:
         processes = ps_names(session)
         serial = session.serial_output()
 
+    view = {row["name"]: row for row in ps_rows(out["ctrl-t"])}
+    sh_row, spin_row = view.get("sh", {}), view.get("spin", {})
     help_programs = next((line for line in lines(out["help"]) if line.startswith("programs:")), "").split()[1:]
     checks = {
         "ls: the entries of /, then [3]": lines(out["ls"]) == ROOT + [f"[{len(ROOT)}]"],
@@ -146,6 +166,12 @@ def test() -> int:
             (lines(out["stat"]) or [""])[0]) is not None and len(lines(out["stat"])) == 1,
         "spin + Ctrl+C: killed, no code": "spin killed: Ctrl+C" in out["spin"]
                                           and not any(line.startswith("[") for line in lines(out["spin"])),
+        "spin + Ctrl+T: ^T, then the view": "\n^T\n pid ppid state" in out["ctrl-t"],
+        "Ctrl+T: sh is blocked, waiting for spin; spin's parent is sh, cwd /":
+            sh_row.get("state") == "blocked" and sh_row.get("waits") == spin_row.get("pid")
+            and spin_row.get("ppid") == sh_row.get("pid") and spin_row.get("cwd") == "/"
+            and spin_row.get("state") in ("running", "ready"),
+        "Ctrl+T does not reach spin; Ctrl+C then kills it": "spin killed: Ctrl+C" in out["ctrl-t"],
         "Ctrl+C at the prompt: ^C, new prompt": out["ctrl-c"] == "^C\n" + SH_PROMPT,
         "ab + Ctrl+C: dropped, Enter runs nothing": out["ab ctrl-c"] == "ab^C\n" + SH_PROMPT + "\n" + SH_PROMPT,
         "ab, Backspace, c: runs ac": lines(out["backspace"]) == ["sh: ac: not found"],
