@@ -29,19 +29,19 @@ The kernel binary itself, step by step (see [steps.md](../steps.md)).
 | [`kernel/src/heap.rs`](../../kernel/src/heap.rs), [`heap/free_list.rs`](../../kernel/src/heap/free_list.rs), [`heap/bump.rs`](../../kernel/src/heap/bump.rs) | The kernel heap: the window at 0xF0000000, the global allocator, growth; the free list; the bump allocator (tests only) | [heap.md](heap.md) |
 | [`kernel/src/tasks.rs`](../../kernel/src/tasks.rs) | Kernel tasks: the table, `switch_stacks`, `task_entry`, spawn/yield/exit, the round-robin scheduler, `try_visit` | [tasks.md](tasks.md) |
 | [`kernel/src/view.rs`](../../kernel/src/view.rs) | The process view: Ctrl+T, `ps`, the `TASK_VIEW` table the visualiser reads | [view.md](view.md) |
-| [`kernel/src/ata.rs`](../../kernel/src/ata.rs) | The ATA disk driver: the primary master, PIO, polling; `init` (IDENTIFY), `read` a sector | [ata.md](ata.md) |
-| [`kernel/src/ext2.rs`](../../kernel/src/ext2.rs) | The ext2 file system, read-only: superblock, inodes, block pointers, directories, `lookup`, `lookup_from`, `getdents` records, `struct stat`, `Inode::read_at` | [ext2.md](ext2.md) |
+| [`kernel/src/ata.rs`](../../kernel/src/ata.rs) | The ATA disk driver: the primary master, PIO, polling; `init` (IDENTIFY), `read` and `write` a sector, `flush` | [ata.md](ata.md) |
+| [`kernel/src/ext2.rs`](../../kernel/src/ext2.rs) | The ext2 file system: superblock, inodes, block pointers, directories, `lookup`, `getdents` records, `struct stat`; from step 17 writing: allocation, `write_at`, `truncate`, `create`, `mkdir`, `rmdir`, `unlink`, the `FS` sleep lock | [ext2.md](ext2.md) |
 | [`kernel/src/terminal.rs`](../../kernel/src/terminal.rs) | Keys for user programs (fd 0): the input ring, the foreground program, the blocking `read` | [terminal.md](terminal.md) |
 | [`kernel/src/user.rs`](../../kernel/src/user.rs) | User programs: load from the disk, enter ring 3 (`iret`), exit, kill on an exception, free; `check_range`; `run` | [user-mode.md](user-mode.md) |
 | [`kernel/src/syscall.rs`](../../kernel/src/syscall.rs) | `int 0x80`: `exit`, `write`, `read`, `open`, `close`, `exec`, `wait`, `interrupt_mode`, `chdir`, `getcwd`, `getdents`, `stat`, `fstat`, `lseek` | [syscalls.md](syscalls.md) |
 | [`kernel/src/process.rs`](../../kernel/src/process.rs) | Processes: the table, fds, the cwd, spawn, exit and zombies, `wait`, `seek` | [process.md](process.md) |
 | [`kernel/src/path.rs`](../../kernel/src/path.rs) | Path text: `join` a path to the cwd, normalized | [path.md](path.md) |
 | [`kernel/src/elf.rs`](../../kernel/src/elf.rs) | Checks a user program's ELF, lists its `PT_LOAD` segments | [elf.md](elf.md) |
-| [`kernel/src/port.rs`](../../kernel/src/port.rs) | `inb`/`outb`, `insw`: I/O port access | [ports.md](ports.md) |
-| [`kernel/src/sync.rs`](../../kernel/src/sync.rs) | `SpinLock<T>` for global state; `without_interrupts`; `CpuShared<T>` for tables the CPU writes (GDT, IDT, TSS) | [spin-lock.md](spin-lock.md) |
+| [`kernel/src/port.rs`](../../kernel/src/port.rs) | `inb`/`outb`, `insw`/`outsw`: I/O port access | [ports.md](ports.md) |
+| [`kernel/src/sync.rs`](../../kernel/src/sync.rs) | `SpinLock<T>` for global state; `SleepLock<T>`, whose waiters sleep (ext2); `without_interrupts`; `CpuShared<T>` for tables the CPU writes (GDT, IDT, TSS) | [spin-lock.md](spin-lock.md) |
 | [`kernel/src/serial.rs`](../../kernel/src/serial.rs) | COM1 (16550 UART): sending, `serial_println!`, receiving on IRQ4 | [serial.md](serial.md) |
 | [`kernel/src/vga.rs`](../../kernel/src/vga.rs) | VGA text screen: cursor, wrapping, scrolling, colours | [vga.md](vga.md) |
-| [`kernel/src/rtc.rs`](../../kernel/src/rtc.rs) | CMOS real-time clock: the date and time | [rtc.md](rtc.md) |
+| [`kernel/src/rtc.rs`](../../kernel/src/rtc.rs) | CMOS real-time clock: the date and time; `now()`, the Unix time for inode times | [rtc.md](rtc.md) |
 | [`kernel/src/testing.rs`](../../kernel/src/testing.rs) | Test builds only: runs every `#[test_case]`, reports through QEMU's exit code | [testing.md](testing.md) |
 | [`kernel/src/console.rs`](../../kernel/src/console.rs) | `print!`/`println!` to both outputs, panic messages | [console.md](console.md) |
 

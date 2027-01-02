@@ -21,6 +21,11 @@ range of *ports*, reached only with `in` and `out`. Devices from the original PC
 | `outb(port, value)` | `out dx, al` | Write one byte to a port |
 | `inb(port) -> u8` | `in al, dx` | Read one byte from a port |
 | `insw(port, &mut [u8])` | `rep insw` | Read `len / 2` 16-bit values from a port into the buffer: an ATA sector |
+| `outsw(port, &[u8])` | `rep outsw` | Write `len / 2` 16-bit values from the buffer to a port: an ATA sector (step 17) |
+
+`rep outsw` reads from DS:ESI, but LLVM keeps ESI for itself on i386 and refuses it as an `asm!`
+operand. So the pointer comes in any register, `xchg esi, {source}` swaps it in (the register now
+holds ESI's old value), and `mov esi, {source}` puts the old value back after the copy.
 
 All are `unsafe`: what a port does depends on the device. A write can reprogram hardware, and even
 a read can have side effects (reading a UART's data port removes the byte from its buffer).

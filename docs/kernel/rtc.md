@@ -43,12 +43,27 @@ flowchart TD
 | The year register has two digits | 2000 + year. The century register is not standard |
 | No clock, or UIP never clears | After 1 000 000 polls, `read()` gives `None`; `kmain` prints `Time: RTC not ready` |
 
+## Unix time (step 17)
+
+ext2 stores times as seconds since 1970-01-01 00:00 UTC. Reading the chip is slow (the wait for
+UIP), so the time is read once:
+
+| Function | What |
+|----------|------|
+| `DateTime::unix_seconds()` | The date as Unix seconds: the days of the years since 1970 (leap years: divisible by 4, not by 100 unless by 400), of the months before, the day, then the time. Years 1970–2105 (a `u32`) |
+| `remember_boot_time()` | Once, in `kmain` after `tasks::init`: the RTC's Unix time less the uptime, kept as the time at tick 0 |
+| `now()` | The boot time plus the ticks since divided by 100 ([pit.md](pit.md)); 0 if there was no clock. Used for an inode's atime, mtime, ctime and dtime ([ext2.md](ext2.md#writing-step-17)) |
+
+The test `unix_seconds_count_leap_years` checks 1970-01-01 (0), 2000-03-01 (after a leap day
+of a year divisible by 400) and a date in 2027.
+
 ## Limits
 
 | Limit | Effect |
 |-------|--------|
-| No lock around ports 0x70/0x71 | Fine with one CPU and no interrupt handlers. An RTC interrupt handler (OS step 7 or later) must share a lock with `read()` |
-| UTC only | QEMU's `-rtc base=localtime` would make it local time; the label would then be wrong |
+| No lock around ports 0x70/0x71 | Fine with one CPU: `read()` runs at boot only (the time line, `remember_boot_time`). An RTC interrupt handler must share a lock with it |
+| UTC only | QEMU's `-rtc base=localtime` would make it local time; the label and the inode times would then be wrong |
+| Drift | `now()` counts PIT ticks; a run of hours may drift from the RTC by seconds |
 
 ## Checks
 

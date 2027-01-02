@@ -8,7 +8,9 @@ loaded.
 | 0. Tools | Exits with status 2 and one line if `qemu-system-i386` is missing |
 | 1. Check | Runs [`tools/check_elf.py`](check-elf.md). If it fails, prints the result and exits with its status without booting. QEMU can't be relied on to catch instructions a 486 lacks (see below), so the static check always runs first |
 | 1b. User programs | Step 12: `cargo build -q -p user --target-dir target/user` (`$CARGO`, else `cargo` on the PATH, else `~/.cargo/bin/cargo`), then `check_elf.py --user` on each. The programs are the `[[bin]]` names in `user/Cargo.toml`. A failed build or check: exit 2 without booting. `--no-user` skips this phase ([user programs](#user-programs)) |
-| 2. Boot | Prints the full QEMU command line to stderr, then *replaces itself* with QEMU (`os.execvp`). Whoever started `run.py` (cargo, a test script) then owns QEMU directly: stopping that process stops QEMU, and QEMU's exit status is the status. In [test mode](#test-mode) it runs QEMU as a child instead |
+| 2. Disk copy | Step 17: the built image is copied to `NAME.run.PID.img`, the disk this run's QEMU writes to ([the disk](#the-disks-copy-and-e2fsck-step-17)) |
+| 3. Boot | Prints the full QEMU command line to stderr, then runs QEMU as a child with this terminal. QEMU's exit status is the status. Until step 17 `run.py` replaced itself with QEMU (`os.execvp`); it now stays, to check and remove the copy after |
+| 4. Check | `e2fsck -fn` on the copy, then the copy is removed |
 
 ## Usage
 
@@ -44,6 +46,7 @@ name. The kernel runs its tests and reports through `isa-debug-exit` (see
 | Status 35 | A test failed: exit 1 |
 | Status 0 | No test result (a triple fault under `-no-reboot`, or a shutdown): exit 1 |
 | Timeout | QEMU is killed: exit 1 |
+| The disk not clean | `e2fsck` found errors in what the kernel wrote: exit 1 with its output, even after status 33 |
 | `run.py` stopped | SIGTERM or SIGHUP (cargo test killed, a CI job cancelled): QEMU is killed, exit 128 + the signal. Ctrl+C: the same. On Linux the child also has `PR_SET_PDEATHSIG`, so even `kill -9` of `run.py` takes QEMU with it |
 
 Each case prints one `run.py:` line to stderr saying which it was.
@@ -70,7 +73,8 @@ ramdisk; step 13f put the tar archive on the disk.)
 | 1. Entries (`disk_entries`) | `bin/` and every program as `bin/NAME` (mode 0755), then `user/files/` with its folders (sorted; files 0644, folders 0755). In test mode also `test/big.bin`: 300 KiB in which each 4-byte value holds its offset / 4, so the kernel tests reach the double-indirect blocks. A path over 255 bytes, or one given twice (a `user/files/bin/`), is refused (`ValueError`) |
 | 2. Archive (`archive`) | A ustar archive (`tarfile.USTAR_FORMAT`: Python's default, PAX, adds extra entries), owner 0:0, mtime 0, written next to the image as `disk.root.PID.tar` and removed after `mke2fs` |
 | 3. Image | `mke2fs -q -F -t ext2 -b 1024 -I 128 -m 0 -O none,filetype -U <fixed> -E hash_seed=<fixed> -L os -d disk.root.PID.tar disk.img.PID.tmp SIZE`, with `SOURCE_DATE_EPOCH=0`; then renamed over `disk.img`, so a QEMU still running from the old image keeps a whole file. The process id (PID) keeps two `run.py` at once from writing the same temporary files. Both temporary files are removed whatever happens, also on Ctrl+C or a failed `mke2fs` |
-| Size (`disk_size_kib`) | The files' total × 1.25 plus 256 KiB, rounded up to 64 KiB, at least 1 MiB: 2816 KiB today |
+| Size (`disk_size_kib`) | The files' total × 1.25 plus 1 MiB of room for what the guest writes (step 17), rounded up to 64 KiB |
+| Inodes (`disk_inodes`, `mke2fs -N`) | One per entry plus 128 for the files and folders the guest makes |
 | Test mode | `disk.test.img` (with `test/big.bin`), so a `cargo test` and a QEMU script at the same time never rebuild each other's file |
 
 | `mke2fs` detail | Why |
@@ -84,6 +88,24 @@ ramdisk; step 13f put the tar archive on the disk.)
 
 `/lost+found` is in every image: `mke2fs` makes it, and `e2fsck` wants it.
 
+## The disk's copy and `e2fsck` (step 17)
+
+The kernel writes the disk from step 17. Each run gets its own copy, so every run starts from the
+freshly built image and no run depends on an earlier one.
+
+| Step | What |
+|------|------|
+| Copy (`run_copy`) | `disk.img` → `disk.run.PID.img` (`disk.test.run.PID.img` in test mode), next to it. First, copies whose process is gone (a `run.py` killed with `-9`) are removed |
+| Run | QEMU gets the copy, writable (no `snapshot=on`) |
+| Check (`check_disk`) | After QEMU exits: `e2fsck -fn` on the copy (`-f` check even a clean one, `-n` change nothing). Errors: in test mode `run.py` exits 1 with `e2fsck`'s output; otherwise a `run.py: warning: …` line. `e2fsck` missing: a note, no check |
+| Remove | In `finally`: also on an error, Ctrl+C or SIGTERM. Stopped by a signal, `run.py` skips the check: a half-written disk is expected then |
+
+| Signal | What `run.py` does |
+|--------|--------------------|
+| SIGTERM, SIGHUP | Sends SIGTERM to QEMU (in test mode: SIGKILL), waits for it, removes the copy, exits 128 + the signal. A second signal kills QEMU. The handler only signals QEMU: the main code is inside `qemu.wait()`, which holds the lock a `wait()` in the handler would wait for forever |
+| SIGINT (Ctrl+C) | Ignored while QEMU runs: the terminal sends it to QEMU too (one process group), and QEMU exits on it. Then the copy is checked and removed as usual |
+| SIGKILL | Cannot be caught. On Linux QEMU dies with `run.py` (`PR_SET_PDEATHSIG`); the copy is left and removed by the next run |
+
 A disk path containing `,` is refused (it is the `-drive` separator). `--no-user` builds nothing and attaches no disk.
 
 ## QEMU options it uses
@@ -93,7 +115,7 @@ A disk path containing `,` is refused (it is the `-drive` separator). `--no-user
 | `-cpu 486` | Emulate a 486. **Not a complete check**: QEMU 10.2 raises #UD (invalid opcode) for `cmov`, `cmpxchg8b` and SSE, but runs `rdtsc`, `cpuid`, MMX, long `nop` and x87 (its 486 has an FPU). That is why `check_elf.py` runs first |
 | `-m 32M` | 32 MiB of RAM, plenty for this OS and small enough to keep memory maps readable |
 | `-kernel <elf>` | QEMU's built-in Multiboot 1 loader: reads the Multiboot header, loads the 32-bit ELF at its physical address, and jumps to it in protected mode (see [boot.md](../kernel/boot.md)) |
-| `-drive file=<disk.img>,format=raw,if=ide,index=0,media=disk,snapshot=on` | (unless `--no-user`) The user programs and files as the primary IDE disk. `snapshot=on` sends the guest's writes to a temporary file, so `disk.img` never changes (`readonly=on` is refused by QEMU for an IDE disk) |
+| `-drive file=<disk.run.PID.img>,format=raw,if=ide,index=0,media=disk` | (unless `--no-user`) The user programs and files as the primary IDE disk, writable: this run's copy of the image. Until step 17 it was the image itself with `snapshot=on` (writes to a temporary file) |
 | `-nic none` | No network card. QEMU adds an e1000 by default, whose boot ROM runs before the kernel; the OS has no network driver |
 | `-no-reboot` | On a triple fault, exit instead of rebooting in a loop. QEMU exits with status 0, so a status of 0 alone never means success (test mode checks the `isa-debug-exit` value instead) |
 | `-no-shutdown` | (`--gdb`, `--gdb-socket`, `--trace`) Together with `-no-reboot`: on a triple fault, stop the CPU but keep QEMU running, so gdb and the monitor can still inspect the machine |
@@ -131,10 +153,12 @@ In gdb: `break kernel::kmain`, `continue`, `stepi`, `info registers`, `x/8i $eip
 
 ## Unit tests
 
-[`tools/test_run.py`](../../tools/test_run.py) (32 tests, no QEMU): the user programs (`-drive`
+[`tools/test_run.py`](../../tools/test_run.py) (42 tests, no QEMU): the user programs (`-drive`
 for the disk, none with `--no-user`, the `,` refusal, the names from `user/Cargo.toml`, a mocked build in
 `main`, the disk: order, plain ustar, repeatable bytes, whole sectors, the `.tmp` renamed, long and repeated names refused), the gdb stub, monitor and
 serial socket options and their refusals, the exec log options, and test mode: which file names count as a test build, the QEMU
 options, the refused debug options, the status → pass/fail mapping, and `run_test` on a stand-in
 command that exits 33 or 35 or sleeps past the timeout; SIGTERM to a runner stops its child; a
-debug option boots a test kernel as usual, and `--test` with one is refused.
+debug option boots a test kernel as usual, and `--test` with one is refused. Step 17: the disk is a
+copy named `disk.run.PID.img`, removed after QEMU exits and when `run.py` is stopped; a dirty disk
+fails a test run and only warns otherwise; copies of dead runs are removed; size and inode count.

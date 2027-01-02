@@ -1,6 +1,6 @@
 # Syscalls: `syscall.rs`
 
-Steps 12, 13 and 16. A user program asks the kernel for something with `int 0x80`
+Steps 12, 13, 16 and 17. A user program asks the kernel for something with `int 0x80`
 ([`kernel/src/syscall.rs`](../../kernel/src/syscall.rs)). Gate 0x80 is a trap gate with DPL 3: ring
 3 may use it, and interrupts stay on, so a syscall runs as kernel code of the calling task and can
 be preempted or block ([user-mode.md](user-mode.md#entering-the-kernel-from-ring-3)).
@@ -28,10 +28,10 @@ the usual ones.
 | # | Name | Arguments | Result |
 |---|------|---------------|--------|
 | 0 | `exit` | status | Does not return ([user-mode.md](user-mode.md#running-a-program)). From ring 0: −ENOSYS |
-| 1 | `write` | fd, buffer, length | Bytes written to fd 1 or 2 (screen and COM1). −EBADF (another fd), −EFAULT, −EINVAL (length > 4096) |
-| 2 | `read` | fd, buffer, length | Up to `length` bytes, at most 256 a call. fd 0: blocks until a key is there ([terminal.md](terminal.md)). A file: from its offset, read from the disk; 0 at its end. −EBADF, −EISDIR (a directory: use `getdents`), −EIO (a disk error), −EFAULT, −EINVAL (length > 4096), −EINTR (Ctrl+C while it waited) |
-| 3 | `open` | path, length, flags | fd ≥ 3 for the file or directory at the path (from the cwd if relative; [ext2.md](ext2.md#paths)). The flags are checked first: −EROFS (a write flag), −EINVAL (an unknown flag). Then the [path errors](#path-errors), −ENXIO (a symlink or device), −ENOTDIR (`O_DIRECTORY` on a file), −EMFILE (8 fds in use), −EIO, −EFAULT, −EINVAL (not UTF-8) |
-| 4 | `close` | fd | 0. −EBADF |
+| 1 | `write` | fd, buffer, length | Bytes written. fd 1 or 2: the screen and COM1. A file opened `O_WRONLY` or `O_RDWR` (step 17): at its offset (with `O_APPEND`: at its end), in 256-byte pieces, the offset moved on; a write past the end leaves a hole of zeros. The disk full after some bytes: that count (a short write); before any: −ENOSPC. −EBADF (fd not open for writing, a directory, fd 0), −EFBIG (past 64 MiB), −EIO, −EFAULT, −EINVAL (length > 4096) |
+| 2 | `read` | fd, buffer, length | Up to `length` bytes, at most 256 a call. fd 0: blocks until a key is there ([terminal.md](terminal.md)). A file: from its offset, read from the disk; 0 at its end. −EBADF (also a file opened `O_WRONLY`), −EISDIR (a directory: use `getdents`), −EIO (a disk error), −EFAULT, −EINVAL (length > 4096), −EINTR (Ctrl+C while it waited) |
+| 3 | `open` | path, length, flags | fd ≥ 3 for the file or directory at the path (from the cwd if relative; [ext2.md](ext2.md#paths)), with the [flags](#open-flags): `O_CREAT` makes a missing file (mode 0644), `O_TRUNC` empties it. −EINVAL (an unknown flag or access mode 3), −EROFS (writing with no disk mounted), the [path errors](#path-errors) (with `O_CREAT`: only the folder must exist), −EEXIST (`O_CREAT` \| `O_EXCL` and it exists), −EISDIR (a directory opened for writing), −ENXIO (a symlink or device), −ENOTDIR (`O_DIRECTORY` on a file), −EMFILE (8 fds in use; checked before a file is created), −ENOSPC, −EIO, −EFAULT, −EINVAL (not UTF-8) |
+| 4 | `close` | fd | 0. The last fd of a file `unlink` removed frees it. −EBADF |
 | 5 | — | | −ENOSYS. Was `listdir` (step 15), replaced by `getdents` |
 | 6 | `exec` | command line, length | The pid of a new child running the line's program, with the rest as its arguments ([process.md](process.md#start-spawn)). The child gets the caller's cwd. The program is a path from the cwd if it holds a `/` (`./hello`), else `/bin/NAME`. −ENOENT, −ENOTDIR (a component of the path is a file), −ENOEXEC (not a valid ELF, or not a regular file), −ENAMETOOLONG, −EIO (reading its first page failed), −EAGAIN (no task slot, or the process table full), −ENOMEM, −EINVAL (empty, over 128 bytes, or not UTF-8), −EFAULT |
 | 7 | `wait` | pid, pointer to a 32-bit status value | Blocks until child `pid` ends: 0 if it exited (the value: its code), 1 if it was killed (the value: the exception number, 0 for Ctrl+C). −ECHILD (not its child, or already collected), −EFAULT, −EINTR (Ctrl+C asked for the caller's own end) |
@@ -42,6 +42,9 @@ the usual ones.
 | 12 | `stat` | path, length, buffer | 0: [`struct stat`](#struct-stat) of the path written to the buffer. The buffer is checked first (−EFAULT). Then the [path errors](#path-errors), −EIO. A symlink or device gives its own inode |
 | 13 | `fstat` | fd, buffer | 0: `struct stat` of what `fd` refers to. fd 0–2: a character device (`S_IFCHR`), size 0, inode 0. −EBADF, −EFAULT |
 | 14 | `lseek` | fd, offset (signed), whence | The new offset: from the start (`SEEK_SET` 0), the current offset (`SEEK_CUR` 1) or the end (`SEEK_END` 2). Past the end is allowed (a read there gives 0). For a directory, the offset `getdents` goes on from: 0 or a `d_off`. −EBADF, −ESPIPE (fd 0–2), −EINVAL (a bad whence or a result below 0), −EOVERFLOW (over 2 GiB − 1: the result must fit EAX) |
+| 15 | `unlink` | path, length | 0: the file's name removed (step 17); with no name left its blocks and inode are freed, at the last `close` if it is open. −EISDIR (a directory, `/`, `.`, `..`), the [path errors](#path-errors), −EIO, −EFAULT |
+| 16 | `mkdir` | path, length | 0: a new directory (mode 0755) with `.` and `..`. −EEXIST (also `/`, `.`, `..`), −EMLINK (the parent has 65000 links), −ENOSPC, the [path errors](#path-errors), −EIO, −EFAULT |
+| 17 | `rmdir` | path, length | 0: the empty directory removed. −ENOTEMPTY, −EBUSY (`/`, or any process's cwd), −ENOTDIR (a file), −EINVAL (`.` or `..` as the last component), the [path errors](#path-errors), −EIO, −EFAULT |
 | other | | | −ENOSYS (38) |
 
 | errno | Number |
@@ -56,15 +59,21 @@ the usual ones.
 | `EAGAIN` | 11 |
 | `ENOMEM` | 12 |
 | `EFAULT` | 14 |
+| `EBUSY` | 16 |
+| `EEXIST` | 17 |
 | `ENOTDIR` | 20 |
 | `EISDIR` | 21 |
 | `EINVAL` | 22 |
 | `EMFILE` | 24 |
+| `EFBIG` | 27 |
+| `ENOSPC` | 28 |
 | `ESPIPE` | 29 |
 | `EROFS` | 30 |
+| `EMLINK` | 31 |
 | `ERANGE` | 34 |
 | `ENAMETOOLONG` | 36 |
 | `ENOSYS` | 38 |
+| `ENOTEMPTY` | 39 |
 | `EOVERFLOW` | 75 |
 
 `exec` starts a child and returns, so the caller goes on (there is no `fork`); `wait` collects it.
@@ -74,17 +83,22 @@ the usual ones.
 | Flag | Value | Meaning |
 |------|-------|---------|
 | `O_RDONLY` | 0 | Read |
-| `O_WRONLY`, `O_RDWR` | 1, 2 | −EROFS: the disk is read-only (until step 17). Access mode 3: −EINVAL |
-| `O_CREAT`, `O_TRUNC`, `O_APPEND` | 0x40, 0x200, 0x400 | −EROFS |
+| `O_WRONLY`, `O_RDWR` | 1, 2 | Write; read and write. Access mode 3: −EINVAL. A directory: −EISDIR |
+| `O_CREAT` | 0x40 | Make the file if it is missing: mode 0644, owner 0 |
+| `O_EXCL` | 0x80 | With `O_CREAT`: −EEXIST if it exists (alone: ignored) |
+| `O_TRUNC` | 0x200 | With write access: empty the file, blocks freed (with `O_RDONLY`: ignored) |
+| `O_APPEND` | 0x400 | Every `write` goes to the end, wherever the offset is |
 | `O_DIRECTORY` | 0x10000 | −ENOTDIR unless the path is a directory |
 | `O_NOCTTY`, `O_LARGEFILE`, `O_CLOEXEC` | 0x100, 0x8000, 0x80000 | Accepted and ignored: a C library passes them |
 
-Any other bit gives −EINVAL. A write flag gives −EROFS before the path is looked up, so even for a
-missing file.
+Any other bit gives −EINVAL. The order of the checks: the flags; −EROFS if writing or creating with
+no disk mounted; a free fd if `O_CREAT` (so no file is made that no fd would hold); create or look
+up; `O_DIRECTORY`; −EISDIR for write access to a directory; −ENXIO; the fd; then `O_TRUNC`.
 
 ## Path errors
 
-The same for every call that takes a path (`open`, `chdir`, `stat`, `exec`), as POSIX says:
+The same for every call that takes a path (`open`, `chdir`, `stat`, `exec`, `unlink`, `mkdir`,
+`rmdir`), as POSIX says. For the calls that make or remove a name, the folder part must exist:
 
 | Case | errno |
 |------|-------|
@@ -144,6 +158,7 @@ read-only page, so `read`, `wait`, `getcwd`, `getdents`, `stat` and `fstat` chec
 |------|--------|
 | `an_unknown_syscall_is_enosys` | Number 99; number 5 (was `listdir`); `exit` from ring 0 |
 | `write_checks_its_arguments` | Too long, a kernel address, length 0, fd 0 and fd 3 |
-| `the_other_syscalls_check_their_arguments` | A bad fd, a kernel buffer for `read`, `open`, `exec`, `wait`; a too-long name and line; an empty path; a write flag → −EROFS before the lookup; an unknown flag |
+| `the_other_syscalls_check_their_arguments` | A bad fd, a kernel buffer for `read`, `open`, `exec`, `wait`; a too-long name and line; an empty path (also with `O_WRONLY`: −ENOENT); an unknown flag |
+| `the_step_17_syscalls_check_their_arguments` | `unlink`, `mkdir`, `rmdir`: a kernel pointer, a too-long path, an empty path; `write` to fd 3 (task 0 has no files): −EBADF |
 | `the_step_16_syscalls_check_their_arguments` | `chdir`, `getcwd`, `getdents`, `stat`, `fstat`, `lseek`: bad pointers, bad fds, fd 0–2, −ERANGE. The kernel tests run as task 0, which has no fd table, no cwd and no user memory for a path, so only the checks before the lookup; the inner functions have their own tests (`path.rs`, `ext2.rs`, `process.rs`) |
-| The programs ([user-mode.md](user-mode.md#the-test-programs)) | Each syscall from ring 3: `cat`, `ls`, `stat`, `fstest`, `parent`, `readkey`, `badptr` |
+| The programs ([user-mode.md](user-mode.md#the-test-programs)) | Each syscall from ring 3: `cat`, `ls`, `stat`, `fstest`, `wtest`, `parent`, `readkey`, `badptr`, and the file programs ([files.md](../user/files.md)) |

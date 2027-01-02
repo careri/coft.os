@@ -381,9 +381,9 @@ class DebuggingATestKernel(unittest.TestCase):
         self.assertNotIn("-drive", run_test.call_args.args[0])
 
     def test_test_option_with_a_debug_option_is_an_error(self):
-        code, run_test, execvp = self.run_main("--test", "--gdb")
+        code, run_test, run_qemu = self.run_main("--test", "--gdb")
         self.assertEqual(code, 2)
-        self.assertFalse(run_test.called or execvp.called)
+        self.assertFalse(run_test.called or run_qemu.called)
 
 
 if __name__ == "__main__":

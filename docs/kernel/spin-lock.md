@@ -1,7 +1,8 @@
 # Spin lock: `sync.rs`
 
 [`kernel/src/sync.rs`](../../kernel/src/sync.rs) provides `SpinLock<T>`, which guards the
-kernel's global state (from step 3: the screen writer and the serial port).
+kernel's global state (from step 3: the screen writer and the serial port), and, from step 17,
+`SleepLock<T>`, whose waiters sleep ([below](#sleeplock-step-17)).
 
 ## Why globals need a lock
 
@@ -37,6 +38,27 @@ flowchart LR
 | An interrupt handler takes a lock the interrupted code holds | The handler spins forever: the holder can't run until the handler returns | From step 7. Fix: take such locks with interrupts disabled |
 | A task switch while a lock is held, then the next task takes it | With IF = 1 the waiter spins until the next tick switches back to the holder: at most one slice lost. With IF = 0 it waits forever | From step 11. The scheduler, heap, `frames` and `paging` locks are taken with interrupts off, so no switch happens while they are held. Rule: never wait for a plain lock with interrupts off unless every holder has them off too ([tasks.md](tasks.md#locks-and-tasks)) |
 | A panic while a lock is held | The holder never releases it | Handled in the panic path with `try_lock` |
+
+## `SleepLock` (step 17)
+
+A lock for long operations: a file system call may move 30 sectors through the ATA ports. A task
+that finds it taken sleeps on a `WaitQueue` ([tasks.md](tasks.md#blocking-step-13)) instead of
+spinning, and interrupts stay on, so the timer and keyboard keep working. It guards ext2 (`FS`,
+[ext2.md](ext2.md#write-order-and-the-lock)).
+
+| Part | Detail |
+|------|--------|
+| `taken: AtomicBool` | As `SpinLock`'s `locked` |
+| `waiters: WaitQueue` | The tasks sleeping until it is free |
+| `lock()` | Swap in `true`; taken: `wait_until(waiters, free)`, then try again (another task may have got it first) |
+| Task 0 | Never blocks (it runs when nothing else can), so it `yield_now`s in a loop instead. Kernel tests run as task 0 |
+| A task asked to end (Ctrl+C) | `wait_until` returns at once for it, so it `yield_now`s too: it must still get the lock to finish its operation, and it ends only on the way back to ring 3 |
+| Drop | `taken` = false, then `wake_all(waiters)` |
+
+| Rule | Why |
+|------|-----|
+| Never taken with a spin lock held or interrupts off | Sleeping needs a task switch |
+| Never held across a return to ring 3 | A program killed there would keep it forever |
 
 ## `without_interrupts`
 

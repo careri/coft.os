@@ -10,22 +10,24 @@ in `user/files/` at `/`, and QEMU attaches it as the primary IDE disk (step 15,
 
 | File | Purpose |
 |------|---------|
-| [`user/Cargo.toml`](../../user/Cargo.toml) | The crate: a library and the binaries `hello`, `badptr`, `cli`, `port`, `kmem`, `ownmem`, `readkey`, `cat`, `ls`, `parent`, `spin`, `sh`, `stat`, `fstest`; no tests of its own. `run.py` reads the binary names from here |
+| [`user/Cargo.toml`](../../user/Cargo.toml) | The crate: a library and the binaries `hello`, `badptr`, `cli`, `port`, `kmem`, `ownmem`, `readkey`, `cat`, `ls`, `parent`, `spin`, `sh`, `stat`, `fstest`, `mkdir`, `rm`, `rmdir`, `touch`, `cp`, `put`, `wtest`; no tests of its own. `run.py` reads the binary names from here |
 | [`user/build.rs`](../../user/build.rs) | Passes `linker.ld` and `--strip-debug` to the linker |
 | [`user/files/`](../../user/files) | Data files packed into the disk next to the programs: `hello.txt` |
 | [`user/linker.ld`](../../user/linker.ld) | Everything from 0x00400000, each section on its own page |
 | [`user/src/lib.rs`](../../user/src/lib.rs) | Syscall wrappers, `entry!`, the panic handler |
-| [`user/src/bin/*.rs`](../../user/src/bin) | The programs; [`sh.rs`](../../user/src/bin/sh.rs) is the shell ([shell.md](shell.md)) |
+| [`user/src/bin/*.rs`](../../user/src/bin) | The programs; [`sh.rs`](../../user/src/bin/sh.rs) is the shell ([shell.md](shell.md)); the file programs and `wtest`: [files.md](files.md) |
 
 ## The library
 
 | Item | What |
 |------|------|
 | `exit(code) -> !` | Syscall 0: `int 0x80` with EAX = 0, EBX = code |
-| `write(fd, &[u8]) -> i32` | Syscall 1: bytes written to fd 1 or 2 (screen and COM1), or −errno |
+| `write(fd, &[u8]) -> i32` | Syscall 1: bytes written to fd 1 or 2 (screen and COM1) or to a file opened for writing (step 17; fewer on a full disk), or −errno |
 | `print(&str)`, `print_number(i32)` | `write` to fd 1; a number in decimal |
 | `read(fd, &mut [u8]) -> i32` | Syscall 2 (step 13): fd 0 waits for a key; a file gives 0 at its end; the count, or −errno |
-| `open(path, flags) -> i32`, `close(fd) -> i32` | Syscalls 3, 4: a file or directory (from the cwd if relative) with `O_RDONLY`, `O_DIRECTORY`, …; the fd (≥ 3), or −errno |
+| `open(path, flags) -> i32`, `close(fd) -> i32` | Syscalls 3, 4: a file or directory (from the cwd if relative) with `O_RDONLY`, `O_WRONLY`, `O_RDWR`, `O_CREAT`, `O_EXCL`, `O_TRUNC`, `O_APPEND`, `O_DIRECTORY`; the fd (≥ 3), or −errno |
+| `unlink(path)`, `mkdir(path)`, `rmdir(path) -> i32` | Syscalls 15–17 (step 17): remove a file, make a directory, remove an empty one; 0, or −errno |
+| `print_error(program, path, error)` | Prints `PROGRAM: PATH: error N` |
 | `chdir(path) -> i32`, `getcwd(&mut [u8]) -> i32` | Syscalls 9, 10 (step 16): set the cwd; its path copied (no NUL) and its length, −ERANGE if it does not fit |
 | `getdents(fd, &mut [u8]) -> i32`, `Dirents::new(&bytes)` | Syscall 11: records of an open directory from where the last call stopped; the bytes, 0 at the end. `Dirents` iterates them as `Dirent { inode, next, kind, name }`, `is_dot()` for `.` and `..` |
 | `stat(path)`, `fstat(fd) -> Result<Stat, i32>` | Syscalls 12, 13: a `#[repr(C)] Stat` (`ino`, `mode`, `nlink`, `uid`, `gid`, `size`, `blocks`, `blksize`, `atime`, `mtime`, `ctime`) |
@@ -36,7 +38,7 @@ in `user/files/` at `/`, and QEMU attaches it as the primary IDE disk (step 15,
 | `wait(pid) -> Result<Status, i32>` | Syscall 7: blocks until child `pid` ends: `Exited(code)` or `Killed(exception)` |
 | `interrupt_mode(mode) -> i32` | Syscall 8 (step 14): `MODE_KILL` (0, the default) or `MODE_BYTE` (1, Ctrl+C arrives as 0x03 on fd 0); 0, or −EINVAL |
 | `unsafe syscall(n, a, b, c)`, `unsafe write_raw(fd, ptr, len)` | Any syscall; `write` with any pointer, which the kernel checks (`badptr` uses it) |
-| `EXIT` … `LSEEK`, `ENOENT` … `EOVERFLOW`, `STDIN`, `STDOUT`, `STDERR` | The numbers, as in the kernel's `syscall.rs` |
+| `EXIT` … `RMDIR`, `ENOENT` … `EOVERFLOW`, `STDIN`, `STDOUT`, `STDERR` | The numbers, as in the kernel's `syscall.rs` |
 | `arguments(line)` | A command line without its first word |
 | `entry!(main)` | Defines `_start(line, length)`: makes the arguments (the command line after the program name) a `&str`, calls `main(args) -> i32`, then `exit` with the result |
 | Panic handler | `exit(-1)` |

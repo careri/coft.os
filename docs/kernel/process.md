@@ -45,7 +45,7 @@ small number that indexes its own fd table. Each entry is an `Open`:
 |--------|------|----|
 | `Keyboard` | The keys ([terminal.md](terminal.md)): `read` blocks until one comes | 0 (standard input) |
 | `Screen` | The screen and COM1: `write` prints there | 1 (standard output), 2 (standard error) |
-| `File { file, offset }` | A file or directory on the disk (its inode, [ext2.md](ext2.md)) and how far it has been read: a byte offset, for a directory the offset of the next record `getdents` gives; read-only | 3–7, from `open` |
+| `File { inode, offset, flags }` | A file or directory on the disk: its inode number ([ext2.md](ext2.md)), the offset (a byte, for a directory the offset of the next record `getdents` gives) and the `open` flags (access mode, `O_APPEND`) | 3–7, from `open` |
 
 ```mermaid
 flowchart LR
@@ -62,15 +62,36 @@ flowchart LR
 | Every process starts with 0, 1 and 2; nothing else is inherited | The same start for all; no file is shared between processes |
 | `open` gives the lowest free fd; 8 in use: `-EMFILE` | As Unix |
 | `read` on a file copies from its offset and moves it on; 0 at the end | Reads go through the file in order |
+| `write` on a file opened for writing writes at its offset (`O_APPEND`: the end) and moves it on (step 17) | As Unix; `read` on `O_WRONLY` and `write` on `O_RDONLY` are −EBADF |
 | `lseek` sets the offset (`seek`: `SEEK_SET`, `SEEK_CUR`, `SEEK_END`; below 0 is `Invalid`, over 2 GiB − 1 `Overflow`); `set_offset` stores it | A file can be read anywhere; a directory from a `d_off` |
 | Two `open`s of one file: two fds, two offsets | Each has its own place in the file |
 | The numbers are per process | fd 3 in one process and fd 3 in another are unrelated |
-| `close` frees the fd; the end of the process frees all | Nothing to leak |
+| `close` frees the fd; the end of the process closes all (`close_files`, from `user::finish` with interrupts on, then `exited` drops the table entry) | Nothing to leak |
+| The last `close` of a file `unlink` removed frees it (`ext2::release`), once no fd of any process holds its inode (`open_anywhere`) | As Unix: an open file outlives its name |
 
-`open(path, flags)` checks the flags before it looks the path up: a write flag is `ReadOnly`
-(−EROFS), an unknown one `BadFlags` (−EINVAL) ([syscalls.md](syscalls.md#open-flags)). A directory opens
-read-only, for `getdents`. An fd keeps a copy of the inode: it goes stale once step 17 writes the
-disk, so step 17 must read it again or share it.
+`open(path, flags)` ([syscalls.md](syscalls.md#open-flags)), in this order:
+
+| Step | Error |
+|------|-------|
+| The flags: access mode 3 or an unknown bit | `BadFlags` (−EINVAL) |
+| Writing or `O_CREAT` with no disk mounted | `ReadOnly` (−EROFS) |
+| `O_CREAT`: a free fd, checked first, so no file is made that no fd would hold | `TooMany` (−EMFILE) |
+| `ext2::create` (with `O_CREAT`, `O_EXCL`) or `resolve` | The file system's errors |
+| `O_DIRECTORY` on a file | `NotADirectory` |
+| Write access to a directory | `IsADirectory` (−EISDIR) |
+| A symlink or device | `NotAFile` (−ENXIO) |
+| The lowest free fd | `TooMany` |
+| `O_TRUNC` with write access: `ext2::truncate` | |
+
+An fd keeps the inode number, not a copy of the inode: from step 17 the disk changes, so `read`,
+`write`, `fstat` and `lseek` read the inode again each time. A directory opens read-only, for
+`getdents`.
+
+| Call | What |
+|------|------|
+| `unlink(path)` | `ext2::unlink` from the caller's cwd; an fd of any process holding the file keeps it |
+| `mkdir(path)` | `ext2::mkdir` |
+| `rmdir(path)` | `ext2::rmdir`; the directory is busy if it is any process's cwd |
 
 ## Current directory
 
@@ -154,13 +175,15 @@ sequenceDiagram
 |------|--------|
 | `the_program_name_is_the_first_word` | `cat hello.txt` → `cat`; spaces around it |
 | `spawn_refuses_bad_lines_and_files` | Empty, over 128 bytes, no such file, not an ELF (`/hello.txt`), `hello.txt` (not in `/bin`: not found), `/bin` (not a file), `/hello.txt/x` (NotADirectory), `bin/nosuch` (relative: not found): each its error, nothing added; `hello`, `/bin/hello` and `bin/hello` are one file |
-| `open_checks_flags_before_the_path` | Each write flag → `ReadOnly` for a missing file; access mode 3 and an unknown bit → `BadFlags`; the three ignored flags; `O_DIRECTORY` on a file and a path through a file → `NotADirectory` |
+| `open_checks_flags_before_the_path` | Access mode 3 and an unknown bit → `BadFlags`; the three ignored flags; `O_WRONLY` on a missing file → `NotFound`; `O_DIRECTORY` on a file and a path through a file → `NotADirectory`; `/bin` with `O_WRONLY` or `O_RDWR` → `IsADirectory`; `O_CREAT` for task 0 (no fd table): `BadFd`, nothing created |
 | `seek_moves_within_the_rules` | `SEEK_SET`, `SEEK_CUR`, `SEEK_END`, past the end, below 0, a bad whence, over `i32::MAX` |
 | `resolve_takes_task_0_from_root` | Relative paths from `/` for task 0; `ext2::lookup_from` the `/bin` inode (a cwd of `/bin`); a path through a file |
 | `task_0_is_not_a_process` | No fds, `open`, `close`, `wait` refused for task 0; its cwd is `/` and stays `/` after `chdir` |
 | `files_open_read_close` (`user.rs`) | `cat hello.txt` exits 0 (the argument reaches `main`); `cat nosuch` exits 1 |
 | `ls_lists_the_disk_with_getdents` (`user.rs`) | `ls` exits with the entry count of `/` (the cwd of a program `run` starts), `ls /bin` and `ls bin` with the program count, `ls /hello.txt` with −ENOTDIR, `ls /nosuch` with −ENOENT |
 | `stat_and_fstest_check_the_step_16_syscalls` (`user.rs`) | `fstest` exits 0; `stat /hello.txt /bin` 0; `stat /nosuch` −ENOENT; `stat /hello.txt/x` −ENOTDIR |
+| `wtest_checks_the_step_17_syscalls_and_gives_the_space_back` (`user.rs`) | `wtest` exits 0; the free block and inode counts are as before |
+| `the_file_programs_make_copy_and_remove` (`user.rs`) | `mkdir`, `put`, `cp`, `touch`, `cat`, `rm`, `rmdir` on `/u`: exit codes (−EEXIST, −ENOTEMPTY, −ENOENT), the copy's bytes, the free counts as before |
 | `exec_and_wait` (`user.rs`) | `parent` exits 118, `parent kmem` 214 (killed by #PF), `parent nosuch` −2; the table is empty after and every frame is back |
 | `ctrl_c_kills_a_spinning_or_blocked_program` (`user.rs`) | Once `spin` is in ring 3 (`in_user`, set by `loaded` before `enter_user`), it ends within a few ticks of `interrupt`, status killed 0; a blocked `readkey` too |
 | `ctrl_c_follows_wait` (`user.rs`) | `parent spin`: `interrupt(parent)` asks spin; parent exits 200 |

@@ -30,7 +30,7 @@ result.require_breakpoint()   # FAIL with the stop reason if the breakpoint was 
 | `run_gdb(commands, timeout=30, end="kill")` | `gdb -batch` with `target remote 127.0.0.1:1234`, the commands, then `end`: `kill` stops QEMU; `detach` lets the kernel run on (for the monitor). The timeout is reported as a failure, not a traceback |
 | `parse_examine(output, unit)` | Memory values from gdb `x/N<unit>x` dumps as `{address: value}`; `unit` is the size in bytes. Breakpoint and other lines are skipped |
 | Stop reason | `GdbResult.stop_reason()`: `breakpoint` if gdb printed `Breakpoint 1,`; `triple fault at <address> (<function>)` if gdb got `SIGQUIT` (how QEMU with `-no-shutdown` reports a triple fault); otherwise the signal or "unknown". `require_breakpoint()` turns anything but `breakpoint` into a failure |
-| Stop | On leaving the `with` block, on an exception, and on SIGTERM (turned into `SystemExit` so cleanup runs), QEMU is terminated, then killed after 5 s. `run.py` execs QEMU, so the started process *is* QEMU |
+| Stop | On leaving the `with` block, on an exception, and on SIGTERM (turned into `SystemExit` so cleanup runs), `run.py` is terminated, then killed after 5 s. `run.py` is QEMU's parent (step 17): on SIGTERM it stops QEMU and removes its copy of the disk |
 
 ## Exit statuses (via `main_wrapper`)
 

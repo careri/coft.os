@@ -23,7 +23,7 @@ code comments refer to these numbers.
 | 14 | Shell, running in ring 3: `sh`, started with `run sh`; syscall 8 lets it take Ctrl+C as a byte | done |
 | 15 | POSIX file system: ext2 instead of tar, read-only; programs in `/bin`, paths, `listdir(path)` | done |
 | 16 | POSIX syscalls for reading: a current directory, `chdir`, `getcwd`, `getdents`, `stat`, `fstat`, `lseek`, `open` with flags; `cd` and `pwd` in `sh` | done |
-| 17 | Writing ext2: `write`, `O_CREAT`, `unlink`, `mkdir` | |
+| 17 | Writing ext2: ATA write, block and inode allocation, `write` to files, `O_CREAT`/`O_EXCL`/`O_TRUNC`/`O_APPEND`, `unlink`, `mkdir`, `rmdir`; `mkdir`, `rm`, `rmdir`, `touch`, `cp`, `put`; `run.py` checks the disk with `e2fsck` | done |
 | 18 | A memory syscall (`brk`), then a C library | |
 | 19 | Optional: our own two-stage bootloader instead of Multiboot | |
 
