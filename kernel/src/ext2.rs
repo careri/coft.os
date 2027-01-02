@@ -1460,8 +1460,13 @@ pub fn summary(out: &mut dyn fmt::Write) -> fmt::Result {
     }
 }
 
+/// The free blocks and free inodes of the mounted file system.
+pub fn free_counts() -> Result<(u32, u32), FsError> {
+    with_fs(|fs, disk| fs.free_counts(&mut reader(disk)))
+}
+
 fn write_fs(out: &mut dyn fmt::Write, fs: &Fs) -> fmt::Result {
-    match with_fs(|fs, disk| fs.free_counts(&mut reader(disk))) {
+    match free_counts() {
         Ok((blocks, inodes)) => writeln!(out, "ext2: {BLOCK_SIZE}-byte blocks, {} inodes ({inodes} free), {} blocks ({blocks} free)",
                                          fs.inodes_count, fs.blocks_count),
         Err(error) => writeln!(out, "ext2: {error}"),
@@ -2101,7 +2106,8 @@ mod tests {
     #[test_case]
     fn bin_holds_every_program_and_dot_entries() {
         let names: Vec<String> = list(&lookup("/bin").unwrap()).unwrap().into_iter().map(|(name, _)| name).collect();
-        assert_eq!(names, ["hello", "badptr", "cli", "port", "kmem", "ownmem", "readkey", "cat", "ls", "parent", "spin", "sh", "stat", "fstest"]);
+        assert_eq!(names, ["hello", "badptr", "cli", "port", "kmem", "ownmem", "readkey", "cat", "ls", "parent", "spin", "sh", "stat", "fstest",
+                           "mkdir", "rm", "rmdir", "touch", "cp", "put", "wtest"]);
         let fs = mounted().unwrap();
         let mut dots = Vec::new();
         fs.entries(&mut ata::read, &lookup("/").unwrap(), |entry| {

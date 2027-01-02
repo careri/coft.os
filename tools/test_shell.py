@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Shell test (steps 14, 16): `sh` in ring 3 reads lines, runs programs and comes back to its prompt.
+"""Shell test (steps 14, 16, 17): `sh` in ring 3 reads lines, runs programs and comes back to its prompt.
 
     tools/test_shell.py [path/to/kernel]     (default: target/i486-os/debug/kernel)
 
 Boots the kernel (run.py builds the user programs and puts them on the ext2 image disk.img) with COM1 on a
 socket, types `run sh` at the kernel prompt `> `, then talks to the shell's prompt `$ `:
-  * `ls`: the entries of /, then `[3]` (ls exits with the entry count); `ls /bin`: the programs, `[14]`
+  * `ls`: the entries of /, then `[3]` (ls exits with the entry count); `ls /bin`: the programs, `[21]`
   * `hello`: its line, then `[18]`; `cat hello.txt`: the file, nothing after (code 0)
   * `parent`: hello's line, then `[118]` (the shell's child runs a child of its own)
   * `nosuch`: `sh: nosuch: not found`; `hello.txt` (not in /bin): not found; `/hello.txt`:
@@ -14,6 +14,8 @@ socket, types `run sh` at the kernel prompt `> `, then talks to the shell's prom
     runs; `cat ../hello.txt` (cat's cwd is /bin too); `cd ..`, `pwd`: `/`; `cd nosuch`: not found;
     `cd hello.txt`: not a directory; `cd bin`, `cd` (no argument), `pwd`: `/`
   * `stat /bin/hello`: one line, a file with mode 0755, owner 0
+  * `mkdir /d`, `put /d/a hi there`, `cat /d/a`: `hi there`; `cp /d/a /d/b`, `ls /d`: `a`, `b`,
+    `[2]`; `cat /d/b`; `rmdir /d`: `sh: ... [-39]` (−ENOTEMPTY); `rm /d/a /d/b`, `rmdir /d`, `ls /d`: `[-2]`
   * `spin`, then Ctrl+C once it prints its line: `spin killed: Ctrl+C`, the shell's prompt again
   * `spin`, then Ctrl+T (0x14): `^T` and the process view: `sh` blocked, waiting for spin; spin's
     parent is sh, its cwd `/`. Ctrl+C then kills spin as before
@@ -120,6 +122,16 @@ def test() -> int:
             "cd": shell(session, "cd\r"),
             "pwd after cd": shell(session, "pwd\r"),
             "stat": shell(session, "stat /bin/hello\r"),
+            "mkdir /d": shell(session, "mkdir /d\r"),
+            "put": shell(session, "put /d/a hi there\r"),
+            "cat /d/a": shell(session, "cat /d/a\r"),
+            "cp": shell(session, "cp /d/a /d/b\r"),
+            "ls /d": shell(session, "ls /d\r"),
+            "cat /d/b": shell(session, "cat /d/b\r"),
+            "rmdir full": shell(session, "rmdir /d\r"),
+            "rm": shell(session, "rm /d/a /d/b\r"),
+            "rmdir /d": shell(session, "rmdir /d\r"),
+            "ls /d after": shell(session, "ls /d\r"),
             "spin": shell(session, "spin\r\x03", wait_for=SPINNING),
             "ctrl-t": ctrl_t_while_spinning(session),
             "ctrl-c": shell(session, "\x03"),
@@ -142,7 +154,7 @@ def test() -> int:
     help_programs = next((line for line in lines(out["help"]) if line.startswith("programs:")), "").split()[1:]
     checks = {
         "ls: the entries of /, then [3]": lines(out["ls"]) == ROOT + [f"[{len(ROOT)}]"],
-        "ls /bin: the programs, then [14]": lines(out["ls /bin"]) == PROGRAMS + [f"[{len(PROGRAMS)}]"],
+        "ls /bin: the programs, then their count": lines(out["ls /bin"]) == PROGRAMS + [f"[{len(PROGRAMS)}]"],
         "hello: its line, then [18]": lines(out["hello"]) == ["hello from ring 3", "[18]"],
         "cat hello.txt: the file, no code": lines(out["cat"])[:1] == ["Hello from the disk."]
                                             and not any(line.startswith("[") for line in lines(out["cat"])),
@@ -164,6 +176,13 @@ def test() -> int:
         "stat /bin/hello: a program file": re.fullmatch(
             r"/bin/hello: inode \d+, file, \d+ bytes, links 1, mode 0755, uid 0, gid 0",
             (lines(out["stat"]) or [""])[0]) is not None and len(lines(out["stat"])) == 1,
+        "mkdir, put, cat: the words written come back": lines(out["mkdir /d"]) == [] and lines(out["put"]) == []
+                                                        and lines(out["cat /d/a"]) == ["hi there"],
+        "cp, ls /d: a and b, [2]; cat /d/b: the copy": lines(out["cp"]) == [] and lines(out["ls /d"]) == ["a", "b", "[2]"]
+                                                        and lines(out["cat /d/b"]) == ["hi there"],
+        "rmdir of a full folder: -ENOTEMPTY": lines(out["rmdir full"]) == ["rmdir: /d: error -39", "[-39]"],
+        "rm, rmdir: the folder is gone": lines(out["rm"]) == [] and lines(out["rmdir /d"]) == []
+                                          and lines(out["ls /d after"])[-1:] == ["[-2]"],
         "spin + Ctrl+C: killed, no code": "spin killed: Ctrl+C" in out["spin"]
                                           and not any(line.startswith("[") for line in lines(out["spin"])),
         "spin + Ctrl+T: ^T, then the view": "\n^T\n pid ppid state" in out["ctrl-t"],

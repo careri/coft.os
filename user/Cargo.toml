@@ -79,3 +79,38 @@ bench = false
 name = "fstest"
 test = false
 bench = false
+
+[[bin]]
+name = "mkdir"
+test = false
+bench = false
+
+[[bin]]
+name = "rm"
+test = false
+bench = false
+
+[[bin]]
+name = "rmdir"
+test = false
+bench = false
+
+[[bin]]
+name = "touch"
+test = false
+bench = false
+
+[[bin]]
+name = "cp"
+test = false
+bench = false
+
+[[bin]]
+name = "put"
+test = false
+bench = false
+
+[[bin]]
+name = "wtest"
+test = false
+bench = false

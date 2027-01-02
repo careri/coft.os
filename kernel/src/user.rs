@@ -537,6 +537,34 @@ mod tests {
     }
 
     #[test_case]
+    fn wtest_checks_the_step_17_syscalls_and_gives_the_space_back() {
+        let before = ext2::free_counts().unwrap();
+        assert_eq!(run_to_end("wtest"), Exit::Code(0), "every check passed (the failed ones are bits)");
+        assert_eq!(ext2::free_counts(), Ok(before), "every block and inode given back");
+    }
+
+    #[test_case]
+    fn the_file_programs_make_copy_and_remove() {
+        let before = ext2::free_counts().unwrap();
+        assert_eq!(run_to_end("mkdir /u"), Exit::Code(0));
+        assert_eq!(run_to_end("mkdir /u"), Exit::Code(-crate::syscall::EEXIST));
+        assert_eq!(run_to_end("put /u/a some words"), Exit::Code(0));
+        assert_eq!(ext2::lookup("/u/a").map(|file| file.size()), Ok(11), "\"some words\\n\"");
+        assert_eq!(run_to_end("cp /u/a /u/b"), Exit::Code(0));
+        let mut bytes = [0u8; 11];
+        assert_eq!(ext2::lookup("/u/b").unwrap().read_at(0, &mut bytes), Ok(11));
+        assert_eq!(&bytes, b"some words\n");
+        assert_eq!(run_to_end("touch /u/c /u/a"), Exit::Code(0));
+        assert_eq!(ext2::lookup("/u/a").map(|file| file.size()), Ok(11), "touch leaves a file as it is");
+        assert_eq!(run_to_end("cat /u/a"), Exit::Code(0));
+        assert_eq!(run_to_end("rmdir /u"), Exit::Code(-crate::syscall::ENOTEMPTY));
+        assert_eq!(run_to_end("rm /u/a /u/b /u/c"), Exit::Code(0));
+        assert_eq!(run_to_end("rm /u/a"), Exit::Code(-crate::syscall::ENOENT));
+        assert_eq!(run_to_end("rmdir /u"), Exit::Code(0));
+        assert_eq!(ext2::free_counts(), Ok(before));
+    }
+
+    #[test_case]
     fn exec_and_wait() {
         let before = frames::counts().0;
         assert_eq!(run_to_end("parent"), Exit::Code(118), "hello's 18, collected by wait");

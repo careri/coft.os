@@ -1,4 +1,4 @@
-//! The user-program library (steps 12, 13, 16): syscalls and the program entry.
+//! The user-program library (steps 12, 13, 16, 17): syscalls and the program entry.
 //!
 //! A user program runs in ring 3. It cannot touch kernel memory or run privileged instructions; it
 //! asks the kernel with `int 0x80`: the syscall number in EAX, arguments in EBX, ECX, EDX, the
@@ -28,6 +28,9 @@ pub const GETDENTS: u32 = 11;
 pub const STAT: u32 = 12;
 pub const FSTAT: u32 = 13;
 pub const LSEEK: u32 = 14;
+pub const UNLINK: u32 = 15;
+pub const MKDIR: u32 = 16;
+pub const RMDIR: u32 = 17;
 
 /// Error numbers, returned negated.
 pub const ENOENT: i32 = 2;
@@ -40,15 +43,21 @@ pub const ECHILD: i32 = 10;
 pub const EAGAIN: i32 = 11;
 pub const ENOMEM: i32 = 12;
 pub const EFAULT: i32 = 14;
+pub const EBUSY: i32 = 16;
+pub const EEXIST: i32 = 17;
 pub const ENOTDIR: i32 = 20;
 pub const EISDIR: i32 = 21;
 pub const EINVAL: i32 = 22;
 pub const EMFILE: i32 = 24;
+pub const EFBIG: i32 = 27;
+pub const ENOSPC: i32 = 28;
 pub const ESPIPE: i32 = 29;
 pub const EROFS: i32 = 30;
+pub const EMLINK: i32 = 31;
 pub const ERANGE: i32 = 34;
 pub const ENAMETOOLONG: i32 = 36;
 pub const ENOSYS: i32 = 38;
+pub const ENOTEMPTY: i32 = 39;
 pub const EOVERFLOW: i32 = 75;
 
 /// `open` flags (Linux's values). Writing gives `-EROFS` until the disk can be written.
@@ -56,6 +65,7 @@ pub const O_RDONLY: u32 = 0;
 pub const O_WRONLY: u32 = 0x1;
 pub const O_RDWR: u32 = 0x2;
 pub const O_CREAT: u32 = 0x40;
+pub const O_EXCL: u32 = 0x80;
 pub const O_TRUNC: u32 = 0x200;
 pub const O_APPEND: u32 = 0x400;
 pub const O_DIRECTORY: u32 = 0x1_0000;
@@ -266,6 +276,36 @@ pub fn fstat(fd: u32) -> Result<Stat, i32> {
 pub fn lseek(fd: u32, offset: i32, whence: u32) -> i32 {
     // SAFETY: no pointer.
     unsafe { syscall(LSEEK, fd, offset as u32, whence) }
+}
+
+/// Remove the file `path` (not a directory: `-EISDIR`). An open file stays readable until its last
+/// `close`. Returns 0, or a negative error.
+pub fn unlink(path: &str) -> i32 {
+    // SAFETY: `path` is this program's own memory; the kernel only reads it.
+    unsafe { syscall(UNLINK, path.as_ptr() as u32, path.len() as u32, 0) }
+}
+
+/// Make the directory `path` (mode 0755). Returns 0, or a negative error (`-EEXIST`).
+pub fn mkdir(path: &str) -> i32 {
+    // SAFETY: `path` is this program's own memory; the kernel only reads it.
+    unsafe { syscall(MKDIR, path.as_ptr() as u32, path.len() as u32, 0) }
+}
+
+/// Remove the empty directory `path`. Returns 0, or a negative error (`-ENOTEMPTY`, `-EBUSY`: a
+/// process's cwd).
+pub fn rmdir(path: &str) -> i32 {
+    // SAFETY: `path` is this program's own memory; the kernel only reads it.
+    unsafe { syscall(RMDIR, path.as_ptr() as u32, path.len() as u32, 0) }
+}
+
+/// Print `PROGRAM: PATH: error N` and a newline.
+pub fn print_error(program: &str, path: &str, error: i32) {
+    print(program);
+    print(": ");
+    print(path);
+    print(": error ");
+    print_number(error);
+    print("\n");
 }
 
 /// Start `line` (a program name, then its arguments) as a child process. Returns its pid, or a

@@ -16,7 +16,7 @@ over COM1:
     key comes; `readkey exited (120)`, then the prompt again
   * `run cat hello.txt`: the file's lines (open, read, write; the argument names the file)
   * `run ls`: the entries of / (the cwd of a program `run` starts), `ls exited (3)`: lost+found, bin,
-    hello.txt; `run ls /bin`: the programs, `ls exited (14)`
+    hello.txt; `run ls /bin`: the programs, `ls exited (21)`
   * `run parent`: `exec` starts hello as its child, `wait` collects 18: `parent exited (118)`;
     hello's own end is not printed (it has a parent)
   * `run spin`, then Ctrl+C (byte 0x03) once it prints `spin: spinning until Ctrl+C`: `spin killed: Ctrl+C`
@@ -24,7 +24,7 @@ over COM1:
     `parent exited (200)`
   * `run hello.txt`: not in /bin, no such program; `run /hello.txt`: a text file, refused as a bad ELF
   * `run stat /hello.txt`: a file, mode 0644, owner 0; `run fstest`: every step 16 check passes
-    (`fstest exited (0)`); `run ls /hello.txt`: `ls exited (-20)` (−ENOTDIR)
+    (`fstest exited (0)`); `run wtest`: every step 17 check passes (`wtest exited (0)`); `run ls /hello.txt`: `ls exited (-20)` (−ENOTDIR)
   * after each, `uptime` (the kernel goes on); at the end `ps` (only kmain)
 
 A program started by `run` is in the foreground: the prompt comes back when it has ended. Its lines
@@ -42,11 +42,11 @@ from test_command_line import answer, boot, check, typed
 from test_tasks import ps_names, uptime
 
 PROGRAMS = ["hello", "badptr", "cli", "port", "kmem", "ownmem", "readkey", "cat", "ls", "parent", "spin", "sh", "stat",
-            "fstest"]
+            "fstest", "mkdir", "rm", "rmdir", "touch", "cp", "put", "wtest"]
 ROOT = ["lost+found", "bin", "hello.txt"]  # the entries of / (mke2fs makes lost+found)
 # The command lines typed after `run`, in order.
 RUNS = ["hello", "badptr", "cli", "port", "kmem", "ownmem", "readkey", "cat hello.txt", "ls", "ls /bin", "parent",
-        "spin", "parent spin", "hello.txt", "/hello.txt", "stat /hello.txt", "fstest", "ls /hello.txt"]
+        "spin", "parent spin", "hello.txt", "/hello.txt", "stat /hello.txt", "fstest", "wtest", "ls /hello.txt"]
 # What ends each run, after the optional prompt the line may follow.
 ENDS = {
     "hello": r"hello exited \(18\)",
@@ -59,7 +59,7 @@ ENDS = {
     "readkey": r"readkey exited \(120\)",
     "cat hello.txt": r"cat exited \(0\)",
     "ls": r"ls exited \(3\)",
-    "ls /bin": r"ls exited \(14\)",
+    "ls /bin": r"ls exited \(21\)",
     "parent": r"parent exited \(118\)",
     "spin": r"spin killed: Ctrl\+C",
     "parent spin": r"parent exited \(200\)",
@@ -67,6 +67,7 @@ ENDS = {
     "/hello.txt": r"run: /hello\.txt: bad ELF: no ELF magic",
     "stat /hello.txt": r"stat exited \(0\)",
     "fstest": r"fstest exited \(0\)",
+    "wtest": r"wtest exited \(0\)",
     "ls /hello.txt": r"ls exited \(-20\)",
 }
 # Typed while the program runs (it has the keys).
@@ -104,7 +105,7 @@ def test() -> int:
         after = ps_names(session)
         serial = session.serial_output()
 
-    checks = {"run: lists the fourteen programs in /bin": listed == PROGRAMS,
+    checks = {"run: lists every program in /bin": listed == PROGRAMS,
               "hello: printed its line": re.search(r"^(?:> )?hello from ring 3$", results["hello"][0], re.MULTILINE) is not None,
               "badptr: printed nothing": "badptr exited (-14)" in results["badptr"][0]
                                          and "from ring 3" not in results["badptr"][0]}
@@ -117,6 +118,7 @@ def test() -> int:
         r"^(?:> )?/hello\.txt: inode \d+, file, \d+ bytes, links 1, mode 0644, uid 0, gid 0$",
         results["stat /hello.txt"][0], re.MULTILINE) is not None
     checks["fstest: no check failed"] = "failed" not in results["fstest"][0]
+    checks["wtest: no check failed"] = "failed" not in results["wtest"][0]
     checks["parent spin: Ctrl+C killed the child, not the parent"] = "spin killed: Ctrl+C" in results["parent spin"][0]
     checks["parent: its child printed, its child's end not reported"] = (
         "hello from ring 3" in results["parent"][0] and "hello exited" not in results["parent"][0])
