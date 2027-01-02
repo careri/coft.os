@@ -33,9 +33,16 @@ User programs (steps 12, 13, 13f, 15): before booting, run.py builds the `user` 
 -p user`, in its own target directory target/user, so it never waits for the lock of a running
 `cargo test`), packs every program ELF (as bin/NAME) and the files in user/files/ (subfolders kept)
 into a tar archive, and lets `mke2fs -d` (e2fsprogs 1.47.1 or later) turn that into an ext2 image,
-target/user/disk.img (disk.test.img in test mode, which also holds test/big.bin). QEMU gets it as
-the primary IDE disk (`-drive ...,snapshot=on`: the guest's writes go to a temporary file, never to
-the image). The kernel reads it with ATA PIO. --no-user boots without a disk.
+target/user/disk.img (disk.test.img in test mode, which also holds test/big.bin). The kernel reads
+and writes it with ATA PIO. --no-user boots without a disk.
+
+Step 17 (the kernel writes ext2): each run copies the image to NAME.run.PID.img and gives QEMU that
+copy as the primary IDE disk, so every run starts from the freshly built image. After QEMU exits
+(not when run.py is stopped), `e2fsck -fn` checks the copy; then it is removed. In test mode a file system with errors makes
+the run fail, even if the kernel said pass; otherwise it prints a warning. run.py therefore stays
+QEMU's parent (it used to exec QEMU): SIGTERM and SIGHUP stop QEMU, Ctrl+C reaches QEMU itself, and
+under Linux QEMU dies with run.py even after `kill -9` (then the copy is left, and the next run
+removes copies whose process is gone).
 
 Before booting, tools/check_elf.py must pass: QEMU's -cpu 486 does not trap every instruction a
 486 lacks, so the static check is the only reliable one.
@@ -157,18 +164,71 @@ def archive(entries: list[tuple[str, bytes | None, int]]) -> bytes:
 
 
 def disk_size_kib(entries: list[tuple[str, bytes | None, int]]) -> int:
-    """The image size: the files' total × 1.25 plus 256 KiB, rounded up to 64 KiB, at least 1 MiB."""
+    """The image size: the files' total × 1.25 plus 1 MiB of room for what the guest writes,
+    rounded up to 64 KiB."""
     total = sum(len(data) for _, data, _ in entries if data is not None)
-    return max(1024, math.ceil((total * 1.25 / 1024 + 256) / 64) * 64)
+    return math.ceil((total * 1.25 / 1024 + 1024) / 64) * 64
+
+
+def disk_inodes(entries: list[tuple[str, bytes | None, int]]) -> int:
+    """`mke2fs -N`: one inode per entry, plus 128 for the files and folders the guest makes."""
+    return len(entries) + 128
+
+
+def find_tool(name: str) -> str:
+    """An e2fsprogs tool on the PATH, or in /usr/sbin or /sbin (often not on a user's PATH)."""
+    found = shutil.which(name) or next((path for path in (f"/usr/sbin/{name}", f"/sbin/{name}")
+                                        if os.access(path, os.X_OK)), None)
+    if found is None:
+        raise RuntimeError(f"{name} not found: install e2fsprogs (1.47.1 or later)")
+    return found
 
 
 def find_mke2fs() -> str:
-    """mke2fs on the PATH, or in /usr/sbin or /sbin (often not on a user's PATH)."""
-    found = shutil.which("mke2fs") or next((path for path in ("/usr/sbin/mke2fs", "/sbin/mke2fs")
-                                            if os.access(path, os.X_OK)), None)
-    if found is None:
-        raise RuntimeError("mke2fs not found: install e2fsprogs (1.47.1 or later)")
-    return found
+    return find_tool("mke2fs")
+
+
+def run_copy(disk: str) -> Path:
+    """Copy the built image to NAME.run.PID.img, the disk QEMU writes to, and return its path.
+    Copies left by an earlier run.py whose process is gone (killed with -9) are removed first."""
+    image = Path(disk)
+    for old in image.parent.glob(f"{image.stem}.run.*.img"):
+        pid = old.name[len(image.stem) + len(".run."):-len(".img")]
+        if pid.isdigit() and int(pid) != os.getpid() and not process_alive(int(pid)):
+            old.unlink(missing_ok=True)
+    copy = image.with_name(f"{image.stem}.run.{os.getpid()}.img")
+    try:
+        shutil.copyfile(image, copy)
+    except BaseException:
+        copy.unlink(missing_ok=True)
+        raise
+    return copy
+
+
+def process_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True  # another user's process
+    return True
+
+
+def check_disk(copy: Path, test: bool) -> tuple[bool, str]:
+    """Run `e2fsck -fn` on the copy QEMU wrote to. Returns (clean, a report for the terminal).
+    Errors make a test run fail; otherwise the report is a warning. e2fsck missing: clean, with a note."""
+    try:
+        e2fsck = find_tool("e2fsck")
+    except RuntimeError as error:
+        return True, f"run.py: disk not checked: {error}"
+    checked = subprocess.run([e2fsck, "-fn", str(copy)], capture_output=True, text=True,
+                             env={**os.environ, "LC_ALL": "C"})
+    if checked.returncode == 0:
+        return True, ""
+    kind = "error" if test else "warning"
+    return False, (f"run.py: {kind}: e2fsck found the disk the guest wrote not clean "
+                   f"(status {checked.returncode}):\n{checked.stdout}{checked.stderr}")
 
 
 def build_disk(programs: list[str], files_dir: Path = USER_FILES, out: Path = DISK, test: bool = False) -> str:
@@ -183,7 +243,8 @@ def build_disk(programs: list[str], files_dir: Path = USER_FILES, out: Path = DI
     root.write_bytes(archive(entries))
     temporary = out.with_name(f"{out.name}.{os.getpid()}.tmp")
     try:
-        command = [find_mke2fs(), *MKE2FS_OPTIONS, "-d", str(root), str(temporary), f"{disk_size_kib(entries)}k"]
+        command = [find_mke2fs(), *MKE2FS_OPTIONS, "-N", str(disk_inodes(entries)), "-d", str(root),
+                   str(temporary), f"{disk_size_kib(entries)}k"]
         made = subprocess.run(command, capture_output=True, text=True,
                               env={**os.environ, "SOURCE_DATE_EPOCH": "0", "LC_ALL": "C"})
         if made.returncode != 0:
@@ -233,9 +294,8 @@ def qemu_args(kernel: str, gdb: bool, trace: bool, headless: bool, serial_file: 
     if disk:
         if "," in disk:
             raise ValueError("the disk path must not contain ',' (the -drive separator)")
-        # snapshot=on: the guest's writes go to a temporary file. (readonly=on would be the plain
-        # choice, but QEMU refuses it for an IDE disk.)
-        args += ["-drive", f"file={disk},format=raw,if=ide,index=0,media=disk,snapshot=on"]
+        # Writable: `disk` is the run's own copy (run_copy), checked and removed after QEMU exits.
+        args += ["-drive", f"file={disk},format=raw,if=ide,index=0,media=disk"]
     if headless or test:
         args += ["-display", "none"]
     if test and (gdb or gdb_socket or monitor_socket or trace or exec_log or serial_file or serial_socket):
@@ -348,19 +408,39 @@ def main() -> int:
     except (RuntimeError, ValueError) as error:
         print(f"run.py: {error}", file=sys.stderr)
         return 2
+    if disk is not None and "," in disk:
+        parser.error("the disk path must not contain ',' (the -drive separator)")
+    # From the copy on, SIGTERM and SIGHUP unwind (SystemExit), so the finally below removes it, also
+    # while e2fsck runs (run_qemu and run_test put their own handlers in place while QEMU runs).
+    previous = {signum: signal.signal(signum, exit_on_signal) for signum in (signal.SIGTERM, signal.SIGHUP)}
+    copy = None if disk is None else run_copy(disk)
     try:
-        args = qemu_args(opts.kernel, opts.gdb, opts.trace, opts.headless, opts.serial_file,
-                         opts.exec_log, opts.one_insn, opts.dfilter, opts.gdb_socket, test,
-                         opts.monitor_socket, opts.serial_socket, disk)
-    except ValueError as error:
-        parser.error(str(error))
-    print(" ".join(args), file=sys.stderr)
-    sys.stderr.flush()
-    if test:
-        return run_test(args, opts.timeout)
-    # Replace this process with QEMU, so whoever started run.py (cargo, a test) owns QEMU directly
-    # and stopping run.py stops QEMU.
-    os.execvp(args[0], args)
+        try:
+            args = qemu_args(opts.kernel, opts.gdb, opts.trace, opts.headless, opts.serial_file,
+                             opts.exec_log, opts.one_insn, opts.dfilter, opts.gdb_socket, test,
+                             opts.monitor_socket, opts.serial_socket, None if copy is None else str(copy))
+        except ValueError as error:
+            parser.error(str(error))
+        print(" ".join(args), file=sys.stderr)
+        sys.stderr.flush()
+        code = run_test(args, opts.timeout) if test else run_qemu(args)
+        if copy is not None:
+            clean, report = check_disk(copy, test)
+            if report:
+                print(report, file=sys.stderr)
+            if test and not clean:
+                code = 1
+        return code
+    finally:
+        # Also on Ctrl+C and SIGTERM (run_qemu and run_test raise SystemExit for it).
+        if copy is not None:
+            copy.unlink(missing_ok=True)
+        for signum, handler in previous.items():
+            signal.signal(signum, handler)
+
+
+def exit_on_signal(signum, _frame):
+    raise SystemExit(128 + signum)
 
 
 def die_with_parent() -> None:
@@ -373,16 +453,47 @@ def die_with_parent() -> None:
         pass  # not Linux: the signal handlers in run_test still cover SIGTERM and SIGHUP
 
 
+def run_qemu(args: list[str]) -> int:
+    """Run QEMU as a child with this terminal, and return its status. SIGTERM and SIGHUP stop it
+    gracefully; Ctrl+C in the terminal reaches QEMU too (same process group), so run.py ignores
+    SIGINT and waits for QEMU to exit."""
+    qemu = subprocess.Popen(args, preexec_fn=die_with_parent)
+
+    stopped = []
+
+    def stop(signum, _frame):
+        # Only signal QEMU here: the main code is inside qemu.wait(), which holds the lock another
+        # wait() in this handler would wait for forever. A second signal kills QEMU.
+        stopped.append(signum)
+        if len(stopped) == 1:
+            qemu.terminate()
+        else:
+            qemu.kill()
+
+    previous = {signum: signal.signal(signum, stop) for signum in (signal.SIGTERM, signal.SIGHUP)}
+    previous[signal.SIGINT] = signal.signal(signal.SIGINT, signal.SIG_IGN)
+    try:
+        status = qemu.wait()
+    finally:
+        for signum, handler in previous.items():
+            signal.signal(signum, handler)
+    if stopped:
+        raise SystemExit(128 + stopped[0])
+    return status if status >= 0 else 128 - status
+
+
 def run_test(args: list[str], timeout: float) -> int:
     """Run QEMU as a child (not exec: its status must be turned into pass or fail)."""
     # stdin closed: QEMU must not take over the terminal (cargo test may run under one).
     qemu = subprocess.Popen(args, stdin=subprocess.DEVNULL, preexec_fn=die_with_parent)
 
+    stopped = []
+
     def stop(signum, _frame):
         # Stopping run.py (cargo test killed, a CI job cancelled) must not leave QEMU running.
+        # No wait() here: the main code's qemu.wait() holds the lock it needs.
+        stopped.append(signum)
         qemu.kill()
-        qemu.wait()
-        sys.exit(128 + signum)
 
     previous = {signum: signal.signal(signum, stop) for signum in (signal.SIGTERM, signal.SIGHUP)}
     try:
@@ -396,6 +507,8 @@ def run_test(args: list[str], timeout: float) -> int:
     finally:
         for signum, handler in previous.items():
             signal.signal(signum, handler)
+    if stopped:
+        raise SystemExit(128 + stopped[0])
     if status is None:
         qemu.kill()
         qemu.wait()

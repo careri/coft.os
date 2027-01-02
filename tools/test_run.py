@@ -112,7 +112,7 @@ class TestMode(unittest.TestCase):
     def test_the_disk_is_the_primary_ide_drive(self):
         built = run.qemu_args("k", gdb=False, trace=False, headless=True, disk="/a/disk.img")
         self.assertEqual(built[built.index("-drive") + 1],
-                         "file=/a/disk.img,format=raw,if=ide,index=0,media=disk,snapshot=on")
+                         "file=/a/disk.img,format=raw,if=ide,index=0,media=disk")
         self.assertNotIn("-initrd", built)
         self.assertNotIn("-drive", run.qemu_args("k", gdb=False, trace=False, headless=True))
         with self.assertRaises(ValueError):
@@ -155,9 +155,10 @@ class TestMode(unittest.TestCase):
         self.assertEqual(run.archive([("bin", None, 0o755)]), run.archive([("bin", None, 0o755)]))
 
     def test_disk_size(self):
-        self.assertEqual(run.disk_size_kib([("a", b"", 0o644)]), 1024, "at least 1 MiB")
-        self.assertEqual(run.disk_size_kib([("a", bytes(2_000_000), 0o644)]), 2752)  # 2441 + 256 → 2752
+        self.assertEqual(run.disk_size_kib([("a", b"", 0o644)]), 1024, "1 MiB of room")
+        self.assertEqual(run.disk_size_kib([("a", bytes(2_000_000), 0o644)]), 3520)  # 2441 + 1024 → 3520
         self.assertEqual(run.disk_size_kib([("a", bytes(2_000_000), 0o644)]) % 64, 0)
+        self.assertEqual(run.disk_inodes([("a", b"", 0o644), ("b", None, 0o755)]), 130)
 
     def test_disk_refuses_long_and_duplicate_paths(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -282,47 +283,97 @@ class TestMode(unittest.TestCase):
 
 class DebuggingATestKernel(unittest.TestCase):
     """A debug option turns the automatic test mode off (main() decides; checked via the
-    command line it prints, with QEMU replaced by a stand-in that exits at once)."""
+    command line it prints, with QEMU replaced by stand-ins). Also the run's copy of the disk
+    and the e2fsck verdict."""
 
-    def run_main(self, *options):
+    def run_main(self, *options, fsck_status=0, qemu=None):
         kernel_dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, kernel_dir)
         kernel = Path(kernel_dir) / "kernel-0123456789abcdef"
         kernel.write_bytes(b"")
+        self.disk = Path(kernel_dir) / "disk.img"
+        self.disk.write_bytes(b"image")
+        self.copies = []
+
+        def fake_qemu(args, *_):
+            drive = next((a for a in args if a.startswith("file=")), None)
+            if drive:
+                copy = Path(drive[len("file="):].split(",")[0])
+                self.copies.append((copy, copy.read_bytes()))
+            if qemu:
+                qemu()
+            return 0
+
         with mock.patch.object(run.shutil, "which", return_value="/bin/true"), \
-                mock.patch.object(run.subprocess, "run",
-                                  return_value=subprocess.CompletedProcess([], 0, "", "")), \
+                mock.patch.object(run.subprocess, "run", side_effect=lambda command, **_: subprocess.CompletedProcess(
+                    [], fsck_status if "-fn" in command else 0, "fsck says\n", "")), \
                 mock.patch.object(run, "user_programs", return_value=["/u/hello"]), \
-                mock.patch.object(run, "build_disk", return_value="/u/disk.img"), \
-                mock.patch.object(run, "run_test", return_value=0) as run_test, \
-                mock.patch.object(run.os, "execvp") as execvp, \
+                mock.patch.object(run, "build_disk", return_value=str(self.disk)), \
+                mock.patch.object(run, "run_test", side_effect=fake_qemu) as run_test, \
+                mock.patch.object(run, "run_qemu", side_effect=fake_qemu) as run_qemu, \
                 mock.patch.object(sys, "argv", ["run.py", str(kernel), *options]), \
-                mock.patch.object(sys, "stderr"):
+                mock.patch.object(sys, "stderr") as stderr:
             try:
-                run.main()
+                code = run.main()
             except SystemExit as error:
-                return error.code, run_test, execvp
-        return None, run_test, execvp
+                code = error.code
+        self.printed = "".join(call.args[0] for call in stderr.write.call_args_list)
+        return code, run_test, run_qemu
 
     def test_plain_test_kernel_runs_as_a_test(self):
-        _, run_test, execvp = self.run_main()
+        _, run_test, run_qemu = self.run_main()
         self.assertTrue(run_test.called)
-        self.assertFalse(execvp.called)
+        self.assertFalse(run_qemu.called)
 
     def test_gdb_socket_boots_it_as_usual(self):
-        _, run_test, execvp = self.run_main("--headless", "--gdb-socket", "/tmp/x/gdb.sock")
+        _, run_test, run_qemu = self.run_main("--headless", "--gdb-socket", "/tmp/x/gdb.sock")
         self.assertFalse(run_test.called)
-        self.assertIn("unix:/tmp/x/gdb.sock,server=on,wait=off", execvp.call_args.args[1])
+        self.assertIn("unix:/tmp/x/gdb.sock,server=on,wait=off", run_qemu.call_args.args[0])
 
     def test_monitor_socket_boots_it_as_usual(self):
-        _, run_test, execvp = self.run_main("--headless", "--monitor-socket", "/tmp/x/mon.sock")
+        _, run_test, run_qemu = self.run_main("--headless", "--monitor-socket", "/tmp/x/mon.sock")
         self.assertFalse(run_test.called)
-        self.assertIn("unix:/tmp/x/mon.sock,server=on,wait=off", execvp.call_args.args[1])
+        self.assertIn("unix:/tmp/x/mon.sock,server=on,wait=off", run_qemu.call_args.args[0])
 
-    def test_the_disk_is_attached(self):
-        _, run_test, _ = self.run_main()
-        args = run_test.call_args.args[0]
-        self.assertTrue(args[args.index("-drive") + 1].startswith("file=/u/disk.img,"))
-        self.assertNotIn("-initrd", args)
+    def test_the_disk_is_a_copy_removed_after_the_run(self):
+        code, _, _ = self.run_main()
+        self.assertEqual(code, 0)
+        [(copy, data)] = self.copies
+        self.assertEqual(copy.name, f"disk.run.{os.getpid()}.img")
+        self.assertEqual(data, b"image")
+        self.assertFalse(copy.exists(), "removed after QEMU exits")
+        self.assertTrue(self.disk.exists(), "the built image is kept")
+
+    def test_the_copy_is_removed_when_run_py_is_stopped(self):
+        def stopped():
+            raise SystemExit(128 + 15)
+        code, _, _ = self.run_main("--headless", "--gdb-socket", "/tmp/x/gdb.sock", qemu=stopped)
+        self.assertEqual(code, 128 + 15)
+        self.assertFalse(self.copies[0][0].exists())
+
+    def test_a_dirty_disk_fails_a_test_run(self):
+        code, _, _ = self.run_main(fsck_status=4)
+        self.assertEqual(code, 1)
+        self.assertIn("error: e2fsck", self.printed)
+        self.assertIn("fsck says", self.printed)
+
+    def test_a_dirty_disk_only_warns_otherwise(self):
+        code, _, _ = self.run_main("--headless", "--gdb-socket", "/tmp/x/gdb.sock", fsck_status=4)
+        self.assertEqual(code, 0)
+        self.assertIn("warning: e2fsck", self.printed)
+
+    def test_copies_of_dead_runs_are_removed(self):
+        with tempfile.TemporaryDirectory() as folder:
+            image = Path(folder) / "disk.img"
+            image.write_bytes(b"new")
+            dead = Path(folder) / "disk.run.999999999.img"
+            dead.write_bytes(b"old")
+            alive = Path(folder) / f"disk.run.{os.getppid()}.img"
+            alive.write_bytes(b"other run")
+            copy = run.run_copy(str(image))
+            self.assertEqual(copy.read_bytes(), b"new")
+            self.assertFalse(dead.exists())
+            self.assertTrue(alive.exists(), "a running run.py keeps its copy")
 
     def test_no_user_boots_without_a_disk(self):
         _, run_test, _ = self.run_main("--no-user")

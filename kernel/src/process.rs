@@ -31,9 +31,10 @@ pub enum Open {
     Keyboard,
     /// fd 1 and 2: the screen and COM1.
     Screen,
-    /// A file or directory on the disk (`ext2`, a copy of its inode) and how far it has been read:
-    /// a byte offset, for a directory the offset of the next record `getdents` gives.
-    File { file: Inode, offset: usize },
+    /// A file or directory on the disk: its inode number (step 17: the inode is read again at each
+    /// use, since the file can change), how far it has been read or written (a byte offset; for a
+    /// directory the offset of the next record `getdents` gives), and the `open` flags.
+    File { inode: u32, offset: usize, flags: u32 },
 }
 
 /// A process's current directory (step 16): the inode number, read again at each use, and the
@@ -413,20 +414,14 @@ pub fn interrupt(pid: u32) -> u32 {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FdError {
-    /// No such file.
-    NotFound,
-    /// A component of the path before the last is not a directory, or `O_DIRECTORY` on a file.
-    NotADirectory,
-    /// The path is over `ext2::PATH_MAX` bytes.
-    NameTooLong,
+    /// The file system refused: not found, not a directory, no space, … (`syscall::fs_errno`).
+    Fs(FsError),
     /// A symlink or device: not followed or not supported yet.
     NotAFile,
-    /// A flag asks for writing: the disk is read-only (until step 17).
+    /// A flag asks for writing and there is no file system to write.
     ReadOnly,
     /// An unknown flag, or access mode 3.
     BadFlags,
-    /// The disk failed or the file system is damaged.
-    Io,
     /// All [`MAX_FDS`] in use.
     TooMany,
     /// Not an open fd (or not one for this).
@@ -435,51 +430,122 @@ pub enum FdError {
 
 /// `open` flags: Linux's (i386) values.
 pub const O_ACCMODE: u32 = 0x3;
+pub const O_RDONLY: u32 = 0x0;
 pub const O_WRONLY: u32 = 0x1;
+#[cfg_attr(not(test), allow(dead_code))] // named for `open`'s callers; `writable` tests the mode
 pub const O_RDWR: u32 = 0x2;
 pub const O_CREAT: u32 = 0x40;
+pub const O_EXCL: u32 = 0x80;
 pub const O_TRUNC: u32 = 0x200;
 pub const O_APPEND: u32 = 0x400;
 pub const O_DIRECTORY: u32 = 0x1_0000;
 /// `O_NOCTTY`, `O_LARGEFILE`, `O_CLOEXEC`: accepted and ignored (a libc passes them).
 const O_IGNORED: u32 = 0x100 | 0x8000 | 0x8_0000;
-/// The flags that ask for writing.
-const O_WRITING: u32 = O_WRONLY | O_RDWR | O_CREAT | O_TRUNC | O_APPEND;
+/// Every flag `open` knows.
+const O_KNOWN: u32 = O_ACCMODE | O_CREAT | O_EXCL | O_TRUNC | O_APPEND | O_DIRECTORY | O_IGNORED;
 
-/// Open the file or directory at `path` (from the cwd if relative) for reading; returns the fd.
-/// The flags are checked before the path is looked up.
+/// Whether `flags` (from `open`) allow writing.
+pub fn writable(flags: u32) -> bool {
+    flags & O_ACCMODE != O_RDONLY
+}
+
+/// The inode a relative path starts from: the running process's cwd, `/` for a task that is not a
+/// process. Copied out of the table: no disk access under its lock.
+fn start() -> u32 {
+    let pid = tasks::current_id();
+    with(|table| find(table, pid).map_or(ext2::ROOT, |process| process.cwd.inode))
+}
+
+/// Open the file or directory at `path` (from the cwd if relative); returns the fd. The flags are
+/// checked first. `O_CREAT` creates a missing file (mode 0644), `O_EXCL` with it refuses an
+/// existing one, `O_TRUNC` empties a file opened for writing. A directory opens read-only.
 pub fn open(path: &str, flags: u32) -> Result<u32, FdError> {
-    if flags & !(O_ACCMODE | O_WRITING | O_DIRECTORY | O_IGNORED) != 0 || flags & O_ACCMODE == O_ACCMODE {
+    if flags & !O_KNOWN != 0 || flags & O_ACCMODE == O_ACCMODE {
         return Err(FdError::BadFlags);
     }
-    if flags & O_WRITING != 0 {
+    let write = writable(flags);
+    if (write || flags & O_CREAT != 0) && ext2::mounted().is_err() {
         return Err(FdError::ReadOnly);
     }
-    let file = match resolve(path) {
-        Ok(inode) if flags & O_DIRECTORY != 0 && !inode.is_dir() => return Err(FdError::NotADirectory),
-        Ok(inode) if inode.is_file() || inode.is_dir() => inode,
-        Ok(_) => return Err(FdError::NotAFile),
-        Err(FsError::NotFound | FsError::NotMounted) => return Err(FdError::NotFound),
-        Err(FsError::NotADirectory) => return Err(FdError::NotADirectory),
-        Err(FsError::NameTooLong) => return Err(FdError::NameTooLong),
-        Err(_) => return Err(FdError::Io),
-    };
     let pid = tasks::current_id();
+    let free_slot = || with(|table| {
+        let process = find(table, pid).ok_or(FdError::BadFd)?;
+        process.fds.iter().position(Option::is_none).ok_or(FdError::TooMany)
+    });
+    let inode = if flags & O_CREAT != 0 {
+        free_slot()?; // no file is created for an fd that cannot be given
+        ext2::create(start(), path, flags & O_EXCL != 0).map(|(inode, _)| inode)
+    } else {
+        ext2::lookup_from(start(), path)
+    };
+    let inode = inode.map_err(|error| FdError::Fs(if error == FsError::NotMounted { FsError::NotFound } else { error }))?;
+    if flags & O_DIRECTORY != 0 && !inode.is_dir() {
+        return Err(FdError::Fs(FsError::NotADirectory));
+    }
+    if inode.is_dir() && write {
+        return Err(FdError::Fs(FsError::IsADirectory));
+    }
+    if !inode.is_file() && !inode.is_dir() {
+        return Err(FdError::NotAFile);
+    }
+    free_slot()?;
+    if write && flags & O_TRUNC != 0 {
+        ext2::truncate(inode.number).map_err(FdError::Fs)?;
+    }
     with(|table| {
         let process = find(table, pid).ok_or(FdError::BadFd)?;
         let fd = process.fds.iter().position(Option::is_none).ok_or(FdError::TooMany)?;
-        process.fds[fd] = Some(Open::File { file, offset: 0 });
+        process.fds[fd] = Some(Open::File { inode: inode.number, offset: 0, flags });
         Ok(fd as u32)
     })
 }
 
-/// Close `fd`.
+/// Whether any process has inode `number` open.
+fn open_anywhere(table: &[Option<Process>; MAX_TASKS], number: u32) -> bool {
+    table.iter().flatten().flat_map(|process| process.fds.iter().flatten())
+        .any(|open| matches!(open, Open::File { inode, .. } if *inode == number))
+}
+
+/// Close `fd`. The last `close` of a file `unlink` removed while it was open frees it.
 pub fn close(fd: u32) -> Result<(), FdError> {
     let pid = tasks::current_id();
-    with(|table| {
+    let (closed, still_open) = with(|table| {
         let slot = find(table, pid).and_then(|process| process.fds.get_mut(fd as usize)).ok_or(FdError::BadFd)?;
-        slot.take().map(|_| ()).ok_or(FdError::BadFd)
-    })
+        let closed = slot.take().ok_or(FdError::BadFd)?;
+        let still_open = match closed {
+            Open::File { inode, .. } => open_anywhere(table, inode),
+            _ => true,
+        };
+        Ok((closed, still_open))
+    })?;
+    if let (Open::File { inode, .. }, false) = (closed, still_open) {
+        // A failure here leaves an inode e2fsck reports as unattached; `close` itself succeeded.
+        let _ = ext2::release(inode);
+    }
+    Ok(())
+}
+
+/// Close every open file of the running process: at its end (`user::finish`), with interrupts on.
+pub fn close_files() {
+    for fd in 3..MAX_FDS as u32 {
+        let _ = close(fd);
+    }
+}
+
+/// Remove the file `path` (from the cwd if relative). If some fd still holds it, it is freed at the
+/// last `close`.
+pub fn unlink(path: &str) -> Result<(), FsError> {
+    ext2::unlink(start(), path, |number| with(|table| open_anywhere(table, number)))
+}
+
+/// Make the directory `path`.
+pub fn mkdir(path: &str) -> Result<(), FsError> {
+    ext2::mkdir(start(), path).map(|_| ())
+}
+
+/// Remove the empty directory `path`: `Busy` if it is some process's cwd.
+pub fn rmdir(path: &str) -> Result<(), FsError> {
+    ext2::rmdir(start(), path, |number| with(|table| table.iter().flatten().any(|process| process.cwd.inode == number)))
 }
 
 /// What `fd` refers to in the running process.
@@ -544,9 +610,7 @@ pub fn resolve(path: &str) -> Result<Inode, FsError> {
     if path.starts_with('/') {
         return ext2::lookup(path);
     }
-    let pid = tasks::current_id();
-    let start = with(|table| find(table, pid).map_or(ext2::ROOT, |process| process.cwd.inode));
-    ext2::lookup_from(start, path)
+    ext2::lookup_from(start(), path)
 }
 
 /// Make `path` the running process's cwd: it must name a directory. The lookup comes first (so
@@ -648,15 +712,17 @@ mod tests {
 
     #[test_case]
     fn open_checks_flags_before_the_path() {
-        for flags in [O_WRONLY, O_RDWR, O_CREAT, O_TRUNC, O_APPEND] {
-            assert_eq!(open("/nosuch", flags), Err(FdError::ReadOnly), "flags {flags:#x}");
-        }
         assert_eq!(open("/nosuch", 3), Err(FdError::BadFlags), "access mode 3");
         assert_eq!(open("/nosuch", 0x4), Err(FdError::BadFlags), "an unknown bit");
-        assert_eq!(open("/nosuch", 0x100 | 0x8000 | 0x8_0000), Err(FdError::NotFound), "ignored flags");
-        assert_eq!(open("/hello.txt", O_DIRECTORY), Err(FdError::NotADirectory));
-        assert_eq!(open("/hello.txt/x", 0), Err(FdError::NotADirectory));
+        assert_eq!(open("/nosuch", 0x100 | 0x8000 | 0x8_0000), Err(FdError::Fs(FsError::NotFound)), "ignored flags");
+        assert_eq!(open("/nosuch", O_WRONLY), Err(FdError::Fs(FsError::NotFound)), "writing, no O_CREAT");
+        assert_eq!(open("/hello.txt", O_DIRECTORY), Err(FdError::Fs(FsError::NotADirectory)));
+        assert_eq!(open("/hello.txt/x", 0), Err(FdError::Fs(FsError::NotADirectory)));
+        assert_eq!(open("/bin", O_WRONLY), Err(FdError::Fs(FsError::IsADirectory)), "a directory is read-only");
+        assert_eq!(open("/bin", O_RDWR), Err(FdError::Fs(FsError::IsADirectory)));
         assert_eq!(open("/bin", O_DIRECTORY), Err(FdError::BadFd), "found: task 0 has no fd table");
+        assert_eq!(open("/new", O_CREAT | O_WRONLY), Err(FdError::BadFd), "no fd table: nothing created");
+        assert_eq!(ext2::lookup("/new").err(), Some(FsError::NotFound));
     }
 
     #[test_case]

@@ -1,4 +1,4 @@
-//! Syscalls (steps 12, 13, 16): `int 0x80` from ring 3.
+//! Syscalls (steps 12, 13, 16, 17): `int 0x80` from ring 3.
 //!
 //! EAX holds the number, EBX, ECX, EDX the arguments; the result goes back in EAX: a count or
 //! 0 on success, −errno on failure (as Linux). The gate is a trap gate, so a syscall runs with
@@ -28,6 +28,9 @@ pub const GETDENTS: u32 = 11;
 pub const STAT: u32 = 12;
 pub const FSTAT: u32 = 13;
 pub const LSEEK: u32 = 14;
+pub const UNLINK: u32 = 15;
+pub const MKDIR: u32 = 16;
+pub const RMDIR: u32 = 17;
 
 pub const ENOENT: i32 = 2;
 pub const EINTR: i32 = 4;
@@ -39,15 +42,21 @@ pub const ECHILD: i32 = 10;
 pub const EAGAIN: i32 = 11;
 pub const ENOMEM: i32 = 12;
 pub const EFAULT: i32 = 14;
+pub const EBUSY: i32 = 16;
+pub const EEXIST: i32 = 17;
 pub const ENOTDIR: i32 = 20;
 pub const EISDIR: i32 = 21;
 pub const EINVAL: i32 = 22;
 pub const EMFILE: i32 = 24;
+pub const EFBIG: i32 = 27;
+pub const ENOSPC: i32 = 28;
 pub const ESPIPE: i32 = 29;
 pub const EROFS: i32 = 30;
+pub const EMLINK: i32 = 31;
 pub const ERANGE: i32 = 34;
 pub const ENAMETOOLONG: i32 = 36;
 pub const ENOSYS: i32 = 38;
+pub const ENOTEMPTY: i32 = 39;
 pub const EOVERFLOW: i32 = 75;
 
 /// The most bytes one `write` or `read` takes.
@@ -73,6 +82,9 @@ pub fn dispatch(frame: &mut Frame) {
         STAT => stat(a, b, c),
         FSTAT => fstat(a, b),
         LSEEK => lseek(a, b as i32, c),
+        UNLINK => path_call(a, b, process::unlink),
+        MKDIR => path_call(a, b, process::mkdir),
+        RMDIR => path_call(a, b, process::rmdir),
         _ => -ENOSYS,
     };
     frame.eax = result as u32;
@@ -100,18 +112,18 @@ fn copy_out(address: u32, bytes: &[u8]) {
     unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), address as usize as *mut u8, bytes.len()) };
 }
 
-/// Write `length` bytes from `buffer` to `fd`: 1 and 2 are the screen and COM1. The whole range
-/// is checked first, so a bad buffer prints nothing. A program started outside a process (task 0
-/// in the tests) has fd 1 and 2 too.
+/// Write `length` bytes from `buffer` to `fd`: 1 and 2 are the screen and COM1; a file opened for
+/// writing gets them at its offset (at its end with `O_APPEND`), and the offset moves past them.
+/// The whole range is checked first, so a bad buffer writes nothing. A program started outside a
+/// process (task 0 in the tests) has fd 1 and 2 too.
 fn write(fd: u32, buffer: u32, length: u32) -> i32 {
-    let screen = match process::fd(fd) {
-        Some(Open::Screen) => true,
-        Some(_) => false,
-        None => fd == 1 || fd == 2,
+    let file = match process::fd(fd) {
+        Some(Open::Screen) => None,
+        Some(Open::File { inode, offset, flags }) if process::writable(flags) => Some((inode, offset, flags)),
+        Some(_) => return -EBADF,
+        None if fd == 1 || fd == 2 => None,
+        None => return -EBADF,
     };
-    if !screen {
-        return -EBADF;
-    }
     if length > WRITE_MAX {
         return -EINVAL;
     }
@@ -120,14 +132,30 @@ fn write(fd: u32, buffer: u32, length: u32) -> i32 {
     }
     let mut chunk = [0u8; CHUNK];
     let mut done = 0;
+    let mut at = file.map_or(0, |(_, offset, _)| offset);
     while done < length {
         let size = (length - done).min(CHUNK as u32) as usize;
         // SAFETY: checked above: present user pages that only this task can unmap.
         unsafe { core::ptr::copy_nonoverlapping((buffer + done) as usize as *const u8, chunk.as_mut_ptr(), size) };
-        crate::console::write_bytes(&chunk[..size]);
-        done += size as u32;
+        let Some((inode, _, flags)) = file else {
+            crate::console::write_bytes(&chunk[..size]);
+            done += size as u32;
+            continue;
+        };
+        match ext2::write_file(inode, at, flags & process::O_APPEND != 0, &chunk[..size]) {
+            Ok((count, end)) => {
+                done += count as u32;
+                at = end;
+                process::set_offset(fd, at);
+                if count < size {
+                    break; // the disk is full: a short write
+                }
+            }
+            Err(error) if done == 0 => return fs_errno(error),
+            Err(_) => break,
+        }
     }
-    length as i32
+    done as i32
 }
 
 /// Read up to `length` bytes (at most 256 a call) from `fd` into `buffer`. fd 0, the keyboard:
@@ -154,10 +182,13 @@ fn read(fd: u32, buffer: u32, length: u32) -> i32 {
             copy_out(buffer, &chunk[..count]);
             count as i32
         }
-        Open::File { file, .. } if file.is_dir() => -EISDIR,
-        Open::File { file, offset } => {
+        Open::File { flags, .. } if flags & process::O_ACCMODE == process::O_WRONLY => -EBADF,
+        Open::File { inode, offset, .. } => {
             let mut chunk = [0u8; CHUNK];
-            let Ok(count) = file.read_at(offset, &mut chunk[..size]) else { return -EIO };
+            let count = match ext2::read_file(inode, offset, &mut chunk[..size]) {
+                Ok(count) => count,
+                Err(error) => return fs_errno(error),
+            };
             copy_out(buffer, &chunk[..count]);
             process::advance(fd, count);
             count as i32
@@ -176,13 +207,10 @@ fn open(path: u32, length: u32, flags: u32) -> i32 {
     };
     match process::open(name, flags) {
         Ok(fd) => fd as i32,
-        Err(FdError::NotFound) => -ENOENT,
-        Err(FdError::NotADirectory) => -ENOTDIR,
-        Err(FdError::NameTooLong) => -ENAMETOOLONG,
+        Err(FdError::Fs(error)) => fs_errno(error),
         Err(FdError::NotAFile) => -ENXIO,
         Err(FdError::ReadOnly) => -EROFS,
         Err(FdError::BadFlags) => -EINVAL,
-        Err(FdError::Io) => -EIO,
         Err(FdError::TooMany) => -EMFILE,
         Err(FdError::BadFd) => -EBADF,
     }
@@ -201,8 +229,29 @@ fn fs_errno(error: FsError) -> i32 {
         FsError::NotFound | FsError::NotMounted => -ENOENT,
         FsError::NotADirectory => -ENOTDIR,
         FsError::NameTooLong => -ENAMETOOLONG,
-        FsError::BadOffset | FsError::TooSmall => -EINVAL,
-        FsError::TooBig | FsError::Damaged | FsError::Disk(_) => -EIO,
+        FsError::BadOffset | FsError::TooSmall | FsError::Invalid => -EINVAL,
+        FsError::TooBig => -EFBIG,
+        FsError::Damaged | FsError::Disk(_) => -EIO,
+        FsError::NoSpace => -ENOSPC,
+        FsError::Exists => -EEXIST,
+        FsError::NotEmpty => -ENOTEMPTY,
+        FsError::IsADirectory => -EISDIR,
+        FsError::Busy => -EBUSY,
+        FsError::TooManyLinks => -EMLINK,
+    }
+}
+
+/// `unlink`, `mkdir`, `rmdir` (step 17): a path of `length` bytes at `path`, then `call` on it;
+/// 0 or the errno.
+fn path_call(path: u32, length: u32, call: fn(&str) -> Result<(), FsError>) -> i32 {
+    let mut text = [0u8; ext2::PATH_MAX];
+    let path = match copy_in(path, length, &mut text, -ENAMETOOLONG) {
+        Ok(path) => path,
+        Err(error) => return error,
+    };
+    match call(path) {
+        Ok(()) => 0,
+        Err(error) => fs_errno(error),
     }
 }
 
@@ -287,20 +336,17 @@ fn getcwd(buffer: u32, size: u32) -> i32 {
 /// One record at a time is built on the stack and copied out; the range is checked first.
 fn getdents(fd: u32, buffer: u32, size: u32) -> i32 {
     let (dir, offset) = match process::fd(fd) {
-        Some(Open::File { file, offset }) => (file, offset),
+        Some(Open::File { inode, offset, .. }) => (inode, offset),
         Some(_) => return -ENOTDIR,
         None if fd <= 2 => return -ENOTDIR, // task 0 in the tests
         None => return -EBADF,
     };
-    if !dir.is_dir() {
-        return -ENOTDIR;
-    }
     let room = size.min(WRITE_MAX);
     if !user::check_range(buffer, room, true) {
         return -EFAULT;
     }
     let mut at = buffer;
-    let result = ext2::dirents_at(&dir, offset as u32, room as usize, |record| {
+    let result = ext2::dirents_at(dir, offset as u32, room as usize, |record| {
         copy_out(at, record);
         at += record.len() as u32;
     });
@@ -316,7 +362,7 @@ fn getdents(fd: u32, buffer: u32, size: u32) -> i32 {
 /// The `struct stat` of fd 0–2: a character device, size 0, inode 0.
 fn device_stat() -> [u8; ext2::STAT_SIZE] {
     let device = Inode { number: 0, mode: ext2::TYPE_CHAR | 0o620, uid: 0, gid: 0, size: 0, links: 1, sectors: 0,
-                         atime: 0, mtime: 0, ctime: 0, blocks: [0; 15] };
+                         atime: 0, mtime: 0, ctime: 0, dtime: 0, blocks: [0; 15] };
     ext2::stat_bytes(&device)
 }
 
@@ -343,7 +389,10 @@ fn stat(path: u32, length: u32, buffer: u32) -> i32 {
 /// `struct stat` of what `fd` refers to, to `buffer`.
 fn fstat(fd: u32, buffer: u32) -> i32 {
     let bytes = match process::fd(fd) {
-        Some(Open::File { file, .. }) => ext2::stat_bytes(&file),
+        Some(Open::File { inode, .. }) => match ext2::inode(inode) {
+            Ok(inode) => ext2::stat_bytes(&inode),
+            Err(error) => return fs_errno(error),
+        },
         Some(Open::Keyboard | Open::Screen) => device_stat(),
         None if fd <= 2 => device_stat(), // task 0 in the tests
         None => return -EBADF,
@@ -357,13 +406,17 @@ fn fstat(fd: u32, buffer: u32) -> i32 {
 
 /// Move `fd`'s offset (`process::seek`); returns the new one. −ESPIPE for fd 0–2.
 fn lseek(fd: u32, delta: i32, whence: u32) -> i32 {
-    let (file, offset) = match process::fd(fd) {
-        Some(Open::File { file, offset }) => (file, offset),
+    let (inode, offset) = match process::fd(fd) {
+        Some(Open::File { inode, offset, .. }) => (inode, offset),
         Some(_) => return -ESPIPE,
         None if fd <= 2 => return -ESPIPE,
         None => return -EBADF,
     };
-    match process::seek(offset, file.size(), whence, delta) {
+    let size = match ext2::inode(inode) {
+        Ok(inode) => inode.size(),
+        Err(error) => return fs_errno(error),
+    };
+    match process::seek(offset, size, whence, delta) {
         Ok(new) => {
             process::set_offset(fd, new);
             new as i32
@@ -417,7 +470,7 @@ mod tests {
         assert_eq!(call(OPEN, 0xC010_0000, 5, 0), -EFAULT);
         assert_eq!(call(OPEN, 0, ext2::PATH_MAX as u32 + 1, 0), -ENAMETOOLONG);
         assert_eq!(call(OPEN, 0, 0, 0), -ENOENT, "an empty path");
-        assert_eq!(call(OPEN, 0, 0, process::O_WRONLY), -EROFS, "flags before the lookup");
+        assert_eq!(call(OPEN, 0, 0, process::O_WRONLY), -ENOENT, "an empty path, for writing");
         assert_eq!(call(OPEN, 0, 0, 0x4), -EINVAL, "an unknown flag");
         assert_eq!(call(CLOSE, 0, 0, 0), -EBADF);
         assert_eq!(call(EXEC, 0xC010_0000, 5, 0), -EFAULT);
@@ -442,6 +495,17 @@ mod tests {
         assert_eq!(call(LSEEK, 0, 0, 0), -ESPIPE);
         assert_eq!(call(LSEEK, 2, 0, 0), -ESPIPE);
         assert_eq!(call(LSEEK, 3, 0, 0), -EBADF);
+    }
+
+    /// Only the checks before the lookup; the rest through `wtest` and the programs (user.rs).
+    #[test_case]
+    fn the_step_17_syscalls_check_their_arguments() {
+        for number in [UNLINK, MKDIR, RMDIR] {
+            assert_eq!(call(number, 0xC010_0000, 1, 0), -EFAULT);
+            assert_eq!(call(number, 0, ext2::PATH_MAX as u32 + 1, 0), -ENAMETOOLONG);
+            assert_eq!(call(number, 0, 0, 0), -ENOENT, "an empty path");
+        }
+        assert_eq!(call(WRITE, 3, 0x0040_0000, 0), -EBADF, "task 0 has no open files");
     }
 
     #[test_case]

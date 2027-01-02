@@ -121,6 +121,43 @@ pub fn read() -> Option<DateTime> {
     None
 }
 
+/// Seconds since 1970-01-01 00:00 UTC at the tick count 0, set once by [`remember_boot_time`].
+static BOOT_SECONDS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+impl DateTime {
+    /// Seconds since 1970-01-01 00:00 UTC (the Unix time ext2 stores). Years 1970 to 2105.
+    pub fn unix_seconds(&self) -> u32 {
+        let leap = |year: u32| year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+        let year = self.year as u32;
+        let mut days: u32 = (1970..year).map(|y| if leap(y) { 366 } else { 365 }).sum();
+        const BEFORE: [u32; 12] = [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334];
+        days += BEFORE[(self.month.clamp(1, 12) - 1) as usize];
+        if self.month > 2 && leap(year) {
+            days += 1;
+        }
+        days += self.day.max(1) as u32 - 1;
+        ((days * 24 + self.hour as u32) * 60 + self.minute as u32) * 60 + self.second as u32
+    }
+}
+
+/// Read the clock once, at boot in task 0, and keep the time it gave minus the ticks so far (step
+/// 17). [`now`] then needs no port access: the RTC's index/data pair is unlocked, safe only while
+/// task 0 alone uses it, and file system calls run in any task. Without a clock, 0.
+pub fn remember_boot_time() {
+    let seconds = read().map_or(0, |time| time.unix_seconds());
+    let uptime = crate::pit::TICKS.load(core::sync::atomic::Ordering::Relaxed) / crate::pit::HZ;
+    BOOT_SECONDS.store(seconds.saturating_sub(uptime), core::sync::atomic::Ordering::Relaxed);
+}
+
+/// The Unix time now, from the boot time and the ticks since: for inode times.
+pub fn now() -> u32 {
+    let seconds = BOOT_SECONDS.load(core::sync::atomic::Ordering::Relaxed);
+    if seconds == 0 {
+        return 0;
+    }
+    seconds + crate::pit::TICKS.load(core::sync::atomic::Ordering::Relaxed) / crate::pit::HZ
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -164,6 +201,14 @@ mod tests {
         assert_eq!(convert(raw(PM | 1, false), BINARY), at(13));
         assert_eq!(convert(raw(12, false), BINARY), at(0));
         assert_eq!(convert(raw(PM | 12, false), BINARY), at(12));
+    }
+
+    #[test_case]
+    fn unix_seconds_count_leap_years() {
+        let at = |year, month, day, hour, minute, second| DateTime { year, month, day, hour, minute, second }.unix_seconds();
+        assert_eq!(at(1970, 1, 1, 0, 0, 0), 0);
+        assert_eq!(at(2000, 3, 1, 0, 0, 0), 951_868_800, "after 29 February 2000");
+        assert_eq!(at(2027, 1, 2, 3, 4, 5), 1_798_859_045);
     }
 
     #[test_case]

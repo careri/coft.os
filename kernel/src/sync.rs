@@ -155,3 +155,65 @@ mod tests {
         assert!(after, "IF = 1 before: back to 1");
     }
 }
+
+/// A lock a task sleeps on instead of spinning (step 17): for work that is long and may block,
+/// such as a file system operation of many disk sectors. Interrupts stay on while it is held.
+///
+/// A task that finds it taken waits in a [`WaitQueue`](crate::tasks::WaitQueue) and uses no CPU
+/// until the holder lets go. Task 0 (kmain, the tests) never blocks, so it yields in a loop
+/// instead; so does a task whose end Ctrl+C asked for (its `wait_until` would return at once).
+/// Never take it while a [`SpinLock`] is held or with interrupts off on purpose: the holder must be
+/// able to run.
+pub struct SleepLock<T> {
+    taken: AtomicBool,
+    waiters: crate::tasks::WaitQueue,
+    value: UnsafeCell<T>,
+}
+
+// SAFETY: `taken` makes access exclusive, as in `SpinLock`.
+unsafe impl<T: Send> Sync for SleepLock<T> {}
+
+impl<T> SleepLock<T> {
+    pub const fn new(value: T) -> Self {
+        Self { taken: AtomicBool::new(false), waiters: crate::tasks::WaitQueue::new(), value: UnsafeCell::new(value) }
+    }
+
+    pub fn lock(&self) -> SleepLockGuard<'_, T> {
+        loop {
+            if !self.taken.swap(true, Ordering::Acquire) {
+                return SleepLockGuard { lock: self };
+            }
+            if crate::tasks::current_id() == 0 || crate::tasks::kill_requested() {
+                crate::tasks::yield_now();
+            } else {
+                crate::tasks::wait_until(&self.waiters, || !self.taken.load(Ordering::Acquire));
+            }
+        }
+    }
+}
+
+pub struct SleepLockGuard<'a, T> {
+    lock: &'a SleepLock<T>,
+}
+
+impl<T> Deref for SleepLockGuard<'_, T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        // SAFETY: the guard proves the lock is held.
+        unsafe { &*self.lock.value.get() }
+    }
+}
+
+impl<T> DerefMut for SleepLockGuard<'_, T> {
+    fn deref_mut(&mut self) -> &mut T {
+        // SAFETY: the guard proves the lock is held.
+        unsafe { &mut *self.lock.value.get() }
+    }
+}
+
+impl<T> Drop for SleepLockGuard<'_, T> {
+    fn drop(&mut self) {
+        self.lock.taken.store(false, Ordering::Release);
+        crate::tasks::wake_all(&self.lock.waiters);
+    }
+}

@@ -363,6 +363,7 @@ pub fn kill_by_request() -> ! {
 /// Free the program's pages, record how it ended, and end the task. The PD goes at the reap,
 /// once CR3 no longer points to it.
 fn finish(exit: Exit) -> ! {
+    process::close_files(); // the last close of an unlinked file frees it (step 17): disk work, interrupts on
     free_pages();
     // Interrupts off from the record to the switch away, so nobody sees the exit while the task is
     // still Ready. The next task restores its own IF.

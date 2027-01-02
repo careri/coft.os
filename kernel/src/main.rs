@@ -79,6 +79,7 @@ pub extern "C" fn kmain(magic: u32, multiboot_info: u32) -> ! {
     let direct_end = paging::init(); // the low identity mapping is gone from here on
     heap::init();
     tasks::init(); // kmain becomes task 0
+    rtc::remember_boot_time(); // for inode times (step 17): `rtc::now` needs no ports
     ext2::init(); // the disk and its file system: programs and data (steps 13, 13f, 15)
 
     #[cfg(test)]

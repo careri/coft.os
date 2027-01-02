@@ -167,7 +167,7 @@ class QemuSession:
             if self.serial_socket:
                 self.serial_path = Path(self._serial_dir.name) / "com1.sock"
                 stub += ["--serial-socket", str(self.serial_path)]
-            # run.py execs QEMU, so this Popen is the QEMU process itself.
+            # run.py is QEMU's parent: terminating it stops QEMU, then removes its copy of the disk.
             self.qemu = subprocess.Popen(
                 [str(ROOT / "run.py"), str(self.kernel), "--headless", *stub,
                  "--serial-file", str(self.serial_file), *self.run_args],

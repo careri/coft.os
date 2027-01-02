@@ -1,4 +1,4 @@
-//! The ATA (IDE) disk driver (step 13f): the primary master, PIO, polling.
+//! The ATA (IDE) disk driver (step 13f; writes step 17): the primary master, PIO, polling.
 //!
 //! QEMU attaches the disk image `run.py` builds (`-drive …,if=ide`) as the primary master. The
 //! driver talks to it through I/O ports: it writes a sector number and a command, waits until the
@@ -8,7 +8,7 @@
 
 use core::fmt;
 
-use crate::port::{inb, insw, outb};
+use crate::port::{inb, insw, outb, outsw};
 use crate::sync::{without_interrupts, SpinLock};
 
 pub const SECTOR_SIZE: usize = 512;
@@ -37,6 +37,8 @@ const MASTER_LBA: u8 = 0xE0;
 
 const IDENTIFY: u8 = 0xEC;
 const READ_SECTORS: u8 = 0x20;
+const WRITE_SECTORS: u8 = 0x30;
+const FLUSH_CACHE: u8 = 0xE7;
 
 /// Status polls before a wait gives up. With interrupts off: on a slow or dead real drive the
 /// timer stops this long (QEMU answers at once).
@@ -167,28 +169,78 @@ pub fn read(lba: u32, buffer: &mut [u8; SECTOR_SIZE]) -> Result<(), DiskError> {
         if lba >= ata.sectors {
             return Err(DiskError::OutOfRange);
         }
-        // A drive takes registers only when not busy, before and after the drive select. QEMU is
-        // never busy between commands; a real drive may be.
-        wait_not_busy()?;
-        // SAFETY: the primary ATA channel; the lock keeps every other user out.
-        unsafe {
-            outb(DRIVE, MASTER_LBA | ((lba >> 24) & 0x0F) as u8);
-            settle();
-        }
-        wait_not_busy()?;
-        // SAFETY: as above.
-        unsafe {
-            outb(SECTOR_COUNT, 1);
-            outb(LBA_LOW, lba as u8);
-            outb(LBA_MID, (lba >> 8) as u8);
-            outb(LBA_HIGH, (lba >> 16) as u8);
-            outb(COMMAND, READ_SECTORS);
-            settle();
-        }
+        start(lba, READ_SECTORS)?;
         wait_data()?;
         // SAFETY: DRQ: the drive has the sector's 256 16-bit values ready on the data port.
         unsafe { insw(DATA, buffer) };
         Ok(())
+    })
+}
+
+/// Select the master with the LBA's top bits, then set the count (1) and the LBA's low 24 bits and
+/// give `command`. With the disk lock held and interrupts off.
+fn start(lba: u32, command: u8) -> Result<(), DiskError> {
+    // A drive takes registers only when not busy, before and after the drive select. QEMU is
+    // never busy between commands; a real drive may be.
+    wait_not_busy()?;
+    // SAFETY: the primary ATA channel; the caller holds the lock that keeps every other user out.
+    unsafe {
+        outb(DRIVE, MASTER_LBA | ((lba >> 24) & 0x0F) as u8);
+        settle();
+    }
+    wait_not_busy()?;
+    // SAFETY: as above.
+    unsafe {
+        outb(SECTOR_COUNT, 1);
+        outb(LBA_LOW, lba as u8);
+        outb(LBA_MID, (lba >> 8) as u8);
+        outb(LBA_HIGH, (lba >> 16) as u8);
+        outb(COMMAND, command);
+        settle();
+    }
+    Ok(())
+}
+
+/// Wait until the drive is done with a write or a flush: not busy, and no ERR.
+fn wait_done() -> Result<(), DiskError> {
+    if wait_not_busy()? & ERR != 0 {
+        return Err(DiskError::Device);
+    }
+    Ok(())
+}
+
+/// Write `buffer` to sector `lba` (step 17). It may sit in the drive's cache until [`flush`].
+pub fn write(lba: u32, buffer: &[u8; SECTOR_SIZE]) -> Result<(), DiskError> {
+    without_interrupts(|| {
+        let disk = DISK.lock();
+        let ata = disk.as_ref().ok_or(DiskError::NoDisk)?;
+        if lba >= ata.sectors {
+            return Err(DiskError::OutOfRange);
+        }
+        start(lba, WRITE_SECTORS)?;
+        wait_data()?;
+        // SAFETY: DRQ: the drive takes the sector's 256 16-bit values on the data port.
+        unsafe { outsw(DATA, buffer) };
+        settle();
+        wait_done()
+    })
+}
+
+/// Tell the drive to write its cache to the medium (`FLUSH CACHE`), and wait. After it, what
+/// [`write`] wrote survives a power cut; under QEMU it is in the image file.
+pub fn flush() -> Result<(), DiskError> {
+    without_interrupts(|| {
+        let disk = DISK.lock();
+        disk.as_ref().ok_or(DiskError::NoDisk)?;
+        wait_not_busy()?;
+        // SAFETY: the primary channel, the lock held; a command with no data phase.
+        unsafe {
+            outb(DRIVE, MASTER_LBA);
+            settle();
+            outb(COMMAND, FLUSH_CACHE);
+            settle();
+        }
+        wait_done()
     })
 }
 
@@ -218,5 +270,32 @@ mod tests {
         assert!(sector.iter().all(|&b| b == 7), "nothing written");
         // The drive still works after the refusal.
         read(sectors().unwrap() - 1, &mut sector).unwrap();
+    }
+
+    #[test_case]
+    fn a_written_sector_reads_back() {
+        // The last sector, changed and then restored: the file system covers the whole image, so
+        // there is no spare sector to write freely.
+        let last = sectors().unwrap() - 1;
+        let mut saved = [0u8; SECTOR_SIZE];
+        read(last, &mut saved).unwrap();
+        let mut changed = saved;
+        for (index, byte) in changed.iter_mut().enumerate() {
+            *byte ^= index as u8 | 1;
+        }
+        write(last, &changed).unwrap();
+        flush().unwrap();
+        let mut back = [0u8; SECTOR_SIZE];
+        read(last, &mut back).unwrap();
+        assert!(back == changed, "the written bytes came back");
+        write(last, &saved).unwrap();
+        flush().unwrap();
+        read(last, &mut back).unwrap();
+        assert!(back == saved, "restored");
+    }
+
+    #[test_case]
+    fn writing_past_the_end_fails() {
+        assert_eq!(write(sectors().unwrap(), &[0; SECTOR_SIZE]), Err(DiskError::OutOfRange));
     }
 }

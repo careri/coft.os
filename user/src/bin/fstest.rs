@@ -1,4 +1,4 @@
-//! `fstest`: the step 16 syscalls that no other program makes, checked from ring 3. Each check that
+//! `fstest`: the step 16 syscalls that no other program makes (the writing ones: `wtest`), checked from ring 3. Each check that
 //! fails prints `fstest: check N failed` and sets bit N of the exit code; 0 means all passed. The
 //! kernel tests run it (`user.rs`), and so does `tools/test_user.py`.
 
@@ -74,10 +74,10 @@ fn seek_a_device(_: &mut [u8; 1024]) -> bool {
     lseek(STDIN, 0, SEEK_SET) == -ESPIPE && lseek(STDOUT, 0, SEEK_CUR) == -ESPIPE
 }
 
-/// 4: writing is refused before the path is looked up.
+/// 4: bad flags are refused; a directory does not open for writing (step 17: files do, `wtest`).
 fn write_flags(_: &mut [u8; 1024]) -> bool {
-    open("/hello.txt", O_WRONLY) == -EROFS && open("/hello.txt", O_RDWR) == -EROFS
-        && open("/new.txt", O_CREAT) == -EROFS && open("/hello.txt", 0x4) == -EINVAL
+    open("/hello.txt", 0x4) == -EINVAL && open("/hello.txt", 3) == -EINVAL && open("/bin", O_WRONLY) == -EISDIR
+        && open("/nosuch", O_WRONLY) == -ENOENT
 }
 
 /// 5: a directory opens, but does not `read`; the path errors.
@@ -101,7 +101,8 @@ fn fstat_works(_: &mut [u8; 1024]) -> bool {
     ok && fstat(7).err() == Some(-EBADF) && stat("/bin").is_ok_and(|bin| bin.mode & S_IFMT == S_IFDIR)
 }
 
-/// 7: too small a buffer; `.` first; `lseek` to a `d_off`; into the middle of a record.
+/// 7: too small a buffer; `.` first; `lseek` to a `d_off`; into the middle of a record, `getdents`
+/// goes on from the next one (step 17).
 fn getdents_works(buffer: &mut [u8; 1024]) -> bool {
     let fd = open("/", O_DIRECTORY);
     if fd < 0 {
@@ -117,7 +118,9 @@ fn getdents_works(buffer: &mut [u8; 1024]) -> bool {
         let length = getdents(fd, buffer);
         ok &= Dirents::new(&buffer[..length.max(0) as usize]).next().is_some_and(|second| second.name == b"..");
     }
-    ok &= lseek(fd, 1, SEEK_SET) == 1 && getdents(fd, buffer) == -EINVAL;
+    ok &= lseek(fd, 1, SEEK_SET) == 1;
+    let length = getdents(fd, buffer);
+    ok &= Dirents::new(&buffer[..length.max(0) as usize]).next().is_some_and(|second| second.name == b"..");
     ok &= getdents(STDIN, buffer) == -ENOTDIR && getdents(7, buffer) == -EBADF;
     close(fd);
     ok

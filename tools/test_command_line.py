@@ -139,7 +139,7 @@ def test() -> int:
         "disk: the disk, ext2 mounted at /, the tree with inode numbers": (
             results["disk"][:1] and results["disk"][0].startswith("disk: ATA primary master, ")
             and "; ext2: 1024-byte blocks, " in results["disk"][0]
-            and results["disk"][1:3] == ["mounted at /: ext2, read-only", "  inode      size  path"]
+            and results["disk"][1:3] == ["mounted at /: ext2, read-write", "  inode      size  path"]
             and results["disk"][3].split() == ["2", "dir", "/"]
             and any(line.split()[2:] == ["/bin/hello"] for line in results["disk"][4:])
             and any(line.split()[1:] == ["dir", "/lost+found/"] for line in results["disk"][4:])),

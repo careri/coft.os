@@ -43,3 +43,21 @@ pub unsafe fn insw(port: u16, buffer: &mut [u8]) {
              options(nostack, preserves_flags));
     }
 }
+
+/// Write `buffer.len() / 2` 16-bit values from `buffer` to an I/O port (`rep outsw`), each in
+/// little-endian order: how an ATA sector goes out (step 17). The mirror of [`insw`].
+///
+/// # Safety
+/// As [`outb`]: each write hands a 16-bit value to the device.
+pub unsafe fn outsw(port: u16, buffer: &[u8]) {
+    debug_assert!(buffer.len() % 2 == 0, "outsw: an odd number of bytes");
+    // SAFETY: the caller guarantees the writes are valid for this device; `rep outsw` reads `ECX`
+    // 16-bit values from DS:ESI, inside the buffer. DF is clear (the ABI says so at every call).
+    // LLVM keeps ESI for itself on i386, so it cannot be an operand: the pointer comes in another
+    // register, is swapped into ESI, and ESI's own value is put back after.
+    unsafe {
+        asm!("xchg esi, {source}", "rep outsw", "mov esi, {source}",
+             source = inout(reg) buffer.as_ptr() => _, in("dx") port, inout("ecx") buffer.len() / 2 => _,
+             options(nostack, preserves_flags, readonly));
+    }
+}
